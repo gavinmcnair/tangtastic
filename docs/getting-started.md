@@ -45,15 +45,16 @@ the same), and it gives the fast SPI signals a short return path, so leave it in
 unless you have tested without.
 
 **The USB for the Tang comes off the Pico's GPIO pins, not off its micro-USB port.** The Pico
-makes a USB host on pins GP2 (D+) and GP3 (D-). Wire a USB-A socket (or breakout) to them, as the small
+makes a USB host on pins GP2 (D+) and GP3 (D-), next to a GND pin, so the socket's GND, D+ and D- are
+physical pins 3, 4 and 5 and its 5 V is pin 40. Wire a USB-A socket (or breakout) to them, as the small
 USB-A breakout at the top right of MiSTle's diagram is (GND, D+, D-, VBUS); the
 Tang (or a hub) plugs into that socket:
 
 | USB | Pico 2 W |
 |---|---|
+| GND | GND (3) |
 | D+ | GP2 (4) |
 | D- | GP3 (5) |
-| GND | GND |
 | 5 V (VBUS) | VBUS (40) |
 
 **The Tang's USB-C port plugs into this USB host on the Pico's GPIO pins, and it
