@@ -1,0 +1,4 @@
+@ 90 90 1
+	output wire		  core_active, // a request of the core is held or in progress
+@ 154 154 1
+assign core_active = core_request != CORE_REQ_IDLE;

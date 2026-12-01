@@ -1,0 +1,29 @@
+spectrum - origin
+
+Repository : https://github.com/MiSTle-Dev/zx-spectrum  (release v1.1.1)
+Commit     : 37cc8a05821f22ff2ceefa5fc8b1279890b83998  (committer date 2026-10-31)
+How known  : cores/spectrum/README.md "Where it comes from" (37cc8a05821f, v1.1.1) and the full hash in
+             shared/fetch.py (CLONES['spectrum']). The same full hash was fetched afresh
+             (git init; git fetch --depth 1 <url> <commit>; git checkout FETCH_HEAD) and rev-parse HEAD matched.
+Licence    : the origin has NO licence file. Its source file headers carry mixed terms (GPL-2.0 or 3.0 or later,
+             BSD-style, and src/keyboard.sv, which has a non-commercial clause). The core also contains the
+             Sinclair 48K ROM (copyright Amstrad). Therefore the patch is ADDITIONS-ONLY (see below).
+
+Patch: spectrum-since-37cc8a05821f.patch  (+ apply_delta.py)
+  - Format "delta-v1": only our own lines, with the line positions they replace in the origin file; none of
+    the origin's lines are in it. Same block form as shared/fetch.py apply_delta ("@ first end count" + lines).
+    Our wholly new files are included as they are. Read the header of the patch file; apply with
+        python3 -I apply_delta.py spectrum-since-37cc8a05821f.patch <origin checkout> <new empty output folder>
+  - The target tree = origin + cores/spectrum/patches/*.patch (applied in file name order, patch -p1) + our files at
+    the places tools/prepare.sh puts them: rtl/* into src/ (fast_load.v, trap_rom.vh, sound.v, sound_fx.v,
+    sound_fir.mem, sound_wave.hex, sound_bass.hex), build.tcl and spectrum.sdc at the root (build.tcl replaces the
+    origin's), build.sh replaces the origin's (a grc wrapper), tools/ new.
+  - Origin files changed: src/mistle/sysctrl.v, src/keyboard.sv, src/mistle/companion.v, src/zxspectrum.sv,
+    src/mistle/zxspectrum.xml, src/mistle/zxspectrum_xml.hex, build.tcl, build.sh. Everything else is new.
+  - Two of our new files are written as "=== derive" records (only our lines, against the origin file they were made from): spectrum.sdc
+    (from src/nano20k/zxspectrum.sdc) and tools/t80_netlist.tcl (from build.tcl).
+  - Left out on purpose: README.md, LICENSE, LICENCES.md (overlay files). Binary files: none.
+  - Verification: apply_delta.py run on a fresh checkout of the origin at 37cc8a05821f gives a tree in which all 79 text
+    files of the target tree are byte for byte identical (0 mismatches). (git apply is not applicable to this format.)
+  - Note: the patch text has a few lines (e.g. "always @(posedge clk) begin") that also occur in the origin; these are
+    our own lines that happen to match, not copied context.

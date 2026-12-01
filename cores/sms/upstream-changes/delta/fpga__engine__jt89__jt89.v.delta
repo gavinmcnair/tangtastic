@@ -1,0 +1,6 @@
+@ 48 48 4
+// declared before first use (strict Verilog tools)
+reg [3:0] clk_div;
+(* direct_enable = 1 *) reg cen_16;
+
+@ 68 70 0

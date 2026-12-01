@@ -1,0 +1,3356 @@
+diff --git a/port/build.sh b/port/build.sh
+new file mode 100755
+index 0000000..89f52f7
+--- /dev/null
++++ b/port/build.sh
+@@ -0,0 +1,100 @@
++#!/bin/sh
++# Builds the Sinclair QL core with Gowin and leaves out/ql.bin and the deploy
++# candidate, checked. Touches no hardware. One Gowin build at a time on this
++# machine: it waits while another runs or the load is above 9.
++#   ./build.sh            PLACE=n ROUTE=n to try other options
++set -eu
++cd "$(dirname "$0")"
++name=ql
++. tools/sources.sh
++python3 -I tools/make_config.py > /dev/null
++python3 -I tools/make_rom.py
++python3 -I tools/check_declared.py rtl/ql_core.sv rtl/ql_tn20k_top.sv \
++    rtl/ql_ipc_builtin.sv rtl/ql_rom_source.sv rtl/ql_sysctrl.sv
++dir=build/gowin
++mkdir -p $dir out
++T48="t48_pack-p alu_pack-p cond_branch_pack-p decoder_pack-p dmem_ctrl_pack-p
++ pmem_ctrl_pack-p t48_tb_pack-p t48_comp_pack-p t48_core_comp_pack-p alu bus_mux
++ clock_ctrl cond_branch db_bus decoder dmem_ctrl int opc_decoder opc_table p1 p2
++ pmem_ctrl psw timer t48_core generic_ram_ena t49_rom-e t49_rom-struct-a
++ t8049_notri"
++H="hdmi audio_clock_regeneration_packet audio_info_frame audio_sample_packet
++ auxiliary_video_information_info_frame packet_assembler packet_picker serializer
++ source_product_description_info_frame tmds_channel"
++{
++    echo "set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C"
++    for f in rtl/ql_tn20k_top.sv rtl/nanoql_hdmi.sv rtl/ql_hdmi_audio.sv $CORE $SD \
++            $U/gowin_rpll/pll_160m.v $U/gowin_rpll/pll_371m.v; do
++        echo "add_file ../../$f"
++    done
++    for f in $T48; do echo "add_file ../../$U/ipc/t48/$f.vhd"; done
++    echo "add_file ../../$U/ipc/rom_t49.sv"
++    echo "add_file ../../$U/ipc/ql_ipc_t48.sv"
++    for f in $H; do echo "add_file ../../$U/hdmi/$f.sv"; done
++    for f in ql.cst ql.sdc $U/fx68k/microrom.mem $U/fx68k/nanorom.mem; do
++        echo "add_file ../../$f"
++    done
++    echo "set_option -synthesis_tool gowinsynthesis"
++    echo "set_option -output_base_name $name"
++    echo "set_option -top_module ql_tn20k_top"
++    echo "set_option -verilog_std sysv2017"
++    # the SD card pins are dual purpose; the JTAG pins are left alone, so that
++    # the next core can be loaded
++    echo "set_option -use_sspi_as_gpio 1"
++    echo "set_option -use_mspi_as_gpio 1"
++    echo "set_option -use_jtag_as_gpio 0"
++    echo "set_option -place_option ${PLACE:-2}"
++    echo "set_option -route_option ${ROUTE:-1}"
++    echo "set_option -bit_compress 1"
++    echo "run all"
++} > $dir/build.tcl
++
++free_kb=$(df -k . | awk 'NR==2 {print $4}')
++[ "$free_kb" -gt 1572864 ] || { echo "less than 1.5 GB free, not building" >&2; exit 1; }
++while pgrep -x gw_sh >/dev/null ||
++      [ "$(sysctl -n vm.loadavg | awk '{print ($2 > 9)}')" = 1 ]; do
++    sleep 30
++done
++
++rm -f out/$name.bin out/unchecked.bin $dir/impl/pnr/$name.fs
++if ! (cd $dir && SLOT_DIR=${SLOT_DIR:-/tmp/gowin-slots-overnight} \
++        sh ../../../spectrum/tools/gowin_slot.sh nice -n 15 ../../../../shared/tang/tools/gw_sh.sh \
++        build.tcl -NSAppSleepDisabled YES < /dev/null > ../../out/build.log 2>&1); then
++    echo "build failed, see out/build.log" >&2; grep -E '^ERROR' out/build.log | head >&2; exit 1
++fi
++if grep -E '^ERROR|Cannot open file|can.t open file' out/build.log; then exit 1; fi
++if grep EX3638 out/build.log; then exit 1; fi
++[ -f $dir/impl/pnr/$name.fs ] || { echo "no bitstream, see out/build.log" >&2; exit 1; }
++python3 -I ../../shared/tang/tools/fs_to_bin.py $dir/impl/pnr/$name.fs out/unchecked.bin
++cp $dir/impl/pnr/$name.rpt.txt out/resources.rpt.txt
++cp $dir/impl/pnr/${name}_tr_content.html out/timing.html
++cp $dir/impl/pnr/$name.pin.html out/pins.html
++cp $dir/impl/pnr/device.cfg out/device.cfg
++grep -q '^set JTAG regular_io = false' out/device.cfg ||
++    { echo "the JTAG pins are not left as JTAG: see out/device.cfg" >&2; exit 1; }
++size=$(wc -c < out/unchecked.bin | tr -d ' ')
++[ "$size" -le 913408 ] || { echo "bitstream of $size bytes is too large" >&2; exit 1; }
++python3 -I tools/check_timing.py out/timing.html
++mv out/unchecked.bin out/$name.bin
++d="deploy/Sinclair QL"
++rm -rf deploy
++mkdir -p "$d/disk" "$d/licences"
++cp out/$name.bin "$d/boot.core.candidate"
++# the ROM is not in the core: each file the system can start carries it
++cp gen/minerva.rom "$d/disk/!QL BASIC.rom"
++python3 -I tools/mkmdv.py gen/demo.mdv DEMOS software/boot software/snake_bas \
++    software/colours_bas software/keys_bas
++python3 -I tools/mkmdv.py gen/blank.mdv BLANK
++cat gen/minerva.rom gen/demo.mdv > "$d/disk/Demos.ql"
++cat gen/minerva.rom gen/blank.mdv > "$d/disk/Blank cartridge.ql"
++cp tools/deploy_minerva.txt "$d/licences/Minerva.txt"
++git -C upstream/Minerva archive --format=tar --prefix=Minerva-29e5365/ HEAD |
++    gzip -n > "$d/licences/Minerva-source-29e5365.tar.gz"
++cp tools/deploy_licences.txt "$d/LICENCES.txt"
++cp upstream/NanoQL/LICENSE "$d/licences/GPL-3.0.txt"
++cp upstream/Minerva/LICENSE "$d/licences/GPL-2.0.txt"
++sed -n '1,/Please report bugs/p' $U/ipc/t48/t48_core.vhd > "$d/licences/T48.txt"
++(cd deploy && find . -type f ! -name SHA256SUMS -print0 | sort -z |
++    xargs -0 shasum -a 256 > SHA256SUMS)
++shasum -a 256 "$d/boot.core.candidate"
++echo "out/$name.bin: $size bytes, no timing violations, JTAG pins left alone"
+diff --git a/port/config/ql.xml b/port/config/ql.xml
+new file mode 100644
+index 0000000..55598c8
+--- /dev/null
++++ b/port/config/ql.xml
+@@ -0,0 +1,87 @@
++<?xml version="1.0" encoding="utf-8"?>
++<config name="QL" version="0">
++  <actions>
++    <action name="init">
++      <load file="ql.ini"/>
++      <set id="R" value="1"/>
++    </action>
++    <action name="ready">
++      <set id="R" value="0"/>
++    </action>
++    <action name="save">
++      <save file="ql.ini"/>
++    </action>
++    <action name="reset">
++      <set id="R" value="1"/>
++      <delay ms="20"/>
++      <set id="R" value="0"/>
++      <hide/>
++    </action>
++    <action name="save_reset">
++      <save file="ql.ini"/>
++      <set id="R" value="1"/>
++      <delay ms="20"/>
++      <set id="R" value="0"/>
++      <hide/>
++    </action>
++    <action name="hide">
++      <hide/>
++    </action>
++  </actions>
++  <menu label="Sinclair QL">
++    <fileselector label="Microdrive 1:" ext="mdv;ql" index="0" action="hide"/>
++    <button label="Reset QL" action="reset"/>
++    <menu label="System">
++      <list label="RAM:" id="M" default="1" action="save_reset">
++        <listentry label="128 KiB" value="0"/>
++        <listentry label="640 KiB" value="1"/>
++        <listentry label="896 KiB" value="2"/>
++      </list>
++      <list label="CPU:" id="C" default="0">
++        <listentry label="QL" value="0"/>
++        <listentry label="16 MHz" value="1"/>
++        <listentry label="24 MHz" value="2"/>
++      </list>
++      <list label="Drive speed:" id="T" default="0">
++        <listentry label="Authentic" value="0"/>
++        <listentry label="Turbo" value="1"/>
++      </list>
++      <list label="Pause:" id="P" default="0">
++        <listentry label="Off" value="0"/>
++        <listentry label="On" value="1"/>
++      </list>
++      <fileselector label="QL ROM:" ext="rom;bin" index="2" action="save_reset"/>
++      <fileselector label="IPC ROM:" ext="hex;bin;rom" index="3" action="save_reset"/>
++      <fileselector label="QL-SD image:" ext="win;qxl" index="1" action="save"/>
++    </menu>
++    <menu label="Display">
++      <list label="Screen:" id="Z" default="0">
++        <listentry label="1280x720" value="0"/>
++        <listentry label="1024x600" value="1"/>
++      </list>
++      <list label="Video mode:" id="A" default="3">
++        <listentry label="60 Hz Sharp" value="3"/>
++        <listentry label="60 Hz Large" value="4"/>
++        <listentry label="60 Hz Fit" value="5"/>
++        <listentry label="50 Hz Sharp" value="0"/>
++        <listentry label="50 Hz Large" value="1"/>
++        <listentry label="50 Hz Fit" value="2"/>
++      </list>
++    </menu>
++    <menu label="Keys and pads">
++      <list label="Keyboard:" id="H" default="0">
++        <listentry label="QWERTY" value="0"/>
++        <listentry label="AZERTY" value="1"/>
++      </list>
++      <list label="QL ROM keys:" id="K" default="0">
++        <listentry label="English" value="0"/>
++        <listentry label="French" value="1"/>
++      </list>
++      <list label="First pad:" id="J" default="0">
++        <listentry label="CTL1 cursor" value="0"/>
++        <listentry label="CTL2 F keys" value="1"/>
++      </list>
++    </menu>
++    <button label="Save settings" action="save"/>
++  </menu>
++</config>
+diff --git a/port/mistle.sha256 b/port/mistle.sha256
+new file mode 100644
+index 0000000..f5d767f
+--- /dev/null
++++ b/port/mistle.sha256
+@@ -0,0 +1,4 @@
++61df0cd2fdc1120a54a7230eedeb3c2f5c4c1dd37c633db720b6fe5685a168f7  vendor/mistle/mcu_spi.v  cores/amiga500/upstream/src/misc/mcu_spi.v
++9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  vendor/mistle/sd_card.v  cores/amiga500/upstream/src/misc/sd_card.v
++a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  vendor/mistle/sd_rw.v  cores/amiga500/upstream/src/misc/sd_rw.v
++326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  vendor/mistle/sdcmd_ctrl.v  cores/amiga500/upstream/src/misc/sdcmd_ctrl.v
+diff --git a/port/ql.cst b/port/ql.cst
+new file mode 100644
+index 0000000..0ea7b0a
+--- /dev/null
++++ b/port/ql.cst
+@@ -0,0 +1,56 @@
++// Pins: NanoQL v0.3.9 (pR-0000) for the board; link pins changed for this
++// system, SD pulls off (the card has resistors on the board).
++// Tang Nano 20K / GW2AR-LV18QN88C8/I7 constraints for NanoQL.
++
++IO_LOC "clk_27m" 4;
++IO_PORT "clk_27m" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
++
++// S1 is active-high and requests USB development mode after FPGA configuration.
++IO_LOC "leds_n[0]" 15;
++IO_PORT "leds_n[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
++IO_LOC "leds_n[1]" 16;
++IO_PORT "leds_n[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
++IO_LOC "leds_n[2]" 17;
++IO_PORT "leds_n[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
++IO_LOC "leds_n[3]" 18;
++IO_PORT "leds_n[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
++IO_LOC "leds_n[4]" 19;
++IO_PORT "leds_n[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
++IO_LOC "leds_n[5]" 20;
++IO_PORT "leds_n[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
++
++// On-board WS2812 RGB LED. NanoQL uses dim green for Caps Lock.
++IO_LOC "tmds_clk_p" 33,34;
++IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[0]" 35,36;
++IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[1]" 37,38;
++IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[2]" 39,40;
++IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
++
++// Internal FPGA Companion SPI link to the on-board BL616 (3921/3923).
++// the system's SPI link (as every core of this system)
++IO_LOC "spi_miso" 42;
++IO_PORT "spi_miso" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_LOC "spi_mosi" 41;
++IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_csn" 56;
++IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_sck" 54;
++IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_irqn" 51;
++IO_PORT "spi_irqn" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++
++IO_LOC "sd_clk" 83;
++IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_cmd" 82;
++IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[0]" 84;
++IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[1]" 85;
++IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[2]" 80;
++IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[3]" 81;
++IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+diff --git a/port/ql.sdc b/port/ql.sdc
+new file mode 100644
+index 0000000..a29c56c
+--- /dev/null
++++ b/port/ql.sdc
+@@ -0,0 +1,20 @@
++// Sinclair QL timing constraints (Gowin).
++create_clock -name clk_27m -period 37.037 [get_ports {clk_27m}]
++create_clock -name clk_sys -period 20.833 -waveform {0 10.416} [get_pins {div_sys/CLKOUT}]
++create_clock -name clk_x5 -period 2.694 -waveform {0 1.347} [get_pins {pll_hdmi/rpll_inst/CLKOUT}]
++create_clock -name clk_hdmi -period 13.468 -waveform {0 6.734} [get_pins {div_hdmi/CLKOUT}]
++// as NanoQL: the SDRAM clock pin
++create_clock -name clk_sdram -period 20.833 -waveform {0 10.417} [get_ports {O_sdram_clk}] -add
++// the system's SPI clock, 20 MHz
++create_clock -name clk_spi -period 50 -waveform {0 25} [get_ports {spi_sck}]
++
++// 48 kHz: clk_audio of ql_hdmi_audio.sv, a register of the pixel clock used as
++// the clock of the encoder's sample registers. Timing exception, argued: the
++// sample changes as this clock falls, 10 us before the edge that takes it, and
++// the encoder brings it back to the pixel clock through its own handshake.
++create_clock -name clk_audio -period 20833 -waveform {0 10416} [get_nets {hdmi_out/clk_audio}]
++
++// The domains meet through toggle and two-flip-flop synchronisers (line
++// requests, line ready, audio), dual clock RAMs (line buffer, overlay) and
++// settings that stand still.
++set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_sdram}] -group [get_clocks {clk_hdmi clk_x5}] -group [get_clocks {clk_spi}] -group [get_clocks {clk_audio}] -group [get_clocks {clk_27m}]
+diff --git a/port/rtl/ql_core.sv b/port/rtl/ql_core.sv
+new file mode 100644
+index 0000000..3bb3898
+--- /dev/null
++++ b/port/rtl/ql_core.sv
+@@ -0,0 +1,916 @@
++// The Sinclair QL for this system: everything but the PLLs and the HDMI
++// serialiser, so that it can also be simulated.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Derived from nanoql_top.sv of NanoQL v0.3.9 (pR-0000, GPL-3.0), changed
++// 2026-11-29: this system's SPI link, settings and drive slots; the QL ROM
++// from a file on the card; a stand-in for the second processor; pads; a 1024x600 picture; the PC
++// link, screenshot, QSound, board buttons, RGB LED and diagnostics removed.
++//
++// Drive slots (and the source numbers of the SD module): 0 Microdrive 1,
++// 1 QL-SD image, 2 QL ROM, 3 IPC ROM. The file in slot 0 may begin with the
++// QL ROM (ql_rom_source.sv).
++module ql_core #(
++    parameter       CONFIG_FILE = "../gen/config.hex",
++    parameter [2:0] SD_CLK_DIV  = 3'd0,
++    parameter       SD_SIMULATE = 0
++) (
++    input  wire        clk,              // 48 MHz
++    input  wire        clk_hdmi,         // 74.25 MHz
++    input  wire        reset,            // until both clocks are stable
++
++    input  wire        spi_sck,
++    input  wire        spi_csn,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++`ifdef SD_SPLIT_PINS
++    output wire        sd_cmd,
++    input  wire        sd_cmd_in,
++    output wire [3:0]  sd_dat,
++    input  wire [3:0]  sd_dat_in,
++`else
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++`endif
++
++    output wire        O_sdram_clk,
++    output wire        O_sdram_cke,
++    output wire        O_sdram_cs_n,
++    output wire        O_sdram_cas_n,
++    output wire        O_sdram_ras_n,
++    output wire        O_sdram_wen_n,
++    inout  wire [31:0] IO_sdram_dq,
++    output wire [10:0] O_sdram_addr,
++    output wire [1:0]  O_sdram_ba,
++    output wire [3:0]  O_sdram_dqm,
++
++    output wire [23:0] hdmi_rgb,         // clk_hdmi, as are the next two
++    output wire        hdmi_60hz,
++    output wire        hdmi_reset,
++    output wire        audio,
++    output wire [5:0]  leds
++);
++    // ---------------- video ----------------
++    wire [23:0] rgb;
++    wire [10:0] x;
++    wire [9:0] y;
++    wire mode8_active, blank_active, video_flash_phase, fetch_underflow;
++    wire [21:0] video_mem_addr;
++    wire video_mem_rd, video_mem_ready, video_mem_data_valid;
++    wire [15:0] video_mem_data;
++    wire video_snapshot_valid, video_snapshot_buffer_select;
++    wire [21:0] video_snapshot_base;
++    wire video_scanout_buffer_select, video_membase_active;
++    wire video_snapshot_req, video_snapshot_we;
++    wire [21:0] video_snapshot_addr;
++    wire [1:0] video_snapshot_ds;
++    wire [15:0] video_snapshot_wdata;
++    wire video_snapshot_ready, video_snapshot_data_valid;
++    wire [15:0] video_snapshot_data;
++    wire video_snapshot_write_done;
++    wire zx8301_mc_stat_wr;
++    wire [7:0] zx8301_mc_stat_data;
++    wire ql_native_ce, ql_native_hs, ql_native_vs;
++    wire ql_native_hblank, ql_native_vblank, ql_native_frame;
++    wire [9:0] ql_native_h, ql_native_v;
++
++    // ---------------- ZX8302 and bus ----------------
++    wire zx8302_wr, zx8302_rd;
++    wire [1:0] zx8302_addr, zx8302_ds;
++    wire [15:0] zx8302_wdata, zx8302_rdata;
++    wire zx8302_write_done;
++    wire [2:0] cpu_ipl_n;
++    wire zx8302_ipc_ready;
++    wire bus_mem_req, bus_mem_we;
++    wire [21:0] bus_mem_addr;
++    wire [1:0] bus_mem_ds;
++    wire [15:0] bus_mem_wdata;
++    wire bus_mem_ready, bus_mem_data_valid;
++    wire [15:0] bus_mem_data;
++    wire bus_mem_write_done;
++    wire rom_is_diagnostic, rom_is_dynamic;
++    wire mapped_rom_req;
++    wire [14:0] mapped_rom_addr;
++    wire mapped_rom_ready, mapped_rom_data_valid;
++    wire [15:0] mapped_rom_data;
++    wire mapped_sdram_req, mapped_sdram_we;
++    wire [21:0] mapped_sdram_addr;
++    wire [1:0] mapped_sdram_ds;
++    wire [15:0] mapped_sdram_wdata;
++    wire mapped_sdram_ready, mapped_sdram_data_valid;
++    wire [15:0] mapped_sdram_data;
++    wire mapped_sdram_write_done;
++    wire sdram_system_req, sdram_system_we;
++    wire [21:0] sdram_system_addr;
++    wire [1:0] sdram_system_ds;
++    wire [15:0] sdram_system_wdata;
++    wire sdram_system_ready, sdram_system_data_valid;
++    wire [15:0] sdram_system_data;
++    wire sdram_system_write_done;
++    wire [23:0] cpu_addr;
++    wire [15:0] cpu_data_out, cpu_data_in;
++    wire cpu_as_n, cpu_rw, cpu_uds_n, cpu_lds_n, cpu_dtack_n;
++    wire [2:0] cpu_fc;
++    wire cpu_ce_bus_p, cpu_ce_bus_n;
++    reg ipc_ce_11m;
++    reg [15:0] ipc_ce_accumulator;
++    wire ram_delay_dtack;
++    wire sdram_init_done, sdram_init_fail;
++    wire ql_system_reset, cpu_run_enable;
++
++    // ---------------- the link to the system ----------------
++    wire mcu_sys_strobe, mcu_hid_strobe, mcu_osd_strobe, mcu_sdc_strobe;
++    wire mcu_start;
++    wire [7:0] mcu_data;
++    wire [7:0] sys_data, hid_data, sdc_data;
++    wire [63:0] keyboard_matrix;
++    wire sd_irq;
++    wire [7:0] int_ack;
++    wire config_read;
++    wire cfg_reset, cfg_small, cfg_turbo, cfg_azerty, cfg_french;
++    wire cfg_joy_swap, cfg_pause;
++    wire [2:0] cfg_video;
++    wire [1:0] cfg_ram, cfg_speed;
++    reg status_seen = 1'b0;
++
++    // ---------------- drives ----------------
++    wire [63:0] sd_image_size;
++    wire [7:0] sd_image_mounted;
++    reg [7:0] mounted_delay = 8'd0;
++    reg [7:0] mounted_stable = 8'd0;
++    reg [63:0] mdv_image_size = 64'd0;
++    reg [63:0] qlsd_image_size = 64'd0;
++    reg [63:0] rom_card_size = 64'd0;
++    reg [63:0] ipc_image_size = 64'd0;
++    wire sd_busy, sd_done, sd_byte_valid;
++    wire [8:0] sd_byte_addr;
++    wire [7:0] sd_byte;
++    wire [7:0] arb_read_start, arb_write_start;
++    wire [31:0] arb_sector;
++    wire [2:0] sd_source;
++
++    wire rom_sd_read_start;
++    wire [31:0] rom_sd_sector;
++    wire rom_from_cart, rom_on_cart, rom_loader_mounted;
++    wire mdv_mounted;
++    wire [63:0] mdv_size;
++    wire [31:0] mdv_offset;
++    wire [63:0] rom_loader_size;
++    wire rom_loader_req, rom_loader_we;
++    wire [21:0] rom_loader_addr;
++    wire [1:0] rom_loader_ds;
++    wire [15:0] rom_loader_wdata;
++    wire rom_loader_ready, rom_loader_data_valid;
++    wire [15:0] rom_loader_data;
++    wire rom_loader_write_done;
++    wire rom_loading, rom_load_done, rom_load_fail;
++    wire [7:0] rom_sector_progress;
++
++    wire ipc_sd_read_start;
++    wire [31:0] ipc_sd_sector;
++    wire ipc_rom_write_enable;
++    wire [10:0] ipc_rom_write_address;
++    wire [7:0] ipc_rom_write_data;
++    wire ipc_loading, ipc_loaded, ipc_load_fail;
++    wire [7:0] ipc_sector_progress;
++
++    wire qlsd_access;
++    wire [15:0] qlsd_address;
++    wire [7:0] qlsd_data;
++    wire qlsd_dtack;
++    wire qlsd_spi_clk, qlsd_spi_mosi, qlsd_spi_miso, qlsd_cs1_n, qlsd_cs2_n;
++    reg qlsd_ce;
++    wire [31:0] qlsd_lba;
++    wire qlsd_sd_read, qlsd_sd_write;
++    reg qlsd_sd_ack;
++    reg [2:0] qlsd_ack_count;
++    wire [7:0] qlsd_buffer_data;
++    reg qlsd_read_previous, qlsd_write_previous;
++    reg qlsd_bridge_read_pending, qlsd_bridge_write_pending;
++    reg [31:0] qlsd_bridge_lba;
++
++    wire mdv_selected;
++    // QDOS polls the ZX8302 using CPU-timed loops. Turbo therefore raises
++    // CPU and tape together, preserving their validated timing ratio.
++    wire [1:0] active_cpu_speed =
++        cfg_turbo && mdv_selected && (cfg_speed < 2'd2) ? 2'd2 : cfg_speed;
++    wire mdv_gap, mdv_rx_ready;
++    wire [7:0] mdv_data;
++    wire mdv_image_ready;
++    wire mdv_sd_read_start, mdv_sd_write_start;
++    wire [31:0] mdv_sd_sector;
++    wire [7:0] mdv_sd_write_byte;
++    wire mdv_tx_full, mdv_write_enable, mdv_erase_enable, mdv_tx_write;
++    wire [7:0] mdv_tx_data;
++
++    // The end of the SDRAM holds two 32 KiB picture snapshots and then the
++    // 64 KiB QL ROM.
++    localparam [21:0] DYNAMIC_ROM_SDRAM_BASE = 22'h3f8000;
++    wire [21:0] rom_loader_sdram_addr = DYNAMIC_ROM_SDRAM_BASE +
++                                        rom_loader_addr;
++    wire [21:0] mapped_rom_sdram_addr = DYNAMIC_ROM_SDRAM_BASE +
++                                        {7'd0, mapped_rom_addr};
++    wire rom_loader_owns_sdram = rom_is_dynamic && !rom_load_done;
++
++    ql_sdram_router sdram_router (
++        .clk(clk), .reset(reset),
++        .host_req(1'b0), .host_we(1'b0), .host_addr(22'd0), .host_ds(2'b11),
++        .host_wdata(16'd0), .host_ready(), .host_data_valid(), .host_data(),
++        .host_write_done(),
++        .loader_req(rom_loader_owns_sdram && rom_loader_req),
++        .loader_we(rom_loader_we),
++        .loader_addr(rom_loader_sdram_addr),
++        .loader_ds(rom_loader_ds),
++        .loader_wdata(rom_loader_wdata),
++        .loader_ready(rom_loader_ready),
++        .loader_data_valid(rom_loader_data_valid),
++        .loader_data(rom_loader_data),
++        .loader_write_done(rom_loader_write_done),
++        .rom_req(!rom_loader_owns_sdram && mapped_rom_req),
++        .rom_addr(mapped_rom_sdram_addr),
++        .rom_ready(mapped_rom_ready),
++        .rom_data_valid(mapped_rom_data_valid),
++        .rom_data(mapped_rom_data),
++        .ram_req(mapped_sdram_req),
++        .ram_we(mapped_sdram_we),
++        .ram_addr(mapped_sdram_addr),
++        .ram_ds(mapped_sdram_ds),
++        .ram_wdata(mapped_sdram_wdata),
++        .ram_ready(mapped_sdram_ready),
++        .ram_data_valid(mapped_sdram_data_valid),
++        .ram_data(mapped_sdram_data),
++        .ram_write_done(mapped_sdram_write_done),
++        .snapshot_req(video_snapshot_req),
++        .snapshot_we(video_snapshot_we),
++        .snapshot_addr(video_snapshot_addr),
++        .snapshot_ds(video_snapshot_ds),
++        .snapshot_wdata(video_snapshot_wdata),
++        .snapshot_ready(video_snapshot_ready),
++        .snapshot_data_valid(video_snapshot_data_valid),
++        .snapshot_data(video_snapshot_data),
++        .snapshot_write_done(video_snapshot_write_done),
++        .system_req(sdram_system_req),
++        .system_we(sdram_system_we),
++        .system_addr(sdram_system_addr),
++        .system_ds(sdram_system_ds),
++        .system_wdata(sdram_system_wdata),
++        .system_ready(sdram_system_ready),
++        .system_data_valid(sdram_system_data_valid),
++        .system_data(sdram_system_data),
++        .system_write_done(sdram_system_write_done)
++    );
++
++    // Two snapshots in SDRAM decouple the QL's 50.08 Hz raster from HDMI.
++    ql_video_snapshot video_snapshot (
++        .clk(clk), .reset(reset),
++        .enable(sdram_init_done && !sdram_init_fail),
++        .native_frame(ql_native_frame),
++        .membase(video_membase_active),
++        .scanout_buffer_select(video_scanout_buffer_select),
++        .video_flags({video_flash_phase, blank_active, mode8_active}),
++        .screenshot_request(1'b0),
++        .screenshot_ready(),
++        .screenshot_flags(),
++        .snapshot_valid(video_snapshot_valid),
++        .snapshot_buffer_select(video_snapshot_buffer_select),
++        .snapshot_base(video_snapshot_base),
++        .req(video_snapshot_req),
++        .we(video_snapshot_we),
++        .addr(video_snapshot_addr),
++        .ds(video_snapshot_ds),
++        .wdata(video_snapshot_wdata),
++        .ready(video_snapshot_ready),
++        .data_valid(video_snapshot_data_valid),
++        .rdata(video_snapshot_data),
++        .write_done(video_snapshot_write_done)
++    );
++
++    mcu_spi mcu (
++        .clk(clk), .reset(reset),
++        .spi_io_ss(spi_csn), .spi_io_clk(spi_sck),
++        .spi_io_din(spi_mosi), .spi_io_dout(spi_miso),
++        .mcu_sys_strobe(mcu_sys_strobe), .mcu_hid_strobe(mcu_hid_strobe),
++        .mcu_osd_strobe(mcu_osd_strobe), .mcu_sdc_strobe(mcu_sdc_strobe),
++        .mcu_start(mcu_start), .mcu_dout(mcu_data),
++        .mcu_sys_din(sys_data), .mcu_hid_din(hid_data),
++        .mcu_osd_din(8'h00), .mcu_sdc_din(sdc_data)
++    );
++
++    ql_sysctrl #(.CONFIG_FILE(CONFIG_FILE)) sysctrl (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(mcu_sys_strobe), .data_in_start(mcu_start),
++        .data_in(mcu_data), .data_out(sys_data),
++        .int_out_n(spi_irqn),
++        .int_in({4'd0, sd_irq, 3'd0}), .int_ack(int_ack),
++        .config_read(config_read),
++        .cfg_reset(cfg_reset), .cfg_video(cfg_video), .cfg_small(cfg_small),
++        .cfg_ram(cfg_ram), .cfg_speed(cfg_speed), .cfg_turbo(cfg_turbo),
++        .cfg_azerty(cfg_azerty), .cfg_french(cfg_french),
++        .cfg_joy_swap(cfg_joy_swap), .cfg_pause(cfg_pause)
++    );
++
++    always @(posedge clk) begin
++        if (reset)
++            status_seen <= 1'b0;
++        else if (config_read)
++            status_seen <= 1'b1;
++    end
++
++    ql_companion_hid hid (
++        .clk(clk), .reset(reset),
++        .data_strobe(mcu_hid_strobe), .data_start(mcu_start),
++        .data_in(mcu_data),
++        .host_keyboard_azerty(cfg_azerty),
++        .rom_keyboard_french(cfg_french),
++        .joystick_swap(cfg_joy_swap),
++        .data_out(hid_data),
++        .matrix(keyboard_matrix)
++    );
++
++    ql_sd_request_arbiter sd_arbiter (
++        .clk(clk), .reset(reset),
++        .rom_read_start(rom_sd_read_start),
++        .rom_sector(rom_sd_sector),
++        .rom_from_cart(rom_from_cart),
++        .rom_on_cart(rom_on_cart),
++        .ipc_read_start(ipc_sd_read_start),
++        .ipc_sector(ipc_sd_sector),
++        .qlsd_read_start(qlsd_bridge_read_pending),
++        .qlsd_write_start(qlsd_bridge_write_pending),
++        .qlsd_sector(qlsd_bridge_lba),
++        .mdv_read_start(mdv_sd_read_start),
++        .mdv_write_start(mdv_sd_write_start),
++        .mdv_sector(mdv_sd_sector + mdv_offset),
++        .sd_busy(sd_busy), .sd_done(sd_done),
++        .sd_read_start(arb_read_start),
++        .sd_write_start(arb_write_start),
++        .sd_sector(arb_sector)
++    );
++
++    sd_card #(.CLK_DIV(SD_CLK_DIV), .SIMULATE(SD_SIMULATE)) card (
++        .rstn(!reset), .clk(clk),
++        .sdclk(sd_clk), .sdcmd(sd_cmd), .sddat(sd_dat),
++`ifdef SD_SPLIT_PINS
++        .sdcmd_in(sd_cmd_in), .sddat_in(sd_dat_in),
++`endif
++        .data_strobe(mcu_sdc_strobe), .data_start(mcu_start),
++        .data_in(mcu_data), .data_out(sdc_data),
++        .irq(sd_irq), .iack(int_ack[3]),
++        .image_size(sd_image_size), .image_mounted(sd_image_mounted),
++        .rstart(arb_read_start), .wstart(arb_write_start),
++        .rsector(arb_sector),
++        .rsrc(sd_source), .rbusy(sd_busy), .rdone(sd_done),
++        .inbyte(sd_source == 3'd0 ? mdv_sd_write_byte : qlsd_buffer_data),
++        .outen(sd_byte_valid), .outaddr(sd_byte_addr), .outbyte(sd_byte)
++    );
++
++    // The module shares one size register between the drives, complete on the
++    // edge that raises the mount pulse: sample it a cycle later, per drive,
++    // and give the users a pulse a cycle after that.
++    always @(posedge clk) begin
++        mounted_delay <= sd_image_mounted;
++        mounted_stable <= mounted_delay;
++        if (mounted_delay[0]) mdv_image_size <= sd_image_size;
++        if (mounted_delay[1]) qlsd_image_size <= sd_image_size;
++        if (mounted_delay[2]) rom_card_size <= sd_image_size;
++        if (mounted_delay[3]) ipc_image_size <= sd_image_size;
++    end
++
++    // QL-SD's sector requests, from the card it emulates to the real one
++    always @(posedge clk) begin
++        if (reset) begin
++            qlsd_ce <= 1'b0;
++            qlsd_sd_ack <= 1'b0;
++            qlsd_ack_count <= 3'd0;
++            qlsd_read_previous <= 1'b0;
++            qlsd_write_previous <= 1'b0;
++            qlsd_bridge_read_pending <= 1'b0;
++            qlsd_bridge_write_pending <= 1'b0;
++            qlsd_bridge_lba <= 32'd0;
++        end else begin
++            // QL-SD runs on every other cycle: four samples per SPI period
++            qlsd_ce <= !qlsd_ce;
++            qlsd_read_previous <= qlsd_sd_read;
++            qlsd_write_previous <= qlsd_sd_write;
++            if (sd_busy && sd_source == 3'd1) begin
++                qlsd_bridge_read_pending <= 1'b0;
++                qlsd_bridge_write_pending <= 1'b0;
++            end
++            if (qlsd_sd_read && !qlsd_read_previous) begin
++                qlsd_bridge_read_pending <= 1'b1;
++                qlsd_bridge_lba <= qlsd_lba;
++            end
++            if (qlsd_sd_write && !qlsd_write_previous) begin
++                qlsd_bridge_write_pending <= 1'b1;
++                qlsd_bridge_lba <= qlsd_lba;
++            end
++            if (sd_done && sd_source == 3'd1) begin
++                qlsd_sd_ack <= 1'b1;
++                qlsd_ack_count <= 3'd5;
++            end else if (qlsd_ack_count != 3'd0) begin
++                qlsd_ack_count <= qlsd_ack_count - 3'd1;
++                if (qlsd_ack_count == 3'd1)
++                    qlsd_sd_ack <= 1'b0;
++            end
++        end
++    end
++
++    ql_microdrive_stream microdrive (
++        .clk(clk),
++        .reset(reset),
++        // rewinds the cartridge after a QL reset, once a pending write is out
++        .core_reset(ql_system_reset),
++        .cpu_speed(active_cpu_speed),
++        .selected(mdv_selected),
++        .receive_ack(zx8302_rd && (zx8302_addr == 2'b10) && !zx8302_ds[1]),
++        .write_enable(mdv_write_enable),
++        .erase_enable(mdv_erase_enable),
++        .tx_write(mdv_tx_write),
++        .tx_data(mdv_tx_data),
++        .image_mounted(mdv_mounted),
++        .image_size(mdv_size),
++        .sd_read_start(mdv_sd_read_start),
++        .sd_write_start(mdv_sd_write_start),
++        .sd_sector(mdv_sd_sector),
++        .sd_write_byte(mdv_sd_write_byte),
++        .sd_busy(sd_busy),
++        .sd_done(sd_done),
++        // upstream's own number for the Microdrive is 2; a read of the ROM
++        // from the same file is not the Microdrive's
++        .sd_source(sd_source == 3'd0 && !rom_on_cart ? 3'd2 : 3'd7),
++        .sd_byte_valid(sd_byte_valid),
++        .sd_byte_addr(sd_byte_addr),
++        .sd_byte(sd_byte),
++        .image_ready(mdv_image_ready),
++        .gap(mdv_gap),
++        .tx_full(mdv_tx_full),
++        .rx_ready(mdv_rx_ready),
++        .data(mdv_data),
++        .debug_flags(), .debug_byte_position(), .debug_current_sector(),
++        .debug_buffer_valid(), .debug_buffer_sector_0(),
++        .debug_buffer_sector_1(), .debug_bit_counter(),
++        .debug_header_phase(), .debug_data_phase(), .debug_rx_count(),
++        .debug_rx_missed_count(), .debug_rx_xor(), .debug_rx_last()
++    );
++
++    ql_sd_qlromext qlromext (
++        .clk(clk),
++        .reset(ql_system_reset),
++        .ce_sd(qlsd_ce),
++        .romoel(!qlsd_access),
++        .address(qlsd_address),
++        .data_out(qlsd_data),
++        .dtack(qlsd_dtack),
++        .sd_clk(qlsd_spi_clk),
++        .sd_cs1_n(qlsd_cs1_n),
++        .sd_cs2_n(qlsd_cs2_n),
++        .sd_mosi(qlsd_spi_mosi),
++        .sd_miso(qlsd_spi_miso)
++    );
++
++    ql_sd_card qlsd_card (
++        .clk_sys(clk),
++        .reset(reset),
++        .sdhc(1'b1),
++        .img_mounted(mounted_stable[1]),
++        .img_size(qlsd_image_size),
++        .sd_lba(qlsd_lba),
++        .sd_rd(qlsd_sd_read),
++        .sd_wr(qlsd_sd_write),
++        .sd_ack(qlsd_sd_ack),
++        .sd_buff_addr(sd_byte_addr),
++        .sd_buff_dout(sd_byte),
++        .sd_buff_din(qlsd_buffer_data),
++        .sd_buff_wr(sd_byte_valid && sd_source == 3'd1),
++        .clk_spi(clk),
++        .ss(qlsd_cs1_n),
++        .sck(qlsd_spi_clk),
++        .mosi(qlsd_spi_mosi),
++        .miso(qlsd_spi_miso)
++    );
++
++    // The QL ROM: a file chosen for slot 2, or the one at the start of the
++    // file in the Microdrive's slot
++    ql_rom_source rom_source (
++        .clk(clk), .reset(reset),
++        .run(!cfg_reset),
++        .cart_mounted(mounted_stable[0]),
++        .cart_size(mdv_image_size),
++        .card_mounted(mounted_stable[2]),
++        .card_size(rom_card_size),
++        .mdv_mounted(mdv_mounted),
++        .mdv_size(mdv_size),
++        .mdv_offset(mdv_offset),
++        .loader_loading(rom_loading),
++        .loader_mounted(rom_loader_mounted),
++        .loader_size(rom_loader_size),
++        .from_cart(rom_from_cart)
++    );
++
++    wire rom_card_active = rom_from_cart ?
++        sd_source == 3'd0 && rom_on_cart : sd_source == 3'd2;
++
++    ql_sd_rom_loader rom_loader (
++        .clk(clk), .reset(reset),
++        .enable(rom_is_dynamic && sdram_init_done && !sdram_init_fail),
++        .image_mounted(rom_loader_mounted),
++        .image_size(rom_loader_size),
++        .sd_read_start(rom_sd_read_start),
++        .sd_sector(rom_sd_sector),
++        .sd_busy(sd_busy && rom_card_active),
++        .sd_done(sd_done && rom_card_active),
++        .sd_byte_valid(sd_byte_valid && rom_card_active),
++        .sd_byte_addr(sd_byte_addr),
++        .sd_byte(sd_byte),
++        .mem_req(rom_loader_req),
++        .mem_we(rom_loader_we),
++        .mem_addr(rom_loader_addr),
++        .mem_ds(rom_loader_ds),
++        .mem_wdata(rom_loader_wdata),
++        .mem_ready(rom_loader_ready),
++        .mem_data_valid(rom_loader_data_valid),
++        .mem_data(rom_loader_data),
++        .mem_write_done(rom_loader_write_done),
++        .loading(rom_loading),
++        .loaded(rom_load_done),
++        .failed(rom_load_fail),
++        .sector_progress(rom_sector_progress)
++    );
++
++    ql_ipc_rom_loader ipc_loader (
++        .clk(clk), .reset(reset),
++        .enable(1'b1),
++        .image_mounted(mounted_stable[3]),
++        .image_size(ipc_image_size),
++        .sd_read_start(ipc_sd_read_start),
++        .sd_sector(ipc_sd_sector),
++        .sd_busy(sd_busy && sd_source == 3'd3),
++        .sd_done(sd_done && sd_source == 3'd3),
++        .sd_byte_valid(sd_byte_valid && sd_source == 3'd3),
++        .sd_byte_addr(sd_byte_addr),
++        .sd_byte(sd_byte),
++        .rom_write_enable(ipc_rom_write_enable),
++        .rom_write_address(ipc_rom_write_address),
++        .rom_write_data(ipc_rom_write_data),
++        .loading(ipc_loading),
++        .loaded(ipc_loaded),
++        .failed(ipc_load_fail),
++        .sector_progress(ipc_sector_progress)
++    );
++
++    ql_sdram_memory sdram_memory (
++        .clk(clk), .reset(reset),
++        .fast_cpu(active_cpu_speed != 2'd0),
++        .client_addr(video_mem_addr),
++        .client_rd(video_mem_rd),
++        .client_ready(video_mem_ready),
++        .client_data_valid(video_mem_data_valid),
++        .client_data(video_mem_data),
++        .system_req(sdram_system_req),
++        .system_we(sdram_system_we),
++        .system_addr(sdram_system_addr),
++        .system_ds(sdram_system_ds),
++        .system_wdata(sdram_system_wdata),
++        .system_ready(sdram_system_ready),
++        .system_data_valid(sdram_system_data_valid),
++        .system_data(sdram_system_data),
++        .system_write_done(sdram_system_write_done),
++        .sdram_clk(O_sdram_clk),
++        .sdram_cke(O_sdram_cke),
++        .sdram_cs_n(O_sdram_cs_n),
++        .sdram_cas_n(O_sdram_cas_n),
++        .sdram_ras_n(O_sdram_ras_n),
++        .sdram_wen_n(O_sdram_wen_n),
++        .sdram_dq(IO_sdram_dq),
++        .sdram_addr(O_sdram_addr),
++        .sdram_ba(O_sdram_ba),
++        .sdram_dqm(O_sdram_dqm),
++        .init_done(sdram_init_done),
++        .init_fail(sdram_init_fail)
++    );
++
++    // Into the pixel clock: the reset, and the picture settings, so that the
++    // picture's counters and the encoder's change on the same cycle.
++    reg [2:0] reset_pixel_sync = 3'b111;
++    reg [3:0] mode_meta = 4'd3, mode_pixel = 4'd3;      // {small, mode}
++    always @(posedge clk_hdmi) begin
++        reset_pixel_sync <= {reset_pixel_sync[1:0], reset};
++        mode_meta <= {cfg_small, cfg_video};
++        mode_pixel <= mode_meta;
++    end
++    assign hdmi_reset = reset_pixel_sync[2];
++
++    ql_video_test video (
++        .clk_bus(clk),
++        .clk_pixel(clk_hdmi),
++        .reset(reset),
++        .reset_pixel(hdmi_reset),
++        .core_reset(ql_system_reset),
++        .video_mode(mode_pixel[2:0]),
++        .small_screen(mode_pixel[3]),
++        .snapshot_valid(video_snapshot_valid),
++        .snapshot_base(video_snapshot_base),
++        .snapshot_buffer_select(video_snapshot_buffer_select),
++        .scanout_buffer_select(video_scanout_buffer_select),
++        .membase_active(video_membase_active),
++        .mem_addr(video_mem_addr),
++        .mem_rd(video_mem_rd),
++        .mem_ready(video_mem_ready),
++        .mem_data_valid(video_mem_data_valid),
++        .mem_data(video_mem_data),
++        .mc_stat_wr(zx8301_mc_stat_wr),
++        .mc_stat_data(zx8301_mc_stat_data),
++        .rgb(rgb),
++        .mode8_active(mode8_active),
++        .blank_active(blank_active),
++        .flash_phase_active(video_flash_phase),
++        .ql_ce(ql_native_ce),
++        .ql_h(ql_native_h),
++        .ql_v(ql_native_v),
++        .ql_hs(ql_native_hs),
++        .ql_vs(ql_native_vs),
++        .ql_hblank(ql_native_hblank),
++        .ql_vblank(ql_native_vblank),
++        .ql_frame(ql_native_frame),
++        .fetch_underflow(fetch_underflow),
++        .x(x),
++        .y(y)
++    );
++
++    // The QL runs once memory and ROM are ready and the system has let go.
++    wire ql_core_ready = sdram_init_done && !sdram_init_fail &&
++                         !ipc_loading && rom_load_done && !cfg_reset;
++
++    reg [14:0] ql_reset_count = 15'h7fff;
++    always @(posedge clk) begin
++        if (reset || !ql_core_ready)
++            ql_reset_count <= 15'h7fff;
++        else if (ql_reset_count != 15'd0)
++            ql_reset_count <= ql_reset_count - 15'd1;
++    end
++
++    assign ql_system_reset = reset || (ql_reset_count != 15'd0);
++    assign cpu_run_enable = ql_core_ready && !ql_system_reset && !cfg_pause;
++
++    // The second processor: the user's IPC ROM if one was loaded, else the
++    // stand-in. Chosen while the QL is in reset.
++    reg use_builtin_ipc = 1'b1;
++    always @(posedge clk)
++        if (ql_system_reset)
++            use_builtin_ipc <= !ipc_loaded;
++
++    // 48 MHz * 15019 / 65536 = 11.0002 MHz, the 8049's clock
++    wire [16:0] ipc_ce_sum = {1'b0, ipc_ce_accumulator} + 17'd15019;
++    always @(posedge clk) begin
++        if (ql_system_reset) begin
++            ipc_ce_accumulator <= 16'd0;
++            ipc_ce_11m <= 1'b0;
++        end else begin
++            ipc_ce_accumulator <= ipc_ce_sum[15:0];
++            ipc_ce_11m <= ipc_ce_sum[16];
++        end
++    end
++
++    wire cpu_base_ram = (cpu_addr >= 24'h020000) &&
++                        (cpu_addr <= 24'h03ffff);
++
++    ql_timing bus_timing (
++        .clk_sys(clk),
++        .reset(ql_system_reset),
++        .enable(cpu_run_enable && (active_cpu_speed == 2'd0)),
++        .ce_bus_p(cpu_ce_bus_p),
++        .vblank(ql_native_vblank),
++        .cpu_uds(!cpu_uds_n),
++        .cpu_lds(!cpu_lds_n),
++        .cpu_rw(cpu_rw),
++        .cpu_uncontended(!cpu_base_ram),
++        .ram_delay_dtack(ram_delay_dtack)
++    );
++
++    ql_cpu_bus_bridge bus_bridge (
++        .clk(clk),
++        .reset(ql_system_reset),
++        .cpu_addr(cpu_addr),
++        .cpu_data_out(cpu_data_out),
++        .cpu_data_in(cpu_data_in),
++        .cpu_as_n(cpu_as_n),
++        .cpu_rw(cpu_rw),
++        .cpu_uds_n(cpu_uds_n),
++        .cpu_lds_n(cpu_lds_n),
++        .cpu_iack(cpu_fc == 3'b111),
++        .cpu_dtack_n(cpu_dtack_n),
++        .timing_delay(ram_delay_dtack),
++        .ce_bus_p(cpu_ce_bus_p),
++        .system_req(bus_mem_req),
++        .system_we(bus_mem_we),
++        .system_addr(bus_mem_addr),
++        .system_ds(bus_mem_ds),
++        .system_wdata(bus_mem_wdata),
++        .system_ready(bus_mem_ready),
++        .system_data_valid(bus_mem_data_valid),
++        .system_data(bus_mem_data),
++        .system_write_done(bus_mem_write_done)
++    );
++
++    ql_memory_map memory_map (
++        .clk(clk),
++        .reset(ql_system_reset),
++        .ram_config(cfg_ram),
++        .bus_req(bus_mem_req),
++        .bus_we(bus_mem_we),
++        .bus_addr(bus_mem_addr),
++        .bus_ds(bus_mem_ds),
++        .bus_wdata(bus_mem_wdata),
++        .bus_ready(bus_mem_ready),
++        .bus_data_valid(bus_mem_data_valid),
++        .bus_data(bus_mem_data),
++        .bus_write_done(bus_mem_write_done),
++        .rom_is_diagnostic(rom_is_diagnostic),
++        .rom_is_dynamic(rom_is_dynamic),
++        .boot_vectors_active(1'b0),
++        .boot_ssp(32'd0),
++        .boot_pc(32'd0),
++        .dynamic_rom_req(mapped_rom_req),
++        .dynamic_rom_addr(mapped_rom_addr),
++        .dynamic_rom_ready(mapped_rom_ready),
++        .dynamic_rom_data_valid(mapped_rom_data_valid),
++        .dynamic_rom_data(mapped_rom_data),
++        .qlsd_access(qlsd_access),
++        .qlsd_address(qlsd_address),
++        .qlsd_dtack(qlsd_dtack),
++        .qlsd_data(qlsd_data),
++        .qsound_present(1'b0),
++        .qsound_access(),
++        .qsound_ready(1'b0),
++        .qsound_data_valid(1'b0),
++        .qsound_data(16'd0),
++        .qsound_write_done(1'b0),
++        .mc_stat_wr(zx8301_mc_stat_wr),
++        .mc_stat_data(zx8301_mc_stat_data),
++        .zx8302_wr(zx8302_wr),
++        .zx8302_rd(zx8302_rd),
++        .zx8302_addr(zx8302_addr),
++        .zx8302_ds(zx8302_ds),
++        .zx8302_wdata(zx8302_wdata),
++        .zx8302_rdata(zx8302_rdata),
++        .zx8302_write_done(zx8302_write_done),
++        .ram_req(mapped_sdram_req),
++        .ram_we(mapped_sdram_we),
++        .ram_addr(mapped_sdram_addr),
++        .ram_ds(mapped_sdram_ds),
++        .ram_wdata(mapped_sdram_wdata),
++        .ram_ready(mapped_sdram_ready),
++        .ram_data_valid(mapped_sdram_data_valid),
++        .ram_data(mapped_sdram_data),
++        .ram_write_done(mapped_sdram_write_done)
++    );
++
++    wire ql_audio;
++    ql_zx8302 zx8302 (
++        .clk(clk),
++        .reset(ql_system_reset),
++        .ce_11m(ipc_ce_11m),
++        .ce_bus_n(cpu_ce_bus_n),
++        .vs(ql_native_vs),
++        .keyboard_matrix(keyboard_matrix),
++        .use_builtin_ipc(use_builtin_ipc),
++        .ipc_rom_write_enable(ipc_rom_write_enable),
++        .ipc_rom_write_address(ipc_rom_write_address),
++        .ipc_rom_write_data(ipc_rom_write_data),
++        .microdrive_gap(mdv_gap),
++        .microdrive_rx_ready(mdv_rx_ready),
++        .microdrive_tx_full(mdv_tx_full),
++        .microdrive_data(mdv_data),
++        .microdrive_selected(mdv_selected),
++        .microdrive_write_enable(mdv_write_enable),
++        .microdrive_erase_enable(mdv_erase_enable),
++        .microdrive_tx_write(mdv_tx_write),
++        .microdrive_tx_data(mdv_tx_data),
++        .cpu_read(zx8302_rd),
++        .cpu_write(zx8302_wr),
++        .cpu_addr(zx8302_addr),
++        .cpu_ds_n(zx8302_ds),
++        .cpu_din(zx8302_wdata),
++        .cpu_write_done(zx8302_write_done),
++        .cpu_dout(zx8302_rdata),
++        .ipl_n(cpu_ipl_n),
++        .ipc_ready(zx8302_ipc_ready),
++        .audio(ql_audio)
++    );
++    assign audio = ql_audio;
++
++    ql_cpu_fx68k cpu (
++        .clk(clk),
++        .reset(ql_system_reset),
++        .enable(cpu_run_enable),
++        .ram_config(cfg_ram),
++        .cpu_speed(active_cpu_speed),
++        .cpu_addr(cpu_addr),
++        .cpu_data_out(cpu_data_out),
++        .cpu_data_in(cpu_data_in),
++        .cpu_as_n(cpu_as_n),
++        .cpu_rw(cpu_rw),
++        .cpu_uds_n(cpu_uds_n),
++        .cpu_lds_n(cpu_lds_n),
++        .cpu_dtack_n(cpu_dtack_n),
++        .cpu_ipl_n(cpu_ipl_n),
++        .cpu_fc(cpu_fc),
++        .ce_bus_p(cpu_ce_bus_p),
++        .ce_bus_n(cpu_ce_bus_n),
++        .debug_reg_select(5'd0),
++        .debug_bit_select(5'd0),
++        .debug_reg_bit(),
++        .debug_pc(),
++        .debug_sr(),
++        .debug_ir()
++    );
++
++    // ---------------- status screen, overlay ----------------
++    wire memory_failure = sdram_init_fail || rom_load_fail;
++    // Until the QL has a ROM and is released, the picture says why not.
++    wire status_wanted = !rom_load_done || cfg_reset;
++
++    reg [26:0] wait_timer = 27'd0;
++    always @(posedge clk) begin
++        if (reset || !status_wanted || rom_loading)
++            wait_timer <= 27'd0;
++        else if (!wait_timer[26])
++            wait_timer <= wait_timer + 27'd1;
++    end
++
++    localparam [3:0] BOOT_MEMORY      = 4'd0;
++    localparam [3:0] BOOT_WAIT        = 4'd1;
++    localparam [3:0] BOOT_NO_SYSTEM   = 4'd2;
++    localparam [3:0] BOOT_ROM_MISSING = 4'd3;
++    localparam [3:0] BOOT_LOADING     = 4'd4;
++    localparam [3:0] BOOT_ROM_FAILED  = 4'd5;
++    localparam [3:0] BOOT_RESET_HELD  = 4'd6;
++    localparam [3:0] BOOT_SDRAM_FAIL  = 4'd7;
++    localparam [3:0] BOOT_IPC_LOADING = 4'd11;
++    reg [3:0] boot_status;
++    always @(*) begin
++        if (sdram_init_fail)
++            boot_status = BOOT_SDRAM_FAIL;
++        else if (!sdram_init_done)
++            boot_status = BOOT_MEMORY;
++        else if (ipc_loading)
++            boot_status = BOOT_IPC_LOADING;
++        else if (rom_load_fail)
++            boot_status = BOOT_ROM_FAILED;
++        else if (rom_loading)
++            boot_status = BOOT_LOADING;
++        else if (rom_load_done && cfg_reset)
++            boot_status = BOOT_RESET_HELD;
++        else if (!wait_timer[26])
++            boot_status = BOOT_WAIT;
++        else if (!status_seen)
++            boot_status = BOOT_NO_SYSTEM;
++        else
++            boot_status = BOOT_ROM_MISSING;
++    end
++
++    wire [23:0] status_rgb;
++    ql_boot_status boot_status_display (
++        .clk(clk_hdmi),
++        .reset(hdmi_reset),
++        .x(x),
++        .y(y),
++        .status(boot_status),
++        .progress(ipc_loading ? ipc_sector_progress : rom_sector_progress),
++        .rgb(status_rgb)
++    );
++
++    // a red corner marks a memory or ROM failure
++    wire [23:0] picture_rgb = status_wanted ? status_rgb :
++        (memory_failure && x < 11'd16 && y < 10'd16) ? 24'hff2020 : rgb;
++
++    ql_companion_osd osd (
++        .clk_bus(clk),
++        .clk_pixel(clk_hdmi),
++        .reset(reset),
++        .data_strobe(mcu_osd_strobe),
++        .data_start(mcu_start),
++        .data_in(mcu_data),
++        .x(x),
++        .y(y),
++        .small_screen(mode_pixel[3]),
++        .rgb_in(picture_rgb),
++        .rgb_out(hdmi_rgb)
++    );
++    assign hdmi_60hz = mode_pixel[2:0] >= 3'd3;
++
++    reg [24:0] heartbeat = 25'd0;
++    always @(posedge clk)
++        heartbeat <= heartbeat + 25'd1;
++
++    assign leds[0] = heartbeat[24];
++    assign leds[1] = rom_load_done && !ql_system_reset;
++    assign leds[2] = fetch_underflow || memory_failure;
++    assign leds[3] = mdv_selected;
++    assign leds[4] = config_read;
++    assign leds[5] = use_builtin_ipc;
++
++endmodule
+diff --git a/port/rtl/ql_ipc_builtin.sv b/port/rtl/ql_ipc_builtin.sv
+new file mode 100644
+index 0000000..a962b43
+--- /dev/null
++++ b/port/rtl/ql_ipc_builtin.sv
+@@ -0,0 +1,440 @@
++// A stand-in for the Sinclair QL's second processor (the 8049 "IPC") written in
++// logic, so that the machine works without any copyrighted firmware.
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// Written for this project from the link protocol as documented in the sources
++// of Minerva (GPL-2.0, Laurence Reeves): inc/ipcmd, ip/int.asm, mt/ipcom.asm
++// and tb/english/kbenc.asm. No Sinclair or Hermes firmware was read.
++//
++// Link: the ZX8302 holds comdata high when idle. A write by the 68000 loads a
++// start bit (0), the data bit and ones. For each bit this module sees comdata
++// low, pulses comctrl (the data bit appears on comdata), takes the bit or
++// drives its reply bit, and pulses comctrl again, which makes the ZX8302 latch
++// comdata for the 68000 and clear its busy flag. All values go msb first.
++//
++// Done: status (1), keyboard queue with modifiers and the "still held" flag
++// (8), key row (9), sound (10, 11), serial reads answered as empty (6, 7),
++// random (14), test (15); open/close and baud are accepted and ignored.
++// Not done: serial ports, the sound's random and fuzz effects, level 7 from the
++// keyboard. Sound timing is from the usual figures, not measured.
++module ql_ipc_builtin #(
++    parameter integer CLOCK_HZ = 48_000_000,
++    // sound: one pitch step is half a period of (pitch + 11) of these
++    parameter integer PITCH_TICK = 2097,
++    // one unit of duration and step interval (72 us)
++    parameter integer TIME_TICK = 3456,
++    // clocks between two keyboard scans
++    parameter integer SCAN_TICKS = 240_000
++) (
++    input  wire        clk,
++    input  wire        reset,
++    input  wire        comdata_in,        // from the ZX8302
++    input  wire [63:0] keyboard_matrix,   // bit row*8+column, 1 = pressed
++    output reg         comctrl,           // idle high
++    output reg         comdata_out,       // idle high (wired AND)
++    output wire        audio,
++    output wire [1:0]  ipl
++);
++    assign ipl = 2'b11;                    // no interrupt requests
++
++    // ---- link, one bit at a time ----
++    localparam [3:0] L_INIT = 4'd0, L_INIT_GAP = 4'd1, L_IDLE = 4'd2,
++                     L_PULSE1 = 4'd3, L_SETTLE = 4'd4, L_DRIVE = 4'd5,
++                     L_PULSE2 = 4'd6, L_RELEASE = 4'd7, L_DONE = 4'd8;
++    localparam [4:0] PHASE = 5'd15;
++
++    reg [3:0] link;
++    reg [4:0] wait_count;
++    reg [2:0] init_pulses;
++    reg       rx_bit;
++    reg       bit_done;                    // one clock: a bit has been moved
++
++    // ---- commands ----
++    localparam [2:0] C_COMMAND = 3'd0, C_RECEIVE = 3'd1, C_SEND = 3'd2,
++                     C_KEYS = 3'd3;
++    reg [2:0]  phase;
++    reg [3:0]  command;
++    reg [63:0] rx_shift;
++    reg [6:0]  rx_left;
++    reg [15:0] tx_shift;                   // next bit at the top
++    reg [4:0]  tx_left;
++    reg [2:0]  keys_left;                  // key entries still to be sent
++
++    wire sending = phase == C_SEND || phase == C_KEYS;
++
++    // ---- keyboard ----
++    reg [63:0] key_seen;
++    reg [5:0]  scan_index;
++    reg        scanning;
++    reg [17:0] scan_timer;
++    reg [9:0]  queue [0:7];                // {lost, shift, ctrl, alt, code}
++    reg [2:0]  q_head, q_tail;
++    reg [3:0]  q_count;
++    reg [5:0]  last_key;                   // matrix index of the newest entry
++    reg        last_key_valid;
++    reg        q_push, q_pop, q_flush;
++
++    wire last_held = last_key_valid && keyboard_matrix[last_key];
++    wire modifier_index = (scan_index == 6'd56) || (scan_index == 6'd57) ||
++                          (scan_index == 6'd58);
++    wire key_now = keyboard_matrix[scan_index];
++    // the QL's key number: row counted from 7 downwards, then the column
++    wire [5:0] scan_code = {~scan_index[5:3], scan_index[2:0]};
++    wire [2:0] sca = {keyboard_matrix[56], keyboard_matrix[57],
++                      keyboard_matrix[58]};
++    wire q_full = q_count >= 4'd7;
++    wire [9:0] q_front = queue[q_head];
++
++    always @(posedge clk) begin
++        q_push <= 1'b0;
++        if (reset) begin
++            key_seen <= 64'd0;
++            scan_index <= 6'd0;
++            scanning <= 1'b0;
++            scan_timer <= 18'd0;
++            q_head <= 3'd0;
++            q_tail <= 3'd0;
++            q_count <= 4'd0;
++            last_key <= 6'd0;
++            last_key_valid <= 1'b0;
++        end else begin
++            if (!scanning) begin
++                if (scan_timer == SCAN_TICKS - 1) begin
++                    scan_timer <= 18'd0;
++                    scan_index <= 6'd0;
++                    scanning <= 1'b1;
++                end else begin
++                    scan_timer <= scan_timer + 18'd1;
++                end
++            end else begin
++                key_seen[scan_index] <= key_now;
++                if (key_now && !key_seen[scan_index] && !modifier_index) begin
++                    if (!q_full) begin
++                        queue[q_tail] <= {1'b0, sca, scan_code};
++                        q_tail <= q_tail + 3'd1;
++                        last_key <= scan_index;
++                        last_key_valid <= 1'b1;
++                        q_push <= 1'b1;
++                    end else begin
++                        queue[q_tail - 3'd1][9] <= 1'b1;   // keys were lost
++                    end
++                end
++                scan_index <= scan_index + 6'd1;
++                if (scan_index == 6'd63)
++                    scanning <= 1'b0;
++            end
++
++            if (q_pop)
++                q_head <= q_head + 3'd1;
++            q_count <= q_count + {3'd0, q_push} - {3'd0, q_pop};
++
++            if (q_flush) begin
++                q_head <= q_tail;
++                q_count <= 4'd0;
++                last_key_valid <= 1'b0;
++            end
++        end
++    end
++
++    // q_count lags a push by a clock; commands are far slower than that
++    wire kb_pending = (q_count != 4'd0) || last_held;
++    wire [2:0] report_count = q_count > 4'd7 ? 3'd7 : q_count[2:0];
++
++    // ---- sound ----
++    reg        sound_on;
++    reg        sound_out;
++    reg [7:0]  pitch, pitch_low, pitch_high;
++    reg [15:0] interval, duration, interval_count, duration_count;
++    reg signed [3:0] step;
++    reg [11:0] pitch_prescale;
++    reg [8:0]  pitch_count;
++    reg [11:0] time_prescale;
++    reg        sound_start, sound_stop;
++
++    assign audio = sound_on && sound_out;
++
++    // parameters as received, first bit at the top of rx_shift
++    wire [7:0]  p_pitch1 = rx_shift[63:56];
++    wire [7:0]  p_pitch2 = rx_shift[55:48];
++    wire [15:0] p_interval = {rx_shift[39:32], rx_shift[47:40]};  // low first
++    wire [15:0] p_duration = {rx_shift[23:16], rx_shift[31:24]};
++    wire [3:0]  p_step = rx_shift[15:12];
++
++    wire signed [9:0] pitch_next = $signed({2'b00, pitch}) +
++                                   $signed({{6{step[3]}}, step});
++    wire pitch_leaves = pitch_next < $signed({2'b00, pitch_low}) ||
++                        pitch_next > $signed({2'b00, pitch_high});
++
++    always @(posedge clk) begin
++        if (reset) begin
++            sound_on <= 1'b0;
++            sound_out <= 1'b0;
++            pitch <= 8'd0;
++            pitch_low <= 8'd0;
++            pitch_high <= 8'd0;
++            interval <= 16'd0;
++            duration <= 16'd0;
++            interval_count <= 16'd0;
++            duration_count <= 16'd0;
++            step <= 4'sd0;
++            pitch_prescale <= 12'd0;
++            pitch_count <= 9'd0;
++            time_prescale <= 12'd0;
++        end else begin
++            if (sound_on) begin
++                if (pitch_prescale == PITCH_TICK - 1) begin
++                    pitch_prescale <= 12'd0;
++                    if (pitch_count >= {1'b0, pitch} + 9'd10) begin
++                        pitch_count <= 9'd0;
++                        sound_out <= ~sound_out;
++                    end else begin
++                        pitch_count <= pitch_count + 9'd1;
++                    end
++                end else begin
++                    pitch_prescale <= pitch_prescale + 12'd1;
++                end
++
++                if (time_prescale == TIME_TICK - 1) begin
++                    time_prescale <= 12'd0;
++                    if (duration != 16'd0) begin
++                        if (duration_count + 16'd1 >= duration)
++                            sound_on <= 1'b0;
++                        duration_count <= duration_count + 16'd1;
++                    end
++                    if (interval != 16'd0 && step != 4'sd0 &&
++                        pitch_low != pitch_high) begin
++                        if (interval_count + 16'd1 >= interval) begin
++                            interval_count <= 16'd0;
++                            if (pitch_leaves)
++                                step <= -step;          // turn round
++                            else
++                                pitch <= pitch_next[7:0];
++                        end else begin
++                            interval_count <= interval_count + 16'd1;
++                        end
++                    end
++                end else begin
++                    time_prescale <= time_prescale + 12'd1;
++                end
++            end
++
++            if (sound_start) begin
++                sound_on <= 1'b1;
++                sound_out <= 1'b0;
++                pitch <= p_pitch1;
++                pitch_low <= p_pitch1 < p_pitch2 ? p_pitch1 : p_pitch2;
++                pitch_high <= p_pitch1 < p_pitch2 ? p_pitch2 : p_pitch1;
++                interval <= p_interval;
++                duration <= p_duration;
++                step <= p_step;
++                interval_count <= 16'd0;
++                duration_count <= 16'd0;
++                pitch_prescale <= 12'd0;
++                pitch_count <= 9'd0;
++                time_prescale <= 12'd0;
++            end
++            if (sound_stop)
++                sound_on <= 1'b0;
++        end
++    end
++
++    reg [15:0] random = 16'h1d37;
++    always @(posedge clk)
++        random <= {random[14:0],
++                   random[15] ^ random[13] ^ random[12] ^ random[10]};
++
++    // ---- link and command engine ----
++    wire [3:0] command_in = {rx_shift[2:0], rx_bit};
++    wire [7:0] row_select = keyboard_matrix[{rx_shift[1:0], rx_bit, 3'b000}
++                                            +: 8];
++    wire [7:0] status_byte = {1'b0, 1'b0, 2'b00, last_held, 1'b0,
++                              sound_on, kb_pending};
++    reg  start_after;                      // sound starts once rx_shift is full
++    reg  [3:0] rx_count4;
++
++    always @(posedge clk) begin
++        bit_done <= 1'b0;
++        q_pop <= 1'b0;
++        q_flush <= 1'b0;
++        sound_start <= 1'b0;
++        sound_stop <= 1'b0;
++
++        if (reset) begin
++            link <= L_INIT;
++            wait_count <= 5'd0;
++            init_pulses <= 3'd0;
++            comctrl <= 1'b1;
++            comdata_out <= 1'b1;
++            rx_bit <= 1'b0;
++            phase <= C_COMMAND;
++            command <= 4'd0;
++            rx_shift <= 64'd0;
++            rx_left <= 7'd4;
++            tx_shift <= 16'd0;
++            tx_left <= 5'd0;
++            keys_left <= 3'd0;
++            start_after <= 1'b0;
++        end else begin
++            if (start_after) begin
++                start_after <= 1'b0;
++                sound_start <= 1'b1;
++            end
++
++            if (wait_count != 5'd0) begin
++                wait_count <= wait_count - 5'd1;
++            end else begin
++                case (link)
++                    // The ZX8302 comes out of reset with zeros in its shift
++                    // register; clock them out so that comdata rests high.
++                    L_INIT: begin
++                        comctrl <= 1'b0;
++                        wait_count <= PHASE;
++                        link <= L_INIT_GAP;
++                    end
++                    L_INIT_GAP: begin
++                        comctrl <= 1'b1;
++                        wait_count <= PHASE;
++                        if (init_pulses == 3'd4) begin
++                            link <= L_IDLE;
++                        end else begin
++                            init_pulses <= init_pulses + 3'd1;
++                            link <= L_INIT;
++                        end
++                    end
++                    L_IDLE: if (!comdata_in) begin
++                        comctrl <= 1'b0;
++                        wait_count <= PHASE;
++                        link <= L_PULSE1;
++                    end
++                    L_PULSE1: begin
++                        comctrl <= 1'b1;
++                        wait_count <= PHASE;
++                        link <= L_SETTLE;
++                    end
++                    L_SETTLE: begin
++                        rx_bit <= comdata_in;
++                        comdata_out <= sending ? tx_shift[15] : 1'b1;
++                        wait_count <= PHASE;
++                        link <= L_DRIVE;
++                    end
++                    L_DRIVE: begin
++                        comctrl <= 1'b0;
++                        wait_count <= PHASE;
++                        link <= L_PULSE2;
++                    end
++                    L_PULSE2: begin
++                        comctrl <= 1'b1;
++                        wait_count <= 5'd3;
++                        link <= L_RELEASE;
++                    end
++                    L_RELEASE: begin
++                        comdata_out <= 1'b1;
++                        bit_done <= 1'b1;
++                        wait_count <= 5'd1;
++                        link <= L_DONE;
++                    end
++                    default: link <= L_IDLE;
++                endcase
++            end
++
++            if (bit_done) begin
++                case (phase)
++                    C_COMMAND: begin
++                        rx_shift <= {rx_shift[62:0], rx_bit};
++                        if (rx_left != 7'd1) begin
++                            rx_left <= rx_left - 7'd1;
++                        end else begin
++                            command <= command_in;
++                            rx_left <= 7'd4;
++                            case (command_in)
++                                4'h0: begin
++                                    sound_stop <= 1'b1;
++                                    q_flush <= 1'b1;
++                                end
++                                4'h1: begin
++                                    tx_shift <= {status_byte, 8'h00};
++                                    tx_left <= 5'd8;
++                                    phase <= C_SEND;
++                                end
++                                4'h6, 4'h7: begin       // serial: nothing
++                                    tx_shift <= 16'h0000;
++                                    tx_left <= 5'd8;
++                                    phase <= C_SEND;
++                                end
++                                4'h8: begin
++                                    tx_shift <= {last_held, report_count,
++                                                 12'h000};
++                                    tx_left <= 5'd4;
++                                    keys_left <= report_count;
++                                    phase <= C_KEYS;
++                                end
++                                4'h9, 4'hc, 4'hd: phase <= C_RECEIVE;
++                                4'ha: begin
++                                    rx_left <= 7'd64;
++                                    phase <= C_RECEIVE;
++                                end
++                                4'hb: sound_stop <= 1'b1;
++                                4'he: begin
++                                    tx_shift <= random;
++                                    tx_left <= 5'd16;
++                                    phase <= C_SEND;
++                                end
++                                4'hf: begin
++                                    rx_left <= 7'd8;
++                                    phase <= C_RECEIVE;
++                                end
++                                default: ;              // 2..5: serial open
++                            endcase
++                        end
++                    end
++
++                    C_RECEIVE: begin
++                        rx_shift <= {rx_shift[62:0], rx_bit};
++                        if (rx_left != 7'd1) begin
++                            rx_left <= rx_left - 7'd1;
++                        end else begin
++                            rx_left <= 7'd4;
++                            phase <= C_COMMAND;
++                            if (command == 4'h9) begin
++                                tx_shift <= {row_select, 8'h00};
++                                tx_left <= 5'd8;
++                                phase <= C_SEND;
++                            end else if (command == 4'ha) begin
++                                start_after <= 1'b1;
++                            end else if (command == 4'hf) begin
++                                tx_shift <= {rx_shift[6:0], rx_bit, 8'h00};
++                                tx_left <= 5'd8;
++                                phase <= C_SEND;
++                            end
++                        end
++                    end
++
++                    C_SEND: begin
++                        tx_shift <= {tx_shift[14:0], 1'b0};
++                        tx_left <= tx_left - 5'd1;
++                        if (tx_left == 5'd1)
++                            phase <= C_COMMAND;
++                    end
++
++                    default: begin                      // C_KEYS
++                        tx_shift <= {tx_shift[14:0], 1'b0};
++                        tx_left <= tx_left - 5'd1;
++                        if (tx_left == 5'd1) begin
++                            if (keys_left == 3'd0) begin
++                                phase <= C_COMMAND;
++                            end else begin
++                                // a modifier nibble and the key number byte
++                                tx_shift <= {q_front[9:6], 2'b00, q_front[5:0],
++                                             4'h0};
++                                tx_left <= 5'd12;
++                                keys_left <= keys_left - 3'd1;
++                                q_pop <= 1'b1;
++                            end
++                        end
++                    end
++                endcase
++            end
++        end
++    end
++
++endmodule
+diff --git a/port/rtl/ql_rom_source.sv b/port/rtl/ql_rom_source.sv
+new file mode 100644
+index 0000000..e96704b
+--- /dev/null
++++ b/port/rtl/ql_rom_source.sv
+@@ -0,0 +1,120 @@
++// Where the QL ROM comes from. There is none in the core: it is a file on the
++// card, either one chosen as "QL ROM" (drive slot 2), or the first 48 KiB of
++// the file in the Microdrive slot (slot 0). That slot takes
++//     a cartridge              174930 bytes
++//     a ROM and a cartridge    49152 + 174930 bytes
++//     a ROM alone              49152 bytes (drive empty)
++// A ROM chosen in slot 2 wins. The one in slot 0 is read only if no ROM has
++// been read since the core started (or after the chosen one is removed), so
++// that changing cartridges does not restart the QL. This module stands between
++// the slots' mount events and upstream's Microdrive stream and ROM loader.
++// SPDX-License-Identifier: GPL-3.0-or-later
++module ql_rom_source #(
++    parameter [63:0] ROM_BYTES = 64'd49152,
++    parameter [63:0] MDV_BYTES = 64'd174930
++) (
++    input  wire        clk,
++    input  wire        reset,
++    input  wire        run,             // the system has released the QL
++
++    // the card's drive slots 0 and 2: pulse, size valid; size 0: ejected
++    input  wire        cart_mounted,
++    input  wire [63:0] cart_size,
++    input  wire        card_mounted,
++    input  wire [63:0] card_size,
++
++    // to the Microdrive
++    output reg         mdv_mounted,     // pulse, a cycle after mdv_size
++    output reg  [63:0] mdv_size,
++    output reg  [31:0] mdv_offset,      // sectors before the cartridge
++
++    // the ROM loader
++    input  wire        loader_loading,
++    output reg         loader_mounted,  // pulse, a cycle after loader_size
++    output reg  [63:0] loader_size,
++    output reg         from_cart        // 1: its sectors come from slot 0
++);
++    reg        cart_rom;                // slot 0 holds a file with a ROM
++    reg        card_rom;                // slot 2 holds a file
++    reg        card_waiting;            // which the loader has not had
++    reg [63:0] card_size_held;
++    reg        given;                   // the loader has been given a ROM
++    reg        gone;                    // the chosen file in use was ejected
++    reg        mdv_announce, announce;
++    reg [3:0]  settle;                  // until the loader shows "loading"
++
++    wire idle = !loader_loading && !announce && settle == 4'd0 &&
++                !loader_mounted;
++    wire with_cart = cart_size == ROM_BYTES + MDV_BYTES;
++    wire rom_only = cart_size == ROM_BYTES;
++
++    always @(posedge clk) begin
++        loader_mounted <= announce;
++        announce <= 1'b0;
++        mdv_mounted <= mdv_announce;
++        mdv_announce <= 1'b0;
++        if (reset) begin
++            cart_rom <= 1'b0;
++            card_rom <= 1'b0;
++            card_waiting <= 1'b0;
++            card_size_held <= 64'd0;
++            given <= 1'b0;
++            gone <= 1'b0;
++            from_cart <= 1'b0;
++            loader_size <= 64'd0;
++            loader_mounted <= 1'b0;
++            mdv_mounted <= 1'b0;
++            mdv_size <= 64'd0;
++            mdv_offset <= 32'd0;
++            settle <= 4'd0;
++        end else begin
++            if (settle != 4'd0)
++                settle <= settle - 4'd1;
++            if (loader_mounted)
++                settle <= 4'd15;
++
++            if (cart_mounted) begin
++                cart_rom <= with_cart || rom_only;
++                mdv_size <= with_cart ? MDV_BYTES :
++                            rom_only ? 64'd0 : cart_size;
++                mdv_offset <= with_cart ? ROM_BYTES[40:9] : 32'd0;
++                mdv_announce <= 1'b1;
++            end
++
++            if (card_waiting && idle) begin
++                card_waiting <= 1'b0;
++                from_cart <= 1'b0;
++                given <= 1'b1;
++                loader_size <= card_size_held;
++                announce <= 1'b1;
++            end else if (!given && cart_rom && !card_rom && idle) begin
++                from_cart <= 1'b1;
++                given <= 1'b1;
++                loader_size <= ROM_BYTES;
++                announce <= 1'b1;
++            end
++
++            // The system ejects before it mounts, so a size of 0 only marks
++            // the chosen ROM as gone; the cartridge file's ROM replaces it if
++            // nothing else has arrived when the QL is next held in reset.
++            if (gone && !run) begin
++                gone <= 1'b0;
++                if (cart_rom)
++                    given <= 1'b0;
++            end
++            if (card_mounted) begin
++                card_rom <= card_size != 64'd0;
++                if (card_size != 64'd0) begin
++                    card_waiting <= 1'b1;
++                    card_size_held <= card_size;
++                    gone <= 1'b0;
++                end else begin
++                    card_waiting <= 1'b0;
++                    if (card_rom && !from_cart)
++                        gone <= 1'b1;
++                end
++            end
++        end
++    end
++
++endmodule
+diff --git a/port/rtl/ql_sysctrl.sv b/port/rtl/ql_sysctrl.sv
+new file mode 100644
+index 0000000..b0edf7d
+--- /dev/null
++++ b/port/rtl/ql_sysctrl.sv
+@@ -0,0 +1,134 @@
++// System control target (SPI target 0) for the QL core: the command set of
++// MiSTeryNano's sysctrl.v as this project's cores answer it (grown from
++// uzebox/rtl/sysctrl_uze.v), with the settings of config/ql.xml.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Byte timing: a strobe delivers each byte after the target byte. The first has
++// data_in_start set and is the command. What is put in data_out on one strobe
++// is returned during the following byte.
++module ql_sysctrl #(
++    parameter CONFIG_FILE  = "../gen/config.hex",
++    parameter CONFIG_BYTES = 2048
++) (
++    input  wire       clk,
++    input  wire       reset,
++
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++
++    output wire       int_out_n,      // low = something pending
++    input  wire [7:0] int_in,         // bit 3: SD card
++    output reg  [7:0] int_ack,
++
++    output reg        config_read,    // the config has been read
++
++    // settings from the on screen menu
++    output reg        cfg_reset,      // R: hold the QL in reset
++    output reg  [2:0] cfg_video,      // A: 0-2 50 Hz, 3-5 60 Hz
++    output reg        cfg_small,      // Z: picture for a 1024x600 screen
++    output reg  [1:0] cfg_ram,        // M: 128, 640, 896 KiB
++    output reg  [1:0] cfg_speed,      // C: QL, 16 MHz, 24 MHz
++    output reg        cfg_turbo,      // T: fast Microdrive
++    output reg        cfg_azerty,     // H: the keyboard in use
++    output reg        cfg_french,     // K: the ROM's keyboard
++    output reg        cfg_joy_swap,   // J: first pad is CTL2
++    output reg        cfg_pause       // P
++);
++    localparam CMD_STATUS = 8'd0, CMD_BUTTONS = 8'd3, CMD_SET = 8'd4,
++               CMD_IRQ_CTRL = 8'd5, CMD_IRQ_SRC = 8'd6, CMD_CONFIG = 8'd8;
++
++    // The XML (gzip compressed) naming the core and its menu. Zero padded.
++    reg [7:0] config_rom [0:CONFIG_BYTES-1];
++    initial $readmemh(CONFIG_FILE, config_rom);
++
++    reg [$clog2(CONFIG_BYTES)-1:0] rom_addr;
++    reg [7:0] rom_data;
++    always @(posedge clk) rom_data <= config_rom[rom_addr];
++
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] id;
++    reg       coldboot;       // set until a fresh core has been noticed
++    reg       sys_int;
++
++    assign int_out_n = !(int_in != 8'h00 || sys_int);
++
++    always @(posedge clk) begin
++        if (reset) begin
++            command <= 8'hff;
++            state <= 4'd0;
++            id <= 8'h00;
++            data_out <= 8'h00;
++            int_ack <= 8'h00;
++            coldboot <= 1'b1;
++            sys_int <= 1'b1;      // announce the power-on
++            config_read <= 1'b0;
++            rom_addr <= 0;
++            // defaults, as in the XML; the menu's values arrive after start
++            cfg_reset <= 1'b1;
++            cfg_video <= 3'd3;
++            cfg_small <= 1'b0;
++            cfg_ram <= 2'd1;
++            cfg_speed <= 2'd0;
++            cfg_turbo <= 1'b0;
++            cfg_azerty <= 1'b0;
++            cfg_french <= 1'b0;
++            cfg_joy_swap <= 1'b0;
++            cfg_pause <= 1'b0;
++        end else begin
++            int_ack <= 8'h00;
++            if (int_ack[0]) sys_int <= 1'b0;
++
++            if (data_in_strobe) begin
++                if (data_in_start) begin
++                    command <= data_in;
++                    state <= 4'd0;
++                    rom_addr <= 0;
++                    data_out <= 8'h00;
++                end else begin
++                    if (state != 4'd15) state <= state + 4'd1;
++                    data_out <= 8'h00;
++                    case (command)
++                        CMD_STATUS: begin
++                            // magic bytes, then core id 0 (generic core)
++                            if (state == 4'd0) data_out <= 8'h5c;
++                            if (state == 4'd1) data_out <= 8'h42;
++                        end
++                        CMD_BUTTONS: ;                    // none wired: 0
++                        CMD_SET: begin
++                            if (state == 4'd0) id <= data_in;
++                            if (state == 4'd1) begin
++                                if (id == "R") cfg_reset <= data_in[1:0] != 2'd0;
++                                if (id == "A") cfg_video <= data_in[2:0];
++                                if (id == "Z") cfg_small <= data_in[0];
++                                if (id == "M") cfg_ram <= data_in[1:0];
++                                if (id == "C") cfg_speed <= data_in[1:0];
++                                if (id == "T") cfg_turbo <= data_in[0];
++                                if (id == "H") cfg_azerty <= data_in[0];
++                                if (id == "K") cfg_french <= data_in[0];
++                                if (id == "J") cfg_joy_swap <= data_in[0];
++                                if (id == "P") cfg_pause <= data_in[0];
++                            end
++                        end
++                        CMD_IRQ_CTRL: begin
++                            if (state == 4'd0) int_ack <= data_in;
++                            data_out <= {int_in[7:1], sys_int};
++                        end
++                        CMD_IRQ_SRC: begin
++                            data_out <= {7'd0, coldboot};
++                            if (state == 4'd0) coldboot <= 1'b0;
++                        end
++                        CMD_CONFIG: begin
++                            data_out <= rom_data;
++                            rom_addr <= rom_addr + 1'b1;
++                            config_read <= 1'b1;
++                        end
++                        default: ;                        // ignored
++                    endcase
++                end
++            end
++        end
++    end
++endmodule
+diff --git a/port/rtl/ql_tn20k_top.sv b/port/rtl/ql_tn20k_top.sv
+new file mode 100644
+index 0000000..cd34692
+--- /dev/null
++++ b/port/rtl/ql_tn20k_top.sv
+@@ -0,0 +1,100 @@
++// Sinclair QL on the Tang Nano 20K: clocks, reset and the HDMI output around
++// ql_core. SPDX-License-Identifier: GPL-3.0-only
++// Clock settings as NanoQL v0.3.9 (pR-0000): 48 MHz = 168 / 3.5 for the QL and
++// the SDRAM, 74.25 MHz = 371.25 / 5 for 1280x720.
++// Selects the Gowin serialiser in hdmi/serializer.sv (as NanoQL's top did):
++// this file must be the first the build reads.
++`define GOWIN
++
++module ql_tn20k_top (
++    input  wire        clk_27m,
++    output wire [5:0]  leds_n,
++
++    output wire        tmds_clk_n,
++    output wire        tmds_clk_p,
++    output wire [2:0]  tmds_d_n,
++    output wire [2:0]  tmds_d_p,
++
++    // the system's SPI link
++    input  wire        spi_sck,
++    input  wire        spi_csn,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    // reserved names: the 64 Mbit SDRAM in the package
++    output wire        O_sdram_clk,
++    output wire        O_sdram_cke,
++    output wire        O_sdram_cs_n,
++    output wire        O_sdram_cas_n,
++    output wire        O_sdram_ras_n,
++    output wire        O_sdram_wen_n,
++    inout  wire [31:0] IO_sdram_dq,
++    output wire [10:0] O_sdram_addr,
++    output wire [1:0]  O_sdram_ba,
++    output wire [3:0]  O_sdram_dqm
++);
++    wire clk_168, lock_sys, clk;
++    wire clk_hdmi_x5, lock_hdmi, clk_hdmi;
++
++    pll_160m pll_sys (.clkout(clk_168), .lock(lock_sys), .clkin(clk_27m));
++    CLKDIV div_sys (
++        .CLKOUT(clk), .HCLKIN(clk_168), .RESETN(lock_sys), .CALIB(1'b0)
++    );
++    defparam div_sys.DIV_MODE = "3.5";
++    defparam div_sys.GSREN = "false";
++
++    pll_371m pll_hdmi (.clkout(clk_hdmi_x5), .lock(lock_hdmi), .clkin(clk_27m));
++    CLKDIV div_hdmi (
++        .CLKOUT(clk_hdmi), .HCLKIN(clk_hdmi_x5), .RESETN(lock_hdmi),
++        .CALIB(1'b0)
++    );
++    defparam div_hdmi.DIV_MODE = "5";
++    defparam div_hdmi.GSREN = "false";
++
++    reg [15:0] reset_shift = 16'hffff;
++    always @(posedge clk or negedge lock_sys or negedge lock_hdmi) begin
++        if (!lock_sys || !lock_hdmi)
++            reset_shift <= 16'hffff;
++        else
++            reset_shift <= {reset_shift[14:0], 1'b0};
++    end
++    wire reset = reset_shift[15];
++
++    wire [23:0] rgb;
++    wire video_60hz, video_reset, audio;
++    wire [5:0] leds;
++
++    ql_core core (
++        .clk(clk), .clk_hdmi(clk_hdmi), .reset(reset),
++        .spi_sck(spi_sck), .spi_csn(spi_csn), .spi_mosi(spi_mosi),
++        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++        .O_sdram_clk(O_sdram_clk), .O_sdram_cke(O_sdram_cke),
++        .O_sdram_cs_n(O_sdram_cs_n), .O_sdram_cas_n(O_sdram_cas_n),
++        .O_sdram_ras_n(O_sdram_ras_n), .O_sdram_wen_n(O_sdram_wen_n),
++        .IO_sdram_dq(IO_sdram_dq), .O_sdram_addr(O_sdram_addr),
++        .O_sdram_ba(O_sdram_ba), .O_sdram_dqm(O_sdram_dqm),
++        .hdmi_rgb(rgb), .hdmi_60hz(video_60hz), .hdmi_reset(video_reset),
++        .audio(audio), .leds(leds)
++    );
++
++    nanoql_hdmi #(.PIXEL_CLOCK(74_250_000)) hdmi_out (
++        .clk_pixel_x5(clk_hdmi_x5),
++        .clk_pixel(clk_hdmi),
++        .reset(video_reset),
++        .video_60hz(video_60hz),
++        .rgb(rgb),
++        .ql_audio(audio),
++        .tmds_clk_n(tmds_clk_n),
++        .tmds_clk_p(tmds_clk_p),
++        .tmds_d_n(tmds_d_n),
++        .tmds_d_p(tmds_d_p)
++    );
++
++    assign leds_n = ~leds;              // the board's LEDs are active low
++endmodule
+diff --git a/port/software/boot b/port/software/boot
+new file mode 100644
+index 0000000..7fa379a
+--- /dev/null
++++ b/port/software/boot
+@@ -0,0 +1,20 @@
++100 REMark Demo cartridge for the Sinclair QL core. GPL-3.0-only
++110 MODE 4: WINDOW 512,256,0,0: PAPER 0: CLS
++120 WINDOW 448,184,32,12: PAPER 0: INK 4: BORDER 2,2: CLS
++130 CSIZE 3,1: PRINT "Sinclair QL": CSIZE 0,0: INK 7
++140 PRINT
++150 PRINT "1  Snake     (cursor keys or pad)"
++160 PRINT "2  Colours"
++170 PRINT "3  Keys and pads test"
++180 PRINT "0  SuperBASIC"
++190 PRINT
++200 PRINT "Press a number. On a pad, A starts Snake."
++210 REPeat choose
++220   k$=INKEY$(-1)
++230   IF k$="1" OR k$=" " THEN LRUN mdv1_snake_bas
++240   IF k$="2" THEN LRUN mdv1_colours_bas
++250   IF k$="3" THEN LRUN mdv1_keys_bas
++260   IF k$="0" THEN EXIT choose
++270 END REPeat choose
++280 WINDOW 512,206,0,0: BORDER 0: PAPER 0: INK 7: CLS
++290 PRINT "SuperBASIC. DIR mdv1_ lists the cartridge."
+diff --git a/port/software/colours_bas b/port/software/colours_bas
+new file mode 100644
+index 0000000..5cb755a
+--- /dev/null
++++ b/port/software/colours_bas
+@@ -0,0 +1,12 @@
++100 REMark Colours and sound. GPL-3.0-only
++110 MODE 8: WINDOW 512,256,0,0: PAPER 0: CLS
++120 FOR c=0 TO 7: BLOCK 64,96,c*64,0,c
++130 FOR s=0 TO 63: BLOCK 8,40,s*8,100,s,(s+1) MOD 8
++140 SCALE 100,0,0
++150 FOR r=1 TO 7
++160   INK r: CIRCLE 80,22,r*3
++170 END FOR r
++180 BEEP 8000,10,60,800,3
++190 AT 24,0: INK 7: PRINT "Any key returns"
++200 k$=INKEY$(-1)
++210 LRUN mdv1_boot
+diff --git a/port/software/keys_bas b/port/software/keys_bas
+new file mode 100644
+index 0000000..4ea250d
+--- /dev/null
++++ b/port/software/keys_bas
+@@ -0,0 +1,16 @@
++100 REMark Keys and joystick rows. GPL-3.0-only
++110 MODE 4: WINDOW 512,256,0,0: PAPER 0: CLS: INK 4
++120 PRINT "CTL1 is the cursor keys and Space (row 1)."
++130 PRINT "CTL2 is F1 to F5 (row 0). Enter is row 1."
++140 PRINT "Hold Escape to return."
++150 REPeat watch
++160   a=KEYROW(1): b=KEYROW(0)
++170   AT 5,0: INK 7
++180   PRINT "row 1: ";a;"    "
++190   PRINT "row 0: ";b;"    "
++200   k$=INKEY$(0)
++210   IF k$<>"": AT 8,0: PRINT "last key code ";CODE(k$);"    "
++220   IF a&&8: EXIT watch
++230   PAUSE 2
++240 END REPeat watch
++250 LRUN mdv1_boot
+diff --git a/port/software/snake_bas b/port/software/snake_bas
+new file mode 100644
+index 0000000..fa100ef
+--- /dev/null
++++ b/port/software/snake_bas
+@@ -0,0 +1,53 @@
++100 REMark Snake. GPL-3.0-only
++110 MODE 8: WINDOW 512,256,0,0: PAPER 0: CLS
++120 DIM x%(200), y%(200), used%(31,22)
++130 best=0
++140 REPeat games
++150   PAPER 0: CLS: INK 5
++160   BLOCK 512,2,0,0,5: BLOCK 512,2,0,232,5
++170   FOR i=0 TO 31: FOR j=0 TO 22: used%(i,j)=0
++180   long%=4: head%=0: dx=1: dy=0: px=8: py=11: score=0
++190   FOR i=0 TO 200: x%(i)=-1
++200   food
++210   REPeat moves
++220     k=KEYROW(1)
++230     IF k&&2 AND dx=0: dx=-1: dy=0
++240     IF k&&16 AND dx=0: dx=1: dy=0
++250     IF k&&4 AND dy=0: dy=-1: dx=0
++260     IF k&&128 AND dy=0: dy=1: dx=0
++270     IF k&&8 THEN LRUN mdv1_boot
++280     px=px+dx: py=py+dy
++290     IF px<0 OR px>31 OR py<0 OR py>22: EXIT moves
++300     IF used%(px,py): EXIT moves
++310     tail%=(head%+201-long%) MOD 201
++320     IF x%(tail%)>=0: used%(x%(tail%),y%(tail%))=0: cell x%(tail%),y%(tail%),0: x%(tail%)=-1
++330     head%=(head%+1) MOD 201
++340     x%(head%)=px: y%(head%)=py: used%(px,py)=1: cell px,py,4
++350     IF px=fx AND py=fy
++360       score=score+1: long%=long%+2: IF long%>190: long%=190
++370       BEEP 2000,10: food
++380     END IF
++390     PAUSE 4
++400   END REPeat moves
++410   BEEP 20000,40,80,2000,2
++420   IF score>best: best=score
++430   AT 8,9: INK 7: PRINT "Score ";score
++440   AT 10,9: PRINT "Best ";best
++450   AT 12,4: PRINT "Space to play again"
++460   PAUSE 50
++470   REPeat waits
++480     k=KEYROW(1)
++490     IF k&&64: EXIT waits
++500     IF k&&8: LRUN mdv1_boot
++510   END REPeat waits
++520 END REPeat games
++530 DEFine PROCedure cell(cx,cy,colour)
++540   BLOCK 14,8,cx*16+1,cy*10+3,colour
++550 END DEFine
++560 DEFine PROCedure food
++570   REPeat place
++580     fx=RND(0 TO 31): fy=RND(0 TO 22)
++590     IF NOT used%(fx,fy): EXIT place
++600   END REPeat place
++610   cell fx,fy,2
++620 END DEFine
+diff --git a/port/tools/check_config_rom.py b/port/tools/check_config_rom.py
+new file mode 100755
+index 0000000..7bd069d
+--- /dev/null
++++ b/port/tools/check_config_rom.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++"""check_config_rom.py BITSTREAM.bin HEXFILE...
++
++Fails unless the initialised block ROMs are really in the bitstream: Gowin only
++warns when a memory file is missing. The bits set in the block RAM section of
++the bitstream must be exactly those of the files given (the configuration ROM
++and Galaxian's two sample ROMs: every other block RAM starts empty).
++(Method of loader/tools/check_bitstream.py, by way of sms/tools.)"""
++import re
++import sys
++
++stream = open(sys.argv[1], "rb").read()
++
++
++def bits(data):
++    return sum(bin(byte).count("1") for byte in data)
++
++
++# after the logic frames come the block RAM frames, 430 bytes each: six 0xff,
++# the data, a two byte checksum
++SYNC, FRAME = b"\xff" * 6, 430
++start = next(m.start() for m in re.finditer(SYNC, stream)
++             if m.start() > 577000 and
++             stream[m.start() + FRAME:m.start() + FRAME + 6] == SYNC)
++found = sum(bits(stream[at + 6:at + FRAME - 2])
++            for at in range(start, len(stream) - FRAME, FRAME)
++            if stream[at:at + 6] == SYNC and
++            stream[at + FRAME:at + FRAME + 6] == SYNC)
++parts = []
++for name in sys.argv[2:]:
++    parts.append((name, bits(bytes(int(line, 16) for line in open(name)))))
++wanted = sum(count for _, count in parts)
++if found != wanted:
++    sys.exit(f"bitstream block RAM holds {found} set bits, expected {wanted} "
++             + " + ".join(f"{count} ({name})" for name, count in parts)
++             + ": is a ROM missing?")
++print(f"the ROM contents are in the bitstream ({found} bits: "
++      + ", ".join(f"{count} of {name}" for name, count in parts) + ")")
+diff --git a/port/tools/check_declared.py b/port/tools/check_declared.py
+new file mode 100644
+index 0000000..a64a91e
+--- /dev/null
++++ b/port/tools/check_declared.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++"""check_declared.py FILE...
++
++Fails if a signal is named above its declaration in the same module: Gowin only
++warns (EX3638) and may leave it unconnected. A quick check before a build; the
++build log is checked as well."""
++import re
++import sys
++
++KEY = r'\b(?:wire|reg|integer|logic|localparam|genvar)\b'
++bad = 0
++for name in sys.argv[1:]:
++    text = open(name).read()
++    # comments and strings out, line numbers kept
++    text = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group().count('\n'), text, flags=re.S)
++    text = re.sub(r'//[^\n]*', '', text)
++    text = re.sub(r'"[^"\n]*"', '""', text)
++    for module in re.finditer(r'\bmodule\b.*?\bendmodule\b', text, re.S):
++        body, first = module.group(), text.count('\n', 0, module.start()) + 1
++        lines = body.split('\n')
++        declared = {}
++        for n, line in enumerate(lines):
++            for m in re.finditer(KEY + r'\s*(?:signed\s*)?(?:\[[^\]]*\]\s*)*([^;)=]*(?:=[^;]*)?)', line):
++                # names of a declaration list: each at the start or after a comma
++                part = re.sub(r'\{[^{}]*\}|\([^()]*\)|\[[^\]]*\]', '', m.group(1))
++                for item in part.split(','):
++                    w = re.match(r'\s*(?:signed\s+)?([A-Za-z_]\w*)', item)
++                    if w and w.group(1) not in ('wire', 'reg', 'signed', 'input', 'output', 'inout'):
++                        declared.setdefault(w.group(1), n)
++        for fn in re.findall(r'\b(?:function|task)\b[^;(]*?([A-Za-z_]\w*)\s*[(;]', body):
++            declared.pop(fn, None)
++        for sig, at in declared.items():
++            for n, line in enumerate(lines[:at]):
++                # .port(...) names are not signals
++                if re.search(r'(?<![.\w\'])' + sig + r'\b', line):
++                    print(f"{name}:{first + n}: {sig} is declared further down (line {first + at})")
++                    bad += 1
++                    break
++sys.exit(1 if bad else 0)
+diff --git a/port/tools/check_timing.py b/port/tools/check_timing.py
+new file mode 100755
+index 0000000..96d6695
+--- /dev/null
++++ b/port/tools/check_timing.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Prints Gowin's clock speeds and fails if any timing path is violated.
++check_timing.py impl/pnr/loader_tr_content.html"""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
++         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
++        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
++
++violations = {}
++for cells in rows:
++    # clock speeds: number, clock name, constraint, actual, levels, entity
++    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
++        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
++    for kind in ("Setup", "Hold"):
++        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
++            violations[kind.lower()] = int(cells[1])
++if len(violations) != 2:
++    sys.exit("timing report not understood")
++print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
++sys.exit(1 if any(violations.values()) else 0)
+diff --git a/port/tools/deploy_licences.txt b/port/tools/deploy_licences.txt
+new file mode 100644
+index 0000000..571f174
+--- /dev/null
++++ b/port/tools/deploy_licences.txt
+@@ -0,0 +1,19 @@
++Sinclair QL for the Tang Nano 20K
++
++The core (boot.core) is a port of NanoQL 0.3.9 by pR-0000,
++https://github.com/pR-0000/NanoQL (commit 3f8e88c87844), GNU GPL version 3,
++with changes for this system. NanoQL builds on the QL_MiSTer and MiST QL cores
++(Till Harbaum, Daniele Terdina, Marcel Kilgus and others), MiSTeryNano and
++NanoMig. The core contains FX68K by Jorge Cwik (GPL 3), the T48 microcontroller
++core by Arnim Laeuger (notice in licences/T48.txt), hdl-util/hdmi by Sameer
++Puri (MIT or Apache 2.0), QL-SD logic after Adrian Ives and Peter Graf, a
++virtual SD card by Till Harbaum and Sorgelig (LGPL 3 or later), and SD and SPI
++modules of the MiSTle project.
++
++The core contains no QL ROM. The files in disk/ carry one, Minerva 1.98a1,
++GNU GPL version 2, not part of the core: see licences/Minerva.txt.
++
++disk/Demos.ql also holds small SuperBASIC programs written for this system,
++GPL version 3; the programs are text files inside the cartridge image.
++
++No Sinclair ROM or firmware is included.
+diff --git a/port/tools/deploy_minerva.txt b/port/tools/deploy_minerva.txt
+new file mode 100644
+index 0000000..4e273bc
+--- /dev/null
++++ b/port/tools/deploy_minerva.txt
+@@ -0,0 +1,14 @@
++Minerva 1.98a1, an operating system and SuperBASIC for the Sinclair QL.
++Written by Laurence Reeves; released with its source by Marcel Kilgus.
++GNU General Public License version 2: GPL-2.0.txt in this folder. It comes with
++no warranty.
++
++Source:  https://github.com/MarcelKilgus/Minerva
++         commit 29e5365f6c0333d47410160a75f66fda3532ff1c (2021-06-30)
++         A copy of that commit is here: Minerva-source-29e5365.tar.gz
++
++Where it is, in disk/:
++  "!QL BASIC.rom"       the ROM: ROM/1.98a1.bin of that commit, followed by
++                        FF bytes to 49152 bytes
++  "Demos.ql"            those 49152 bytes, then a cartridge image
++  "Blank cartridge.ql"  those 49152 bytes, then an empty cartridge image
+diff --git a/port/tools/make_config.py b/port/tools/make_config.py
+new file mode 100644
+index 0000000..3e7696c
+--- /dev/null
++++ b/port/tools/make_config.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++"""config/ql.xml -> gen/config.hex: gzip compressed, one byte per line, zero
++padded to the size of the ROM in rtl/ql_sysctrl.sv."""
++import gzip
++import pathlib
++import sys
++import xml.dom.minidom
++
++root = pathlib.Path(__file__).resolve().parent.parent
++# make_config.py [XML OUTDIR]: the Arcade core's by default
++xml_path = root / (sys.argv[1] if len(sys.argv) > 1 else "config/ql.xml")
++out = root / (sys.argv[2] if len(sys.argv) > 2 else "gen")
++size = 2048
++text = xml_path.read_bytes()
++xml.dom.minidom.parseString(text)          # must be well formed
++packed = gzip.compress(text, compresslevel=9, mtime=0)
++if len(packed) >= size:
++    sys.exit(f"config.xml packs to {len(packed)} bytes, the ROM holds {size - 1}")
++if len(text) >= 8191:
++    sys.exit("config.xml is longer than the Pico reads")
++out.mkdir(parents=True, exist_ok=True)
++data = packed + bytes(size - len(packed))
++(out / "config.hex").write_text("".join(f"{b:02x}\n" for b in data))
++(out / "config.xml.gz").write_bytes(packed)
++print(f"{out.relative_to(root)}/config.hex: {len(text)} bytes of XML, {len(packed)} packed")
+diff --git a/port/tools/make_patches.sh b/port/tools/make_patches.sh
+new file mode 100755
+index 0000000..bd3a18a
+--- /dev/null
++++ b/port/tools/make_patches.sh
+@@ -0,0 +1,15 @@
++#!/bin/sh
++# Writes patches/: every change to NanoQL, as the difference between
++# upstream/NanoQL/src and the changed copy in rtl/ (which is what is built).
++set -eu
++cd "$(dirname "$0")/.."
++rm -rf patches; mkdir -p patches
++for f in rtl/*.sv; do
++    n=$(basename "$f")
++    u=$(find upstream/NanoQL/src -name "$n")
++    [ -n "$u" ] || continue
++    diff -u --label "a/${u#upstream/NanoQL/}" --label "b/rtl/$n" "$u" "$f" \
++        > "patches/${n%.sv}.patch" || true
++    [ -s "patches/${n%.sv}.patch" ] || rm "patches/${n%.sv}.patch"
++done
++ls patches
+diff --git a/port/tools/make_rom.py b/port/tools/make_rom.py
+new file mode 100644
+index 0000000..21df30e
+--- /dev/null
++++ b/port/tools/make_rom.py
+@@ -0,0 +1,15 @@
++#!/usr/bin/env python3
++"""make_rom.py: gen/minerva.rom, the file for the card: Minerva 1.98a1 from
++upstream/Minerva (GPL-2.0), padded with FF to 48 KiB. A file the Microdrive
++slot starts the QL from is this followed by a cartridge image (.ql). SPDX-License-Identifier:
++GPL-3.0-only"""
++import hashlib
++from pathlib import Path
++
++root = Path(__file__).resolve().parent.parent
++rom = (root / "upstream/Minerva/ROM/1.98a1.bin").read_bytes()
++assert len(rom) <= 49152
++rom += b"\xff" * (49152 - len(rom))
++(root / "gen").mkdir(exist_ok=True)
++(root / "gen/minerva.rom").write_bytes(rom)
++print("gen/minerva.rom: sha256", hashlib.sha256(rom).hexdigest())
+diff --git a/port/tools/mkmdv.py b/port/tools/mkmdv.py
+new file mode 100644
+index 0000000..8214fd0
+--- /dev/null
++++ b/port/tools/mkmdv.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python3
++"""mkmdv.py OUT.mdv NAME [FILE[=QLNAME]]...
++
++Makes a QL Microdrive cartridge image (QLAY layout, 255 sectors of 686 bytes,
++174930 bytes) holding the given files.
++
++The layout follows tools/nanoql_drive.py of NanoQL v0.3.9 (pR-0000,
++GPL-3.0), rewritten shorter for this project. SPDX-License-Identifier:
++GPL-3.0-only"""
++import struct
++import sys
++import zlib
++
++SECTORS, DATA, HEADER = 255, 512, 64
++FREE, DAMAGED, MAP = 0xFD, 0xFF, 0xF8
++
++
++def checksum(data):
++    return ((0x0F0F + sum(data)) & 0xFFFF).to_bytes(2, "little")
++
++
++def file_header(name, length):
++    head = bytearray(HEADER)
++    struct.pack_into(">I", head, 0, length)
++    struct.pack_into(">H", head, 14, len(name))
++    head[16:16 + len(name)] = name
++    return bytes(head)
++
++
++def record(number, name, ident, file, block, data):
++    """One sector as the QLAY layout stores it."""
++    sector = bytes((0xFF, number)) + name + ident.to_bytes(2, "big")
++    pair = bytes((file, block))
++    tail = bytes((0xAA, 0x55)) * 42 + (0x3B19).to_bytes(2, "little")
++    mark = b"\xff\xff"
++    return (bytes(10) + mark + sector + checksum(sector) +
++            bytes(10) + mark + pair + checksum(pair) +
++            bytes(6) + mark + data + checksum(data) + tail + b"Z" * 34)
++
++
++def build(medium, files):
++    """files: list of (QL name as bytes, contents)"""
++    medium = medium.encode("ascii")[:10].ljust(10, b" ")
++    ident = zlib.crc32(medium + b"".join(n + d for n, d in files)) & 0xFFFF
++    blank = bytes((0xAA, 0x55)) * (DATA // 2)
++    sectors = [[FREE, 0, blank] for _ in range(SECTORS)]
++    mapping = [(FREE, 0)] * SECTORS
++    mapping[0] = (MAP, 0)
++    mapping[254] = (DAMAGED, 0)
++
++    heads = [file_header(n, len(d) + HEADER) for n, d in files]
++    directory = file_header(b"", (len(files) + 1) * HEADER) + b"".join(heads)
++    streams = [directory] + [h + d for h, (_, d) in zip(heads, files)]
++
++    def free_from(start):
++        for step in range(SECTORS):
++            at = (start - step) % SECTORS
++            if mapping[at][0] == FREE:
++                return at
++        raise SystemExit("the files do not fit on one cartridge")
++
++    current = 245
++    for number, stream in enumerate(streams):
++        for block in range((len(stream) + DATA - 1) // DATA):
++            at = free_from(current)
++            data = stream[block * DATA:(block + 1) * DATA].ljust(DATA, b"\0")
++            sectors[at] = [number, block, data]
++            mapping[at] = (number, block)
++            # a gap of 13 sectors, as the QL writes them
++            current = free_from((at - 13) % SECTORS)
++
++    table = bytearray(DATA)
++    for at, (file, block) in enumerate(mapping):
++        table[at * 2:at * 2 + 2] = bytes((file, block))
++    table[510] = 1
++    table[511] = current
++    sectors[0] = [0x80, 0, bytes(table)]
++
++    order = [0] + list(range(254, 0, -1))
++    image = b"".join(record(n, medium, ident, *sectors[n]) for n in order)
++    assert len(image) == 174930
++    return image
++
++
++def main():
++    if len(sys.argv) < 3:
++        raise SystemExit(__doc__)
++    files = []
++    for spec in sys.argv[3:]:
++        path, _, name = spec.partition("=")
++        name = name or path.rsplit("/", 1)[-1].replace(".", "_")
++        files.append((name.encode("ascii"), open(path, "rb").read()))
++    with open(sys.argv[1], "wb") as out:
++        out.write(build(sys.argv[2], files))
++    print(sys.argv[1] + ": " + (", ".join(n.decode() for n, _ in files) or "empty"))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/port/tools/ppm2png.py b/port/tools/ppm2png.py
+new file mode 100644
+index 0000000..662437b
+--- /dev/null
++++ b/port/tools/ppm2png.py
+@@ -0,0 +1,21 @@
++#!/usr/bin/env python3
++"""ppm2png.py FILE.ppm...   writes FILE.png beside each (binary P6, 8 bit)."""
++import struct
++import sys
++import zlib
++
++
++def chunk(tag, data):
++    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
++
++
++for name in sys.argv[1:]:
++    with open(name, "rb") as f:
++        assert f.readline().strip() == b"P6"
++        w, h = map(int, f.readline().split())
++        assert f.readline().strip() == b"255"
++        pix = f.read(w * h * 3)
++    raw = b"".join(b"\0" + pix[y * w * 3:(y + 1) * w * 3] for y in range(h))
++    with open(name[:-4] + ".png", "wb") as f:
++        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
++                + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+diff --git a/port/tools/sources.sh b/port/tools/sources.sh
+new file mode 100644
+index 0000000..ba4b0b1
+--- /dev/null
++++ b/port/tools/sources.sh
+@@ -0,0 +1,15 @@
++# The source files, shared by build.sh and sim/system.sh. Paths from ql/.
++U=upstream/NanoQL/src
++# the core (also simulated)
++CORE="rtl/ql_core.sv rtl/ql_ipc_builtin.sv rtl/ql_rom_source.sv rtl/ql_sysctrl.sv
++ rtl/ql_zx8302.sv rtl/ql_boot_status.sv rtl/ql_hdmi_window.sv rtl/ql_video_test.sv
++ rtl/ql_sd_request_arbiter.sv rtl/ql_companion_osd.sv rtl/ql_companion_hid.sv
++ rtl/ql_sd_rom_loader.sv rtl/ql_ipc_rom_loader.sv
++ rtl/ql_zx8301.sv $U/ql_video_scanout.sv $U/ql_video_snapshot.sv $U/ql_sdram_memory.sv
++ $U/ql_sdram_router.sv $U/ql_cpu_bus_bridge.sv $U/ql_timing.sv $U/ql_memory_map.sv
++ $U/ql_sd_boot_rom.sv $U/ql_cpu_address.sv $U/ql_cpu_phase.sv $U/ql_sd_qlromext.sv
++ $U/ql_microdrive_stream.sv $U/ql_cpu_fx68k.sv $U/companion/ql_rom_sector_buffer.sv
++ $U/companion/vendor/ql_sd_card.sv $U/sdram/sdram.v $U/ql_test_pattern.sv $U/fx68k/fx68k.sv
++ $U/fx68k/fx68kAlu.sv $U/fx68k/uaddrPla.sv vendor/mistle/mcu_spi.v
++ vendor/mistle/sector_dpram.v"
++SD="vendor/mistle/sd_card.v vendor/mistle/sd_rw.v vendor/mistle/sdcmd_ctrl.v"
+diff --git a/port/vendor/mistle/sector_dpram.v b/port/vendor/mistle/sector_dpram.v
+new file mode 100644
+index 0000000..e63f3c1
+--- /dev/null
++++ b/port/vendor/mistle/sector_dpram.v
+@@ -0,0 +1,35 @@
++// 512 x 8 true dual port RAM, in the shape MiSTle's sd_card.v instantiates
++// (it normally gets a Gowin IP block of this name). Written for this project;
++// inferred as block RAM by Gowin and simulated by Icarus as it stands.
++module sector_dpram (
++    input  wire       clka,
++    input  wire       reseta,
++    input  wire       cea,
++    input  wire       ocea,
++    input  wire [8:0] ada,
++    input  wire       wrea,
++    input  wire [7:0] dina,
++    output reg  [7:0] douta,
++    input  wire       clkb,
++    input  wire       resetb,
++    input  wire       ceb,
++    input  wire       oceb,
++    input  wire [8:0] adb,
++    input  wire       wreb,
++    input  wire [7:0] dinb,
++    output reg  [7:0] doutb
++);
++    reg [7:0] mem [0:511];
++
++    always @(posedge clka)
++        if (cea) begin
++            if (wrea) mem[ada] <= dina;
++            else douta <= mem[ada];
++        end
++
++    always @(posedge clkb)
++        if (ceb) begin
++            if (wreb) mem[adb] <= dinb;
++            else doutb <= mem[adb];
++        end
++endmodule
+diff --git a/src/companion/ql_companion_hid.sv b/src/companion/ql_companion_hid.sv
+index 7f555b9..c3a25d2 100644
+--- a/src/companion/ql_companion_hid.sv
++++ b/src/companion/ql_companion_hid.sv
+@@ -1,6 +1,9 @@
+-// USB keyboard events from FPGA Companion to the Sinclair QL matrix.
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
++// USB keyboard and pad events from the system to the Sinclair QL matrix.
+ // Matrix layout and special-key behavior adapted from mist-devel/ql
+ // keyboard.v, copyright (c) 2015 Till Harbaum, licensed under GPLv3+.
++// Changed for this system 2026-11-29 (from NanoQL v0.3.9): the remote
++// keyboard commands are gone, Caps Lock is an ordinary key, pads added.
+ module ql_companion_hid #(
+     parameter integer KEY_MIN_HOLD_TICKS = 46,
+     parameter integer KEY_MOD_DELAY_TICKS = 32
+@@ -12,17 +15,15 @@ module ql_companion_hid #(
+     input  wire [7:0]  data_in,
+     input  wire        host_keyboard_azerty,
+     input  wire        rom_keyboard_french,
++    // 0: the first pad is joystick CTL1, the second CTL2; 1: the other way
++    input  wire        joystick_swap,
+     output reg  [7:0]  data_out,
+-    output wire [63:0] matrix,
+-    output reg         key_event,
+-    output reg         key_press_event,
+-    output wire        caps_lock_active
++    output wire [63:0] matrix
+ );
+ 
+     reg [3:0] state;
+     reg [7:0] command;
+     reg [63:0] ql_matrix;
+-    reg [63:0] remote_matrix;
+     reg [5:0] modifiers;
+     reg [11:1] special;
+     reg [5:0] semantic_valid;
+@@ -33,8 +34,14 @@ module ql_companion_hid #(
+         KEY_MIN_HOLD_TICKS + KEY_MOD_DELAY_TICKS;
+     reg [6:0] semantic_hold [0:5];
+     reg [5:0] semantic_release_pending;
+-    reg usb_caps_lock;
+-    assign caps_lock_active = usb_caps_lock;
++    // Caps Lock is a key of the QL, whose ROM keeps the state itself.
++    wire usb_caps_lock = 1'b0;
++
++    // Pads (HID command 3): device, then bits 0 right, 1 left, 2 down, 3 up,
++    // 4 A, 5 B, 6 X, 7 Y; two analogue bytes; then 0 L, 1 R, 2 Select, 3 Start
++    reg [7:0] joy_device;
++    reg [7:0] joy [0:1];
++    reg [3:0] joy_more [0:1];
+ 
+     wire shift_down = modifiers[1] || modifiers[4];
+     wire ctrl_down = modifiers[0] || modifiers[3];
+@@ -464,8 +471,32 @@ module ql_companion_hid #(
+     // punctuation; holding physical Shift temporarily selects the opposite
+     // layer. The native QL Caps contact itself remains untouched so its ROM
+     // state cannot drift away from the authoritative USB LED state.
+-    assign matrix = ql_matrix | semantic_matrix | remote_matrix |
+-                    generated_matrix;
++    // A QL joystick is a set of keys. CTL1: cursor keys and space. CTL2:
++    // F1 left, F2 down, F3 right, F4 up, F5 fire. A is fire, B is Enter,
++    // Select is Escape; on the CTL1 pad X and Start are F1 and Y is F2.
++    wire [7:0] ctl1 = joystick_swap ? joy[1] : joy[0];
++    wire [7:0] ctl2 = joystick_swap ? joy[0] : joy[1];
++    wire [3:0] ctl1_more = joystick_swap ? joy_more[1] : joy_more[0];
++    wire [3:0] ctl2_more = joystick_swap ? joy_more[0] : joy_more[1];
++    reg [63:0] joy_matrix;
++    always @* begin
++        joy_matrix = 64'd0;
++        joy_matrix[9]  = ctl1[1];                        // left
++        joy_matrix[12] = ctl1[0];                        // right
++        joy_matrix[10] = ctl1[3];                        // up
++        joy_matrix[15] = ctl1[2];                        // down
++        joy_matrix[14] = ctl1[4];                        // space
++        joy_matrix[8]  = ctl1[5] | ctl2[5];              // Enter
++        joy_matrix[11] = ctl1_more[2] | ctl2_more[2];    // Escape
++        joy_matrix[1]  = ctl1[6] | ctl1_more[3] | ctl2[1];   // F1
++        joy_matrix[3]  = ctl1[7] | ctl2[2];              // F2
++        joy_matrix[4]  = ctl2[0];                        // F3
++        joy_matrix[0]  = ctl2[3];                        // F4
++        joy_matrix[5]  = ctl2[4];                        // F5
++    end
++
++    assign matrix = ql_matrix | semantic_matrix | generated_matrix |
++                    joy_matrix;
+ 
+     always @(posedge clk) begin
+         if (reset) begin
+@@ -482,14 +513,15 @@ module ql_companion_hid #(
+             command <= 8'd0;
+             data_out <= 8'd0;
+             ql_matrix <= 64'd0;
+-            remote_matrix <= 64'd0;
+             modifiers <= 6'd0;
+             special <= 11'd0;
+             semantic_valid <= 6'd0;
+             semantic_release_pending <= 6'd0;
+-            usb_caps_lock <= 1'b0;
+-            key_event <= 1'b0;
+-            key_press_event <= 1'b0;
++            joy_device <= 8'hff;
++            joy[0] <= 8'd0;
++            joy[1] <= 8'd0;
++            joy_more[0] <= 4'd0;
++            joy_more[1] <= 4'd0;
+         end else begin
+             for (hold_index = 0; hold_index < 6;
+                  hold_index = hold_index + 1) begin
+@@ -526,8 +558,6 @@ module ql_companion_hid #(
+                 semantic_valid[5] <= 1'b0;
+                 semantic_release_pending[5] <= 1'b0;
+             end
+-            key_event <= 1'b0;
+-            key_press_event <= 1'b0;
+             if (data_strobe) begin
+                 if (data_start) begin
+                     state <= 4'd0;
+@@ -546,15 +576,8 @@ module ql_companion_hid #(
+ 
+                     // HID command 1 starts with a raw USB event. Bit 7 is
+                     // release and bits 6:0 contain the usage or modifier id.
+-                    // Command 5 is the NanoQL Link equivalent, already mapped
+-                    // to the selected QL ROM layout by the host. Keeping the
+-                    // two paths distinct avoids translating remote keys twice
+-                    // while preserving physical USB keyboard behavior.
+-                    if (((command == 8'd1) || (command == 8'd5)) &&
+-                        (state == 4'd0)) begin
+-                        key_event <= 1'b1;
+-                        key_press_event <= !data_in[7];
+-                        if ((command == 8'd1) && semantic_event) begin
++                    if ((command == 8'd1) && (state == 4'd0)) begin
++                        if (semantic_event) begin
+                             if (data_in[7]) begin
+                                 if (semantic_valid[0] &&
+                                     (semantic_raw[0] == data_in[6:0])) begin
+@@ -674,11 +697,10 @@ module ql_companion_hid #(
+                                 end
+                             end
+                         end
+-                        if (!((command == 8'd1) && semantic_event))
+-                        case (command == 8'd5 ? data_in[6:0] :
+-                              ((decoded_character[8] && semantic_key[10]) ?
+-                               semantic_key[6:0] :
+-                               translated_usage(data_in[6:0], shift_down)))
++                        if (!semantic_event)
++                        case ((decoded_character[8] && semantic_key[10]) ?
++                              semantic_key[6:0] :
++                              translated_usage(data_in[6:0], shift_down))
+                             // A-Z
+                             7'h04: ql_matrix[36] <= !data_in[7];
+                             7'h05: ql_matrix[20] <= !data_in[7];
+@@ -736,12 +758,7 @@ module ql_companion_hid #(
+                             7'h36: ql_matrix[63] <= !data_in[7];
+                             7'h37: ql_matrix[18] <= !data_in[7];
+                             7'h38: ql_matrix[61] <= !data_in[7];
+-                            // Physical USB Caps Lock is driven by the
+-                            // authoritative command-8 snapshot below. The
+-                            // raw event is ignored to avoid double toggles if
+-                            // either SPI transaction has to be recovered.
+-                            7'h39: if (command != 8'd1)
+-                                ql_matrix[25] <= !data_in[7];
++                            7'h39: ql_matrix[25] <= !data_in[7];
+ 
+                             // F1-F10
+                             7'h3a: ql_matrix[1] <= !data_in[7];
+@@ -779,36 +796,12 @@ module ql_companion_hid #(
+                         endcase
+                     end
+ 
+-                    // HID command 6 is reserved for NanoQL Link. Its event
+-                    // byte addresses a QL matrix contact directly: bit 7 is
+-                    // release and bits 5:0 select one of the 64 contacts.
+-                    // It has separate state from command 1, so a remote key
+-                    // cannot alter or release a key held on the USB keyboard.
+-                    if ((command == 8'd6) && (state == 4'd0)) begin
+-                        key_event <= 1'b1;
+-                        key_press_event <= !data_in[7];
+-                        remote_matrix[data_in[5:0]] <= !data_in[7];
+-                    end
+-
+-                    // Command 7 is an atomic idle snapshot from the physical
+-                    // USB keyboard. It repairs any event lost between the
+-                    // BL616 and FPGA without altering NanoQL Link keys. Keep
+-                    // semantic contacts alive until their minimum hold time
+-                    // expires: clearing them immediately here made a short
+-                    // but valid USB press invisible to the slower QL IPC scan.
+-                    if ((command == 8'd7) && (state == 4'd0)) begin
+-                        ql_matrix <= 64'd0;
+-                        modifiers <= 6'd0;
+-                        special <= 11'd0;
+-                        semantic_release_pending <= semantic_valid;
+-                        usb_caps_lock <= data_in[1];
+-                    end
+-
+-                    // Command 8 updates only the authoritative physical USB
+-                    // Caps Lock state. Unlike command 7 it never clears held
+-                    // keys or modifiers.
+-                    if ((command == 8'd8) && (state == 4'd0)) begin
+-                        usb_caps_lock <= data_in[1];
++                    if (command == 8'd3) begin
++                        if (state == 4'd0) joy_device <= data_in;
++                        if (state == 4'd1 && joy_device < 8'd2)
++                            joy[joy_device[0]] <= data_in;
++                        if (state == 4'd4 && joy_device < 8'd2)
++                            joy_more[joy_device[0]] <= data_in[3:0];
+                     end
+                 end
+             end
+diff --git a/src/companion/ql_companion_osd.sv b/src/companion/ql_companion_osd.sv
+index ec585ff..8f54491 100644
+--- a/src/companion/ql_companion_osd.sv
++++ b/src/companion/ql_companion_osd.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ // FPGA Companion u8g2-compatible 128x64 on-screen display.
+ // Protocol and memory layout are adapted from MiSTeryNano osd_u8g2.v.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+@@ -10,12 +11,13 @@ module ql_companion_osd (
+     input  wire [7:0]  data_in,
+     input  wire [10:0] x,
+     input  wire [9:0]  y,
++    input  wire        small_screen,    // centre on 1024x600
+     input  wire [23:0] rgb_in,
+     output wire [23:0] rgb_out
+ );
+ 
+-    localparam [10:0] OSD_X = 11'd512;
+-    localparam [9:0]  OSD_Y = 10'd296;
++    wire [10:0] OSD_X = small_screen ? 11'd384 : 11'd512;
++    wire [9:0]  OSD_Y = small_screen ? 10'd236 : 10'd296;
+     localparam [10:0] OSD_W = 11'd256;
+     localparam [9:0]  OSD_H = 10'd128;
+     localparam [10:0] BORDER = 11'd6;
+diff --git a/src/companion/ql_sd_rom_loader.sv b/src/companion/ql_sd_rom_loader.sv
+index f39e47c..1c6077f 100644
+--- a/src/companion/ql_sd_rom_loader.sv
++++ b/src/companion/ql_sd_rom_loader.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_sd_rom_loader(
+     input  wire        clk,
+     input  wire        reset,
+@@ -229,7 +230,8 @@ module ql_sd_rom_loader(
+                         // image_mounted is a one-cycle event, not a mounted
+                         // level. Stay loaded until the Companion emits a new
+                         // event after the user selects another ROM.
+-                        if (image_mounted) begin
++                        // a mount that arrived during the load counts too
++                        if (image_mounted || mount_pending) begin
+                             mount_pending <= 1'b0;
+                             loaded <= 1'b0;
+                             state <= ST_VALIDATE;
+@@ -241,7 +243,7 @@ module ql_sd_rom_loader(
+                         sd_read_start <= 1'b0;
+                         loading <= 1'b0;
+                         loaded <= 1'b0;
+-                        if (image_mounted) begin
++                        if (image_mounted || mount_pending) begin
+                             mount_pending <= 1'b0;
+                             failed <= 1'b0;
+                             state <= ST_VALIDATE;
+diff --git a/src/ipc/ql_ipc_rom_loader.sv b/src/ipc/ql_ipc_rom_loader.sv
+index b91402d..f28acaa 100644
+--- a/src/ipc/ql_ipc_rom_loader.sv
++++ b/src/ipc/ql_ipc_rom_loader.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_ipc_rom_loader (
+     input  wire        clk,
+     input  wire        reset,
+@@ -377,14 +378,20 @@ module ql_ipc_rom_loader (
+                     end
+                 end
+ 
++                // a mount that arrived while a file was being read is
++                // acted on now, not lost
+                 ST_DONE: begin
+-                    if (image_mounted)
++                    if (image_mounted || mount_pending) begin
++                        loaded <= 1'b0;
+                         state <= ST_IDLE;
++                    end
+                 end
+ 
+                 ST_FAILED: begin
+-                    if (image_mounted)
++                    if (image_mounted || mount_pending) begin
++                        failed <= 1'b0;
+                         state <= ST_IDLE;
++                    end
+                 end
+ 
+                 default: state <= ST_IDLE;
+diff --git a/src/nanoql_hdmi.sv b/src/nanoql_hdmi.sv
+index c78d880..ae3130a 100644
+--- a/src/nanoql_hdmi.sv
++++ b/src/nanoql_hdmi.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module nanoql_hdmi #(
+     parameter PIXEL_CLOCK = 32_000_000
+ )(
+@@ -7,8 +8,6 @@ module nanoql_hdmi #(
+     input  wire       video_60hz,
+     input  wire [23:0] rgb,
+     input  wire       ql_audio,
+-    input  wire [9:0] qsound_audio,
+-    input  wire       qsound_audio_toggle,
+ 
+     output wire       tmds_clk_n,
+     output wire       tmds_clk_p,
+@@ -30,8 +29,8 @@ module nanoql_hdmi #(
+         .clk_pixel(clk_pixel),
+         .reset(reset),
+         .ql_audio(ql_audio),
+-        .qsound_audio(qsound_audio),
+-        .qsound_audio_toggle(qsound_audio_toggle),
++        .qsound_audio(10'd0),
++        .qsound_audio_toggle(1'b0),
+         .clk_audio(clk_audio),
+         .sample_left(audio_left),
+         .sample_right(audio_right)
+@@ -45,8 +44,8 @@ module nanoql_hdmi #(
+         .VIDEO_RATE(PIXEL_CLOCK),
+         .AUDIO_RATE(48000),
+         .AUDIO_BIT_WIDTH(16),
+-        .VENDOR_NAME({"NanoQL", 16'd0}),
+-        .PRODUCT_DESCRIPTION({"NanoQL Test", 40'd0})
++        .VENDOR_NAME({"FPGA", 32'd0}),
++        .PRODUCT_DESCRIPTION({"Sinclair QL", 40'd0})
+     ) hdmi_core (
+         .clk_pixel_x5(clk_pixel_x5),
+         .clk_pixel(clk_pixel),
+diff --git a/src/ql_boot_status.sv b/src/ql_boot_status.sv
+index 552bd5a..38f84fb 100644
+--- a/src/ql_boot_status.sv
++++ b/src/ql_boot_status.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_boot_status (
+     input  wire        clk,
+     input  wire        reset,
+@@ -30,40 +31,40 @@ module ql_boot_status (
+         begin
+             text = {32{8'h20}};
+             if (line == 3'd0) begin
+-                text = {"NANOQL STARTUP", {18{8'h20}}};
++                text = {"SINCLAIR QL", {21{8'h20}}};
+             end else begin
+                 case (message_status)
+                     STATUS_MEMORY: begin
+                         if (line == 3'd1)
+-                            text = {"INITIALIZING SDRAM", {14{8'h20}}};
++                            text = {"CHECKING MEMORY", {17{8'h20}}};
+                         else if (line == 3'd2)
+                             text = {"PLEASE WAIT", {21{8'h20}}};
+                     end
+                     STATUS_WAIT: begin
+                         if (line == 3'd1)
+-                            text = {"WAITING FOR BL616", {15{8'h20}}};
++                            text = {"WAITING FOR THE SYSTEM", {10{8'h20}}};
+                         else if (line == 3'd2)
+-                            text = {"AUTOMATIC RETRY ACTIVE", {10{8'h20}}};
++                            text = {"PLEASE WAIT", {21{8'h20}}};
+                     end
+                     STATUS_BL616: begin
+                         if (line == 3'd1)
+-                            text = {"BL616 COMPANION NOT READY", {7{8'h20}}};
++                            text = {"THE SYSTEM IS NOT READY", {9{8'h20}}};
+                         else if (line == 3'd2)
+-                            text = {"SELECT NORMAL MODE", {14{8'h20}}};
++                            text = {"PLEASE WAIT", {21{8'h20}}};
+                         else if (line == 3'd3)
+-                            text = {"DISCONNECT PC DATA USB", {10{8'h20}}};
++                            text = {32{8'h20}};
+                     end
+                     STATUS_ROM_MISSING: begin
+                         if (line == 3'd1)
+-                            text = {"SELECT QL AND IPC ROM", {11{8'h20}}};
++                            text = {"NO QL ROM LOADED", {16{8'h20}}};
+                         else if (line == 3'd2)
+-                            text = {"OPEN MENU WITH F12", {14{8'h20}}};
++                            text = {"START QL BASIC FROM THE LIST", {4{8'h20}}};
+                         else if (line == 3'd3)
+-                            text = {"THEN CHOOSE BOTH FILES", {10{8'h20}}};
++                            text = {"OR F12 THEN SYSTEM, QL ROM", {6{8'h20}}};
+                     end
+                     STATUS_LOADING: begin
+                         if (line == 3'd1)
+-                            text = {"LOADING QL.ROM", {18{8'h20}}};
++                            text = {"LOADING THE QL ROM", {14{8'h20}}};
+                     end
+                     STATUS_ROM_FAILED: begin
+                         if (line == 3'd1)
+@@ -73,9 +74,9 @@ module ql_boot_status (
+                     end
+                     STATUS_RESET_HELD: begin
+                         if (line == 3'd1)
+-                            text = {"BL616 IS HOLDING RESET", {10{8'h20}}};
++                            text = {"HELD IN RESET", {19{8'h20}}};
+                         else if (line == 3'd2)
+-                            text = {"SELECT NORMAL MODE", {14{8'h20}}};
++                            text = {"PLEASE WAIT", {21{8'h20}}};
+                     end
+                     STATUS_QSOUND_FAIL: begin
+                         if (line == 3'd1)
+@@ -89,11 +90,11 @@ module ql_boot_status (
+                     end
+                     STATUS_IPC_MISSING: begin
+                         if (line == 3'd1)
+-                            text = {"SELECT QL AND IPC ROM", {11{8'h20}}};
++                            text = {"NO QL ROM LOADED", {16{8'h20}}};
+                         else if (line == 3'd2)
+                             text = {"OPEN MENU WITH F12", {14{8'h20}}};
+                         else if (line == 3'd3)
+-                            text = {"THEN CHOOSE BOTH FILES", {10{8'h20}}};
++                            text = {"THEN SYSTEM AND QL ROM", {10{8'h20}}};
+                     end
+                     STATUS_IPC_LOADING: begin
+                         if (line == 3'd1)
+@@ -157,6 +158,7 @@ module ql_boot_status (
+                 "7": glyph = {5'b11111,5'b00001,5'b00010,5'b00100,5'b01000,5'b01000,5'b01000};
+                 "8": glyph = {5'b01110,5'b10001,5'b10001,5'b01110,5'b10001,5'b10001,5'b01110};
+                 "9": glyph = {5'b01110,5'b10001,5'b10001,5'b01111,5'b00001,5'b00001,5'b01110};
++                ",": glyph = {5'b00000,5'b00000,5'b00000,5'b00000,5'b00110,5'b00100,5'b01000};
+                 ".": glyph = {5'b00000,5'b00000,5'b00000,5'b00000,5'b00000,5'b00110,5'b00110};
+                 default: glyph = 35'd0;
+             endcase
+diff --git a/src/ql_hdmi_audio.sv b/src/ql_hdmi_audio.sv
+index 7d888f3..94f3283 100644
+--- a/src/ql_hdmi_audio.sv
++++ b/src/ql_hdmi_audio.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_hdmi_audio #(
+     parameter integer PIXEL_CLOCK = 74_250_000,
+     parameter integer AUDIO_RATE = 48_000,
+@@ -8,7 +9,9 @@ module ql_hdmi_audio #(
+     input  wire        ql_audio,
+     input  wire [9:0]  qsound_audio,
+     input  wire        qsound_audio_toggle,
+-    output reg         clk_audio,
++    // kept apart from the phase accumulator (bit 4 of which always equals it),
++    // so that the accumulator is not timed as logic fed by a clock
++    output reg         clk_audio /* synthesis syn_preserve = 1 */,
+     output wire [15:0] sample_left,
+     output wire [15:0] sample_right
+ );
+@@ -35,7 +38,11 @@ module ql_hdmi_audio #(
+             qsound_toggle_seen <= 1'b0;
+             qsound_sample_hold <= 10'd0;
+         end else begin
+-            audio_sync <= {audio_sync[0], ql_audio};
++            // Changed for this system 2026-11-29: the sample only changes as
++            // clk_audio falls, half a period before the edge that takes it.
++            audio_sync[0] <= ql_audio;
++            if (audio_phase >= PHASE_LIMIT && clk_audio)
++                audio_sync[1] <= audio_sync[0];
+             qsound_data_sync_1 <= qsound_audio;
+             qsound_data_sync_2 <= qsound_data_sync_1;
+             qsound_toggle_sync <= {qsound_toggle_sync[1:0],
+diff --git a/src/ql_hdmi_window.sv b/src/ql_hdmi_window.sv
+index 08649fa..268d164 100644
+--- a/src/ql_hdmi_window.sv
++++ b/src/ql_hdmi_window.sv
+@@ -1,9 +1,13 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_hdmi_window(
+     input  wire        clk,
+     input  wire        reset,
+     input  wire [10:0] x,
+     input  wire [9:0]  y,
+     input  wire [2:0]  video_mode,
++    // 1: keep the picture inside the top left 1024x600, all that some small
++    // screens show of 1280x720
++    input  wire        small_screen,
+ 
+     output reg         visible,
+     output reg         ql_area,
+@@ -53,6 +57,17 @@ module ql_hdmi_window(
+                 ql_height = 10'd675;
+             end
+         endcase
++        if (small_screen) begin
++            ql_top = 10'd0;
++            ql_height = 10'd600;
++            if (video_mode == 3'd0 || video_mode == 3'd3) begin
++                ql_left = 11'd0;
++                ql_width = 11'd1024;
++            end else begin
++                ql_left = 11'd72;
++                ql_width = 11'd880;
++            end
++        end
+     end
+ 
+     wire [10:0] ql_right = ql_left + ql_width;
+@@ -75,6 +90,12 @@ module ql_hdmi_window(
+     wire [10:0] next_vertical_sum = {1'b0, phase_after_y} + 11'd256;
+     wire advance_next_y = next_vertical_sum >= {1'b0, ql_height};
+     wire [7:0] source_after_y = ql_y + {7'd0, advance_y};
++    wire [9:0] phase_next_y = advance_next_y ?
++                              next_vertical_sum - {1'b0, ql_height} :
++                              next_vertical_sum[9:0];
++    wire advance_third_y = ({1'b0, phase_next_y} + 11'd256) >=
++                           {1'b0, ql_height};
++    wire [7:0] source_next_y = source_after_y + {7'd0, advance_next_y};
+ 
+     always @(posedge clk) begin
+         if (reset) begin
+@@ -100,19 +121,19 @@ module ql_hdmi_window(
+                 end
+             end
+ 
+-            // Fetch source line zero during the final blanking line. For all
+-            // other lines, request a line one complete HDMI row before it is
+-            // first displayed, leaving ample time for the SDRAM burst.
+-            ql_fetch_start <= ((x == 11'd0) && (y == 10'd749)) ||
++            // Changed for this system 2026-11-29: lines are asked for two
++            // HDMI rows before they are first shown (line zero during the
++            // last but one blanking line). One row, as before, was not always
++            // enough when the picture starts at the left edge. Every source
++            // line lasts at least two rows, so the buffer being filled is
++            // never the one on show.
++            ql_fetch_start <= ((x == 11'd0) && (y == 10'd748)) ||
+                               ((x == 11'd0) &&
+-                               (y >= ql_top) &&
+-                               (y < ql_bottom - 10'd1) &&
+-                               ((y == ql_top) ?
+-                                (11'd256 >= {1'b0, ql_height}) :
+-                                advance_next_y));
+-            ql_fetch_y <= ((x == 11'd0) && (y == 10'd749)) ?
+-                          8'd0 :
+-                          ((y == ql_top) ? 8'd1 : source_after_y + 8'd1);
++                               (y > ql_top) &&
++                               (y < ql_bottom - 10'd2) &&
++                               advance_third_y);
++            ql_fetch_y <= ((x == 11'd0) && (y == 10'd748)) ?
++                          8'd0 : source_next_y + 8'd1;
+ 
+             if (x == ql_left) begin
+                 ql_x <= 9'd0;
+diff --git a/src/ql_sd_request_arbiter.sv b/src/ql_sd_request_arbiter.sv
+index 2a0cd6b..c867117 100644
+--- a/src/ql_sd_request_arbiter.sv
++++ b/src/ql_sd_request_arbiter.sv
+@@ -1,11 +1,16 @@
+-// Serialize ROM, IPC, QL-SD, Microdrive, and QSound accesses to Companion's
+-// edge-triggered SD image interface.
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
++// Serialize ROM, IPC, QL-SD and Microdrive accesses to the edge-triggered
++// SD image interface. Changed for this system 2026-11-29 (from NanoQL
++// v0.3.9): other drive slot numbers, no QSound, the QL ROM may be read from
++// the Microdrive's slot.
+ module ql_sd_request_arbiter (
+     input  wire        clk,
+     input  wire        reset,
+ 
+     input  wire        rom_read_start,
+     input  wire [31:0] rom_sector,
++    input  wire        rom_from_cart,       // the ROM is in the file in slot 0
++    output reg         rom_on_cart,         // this transfer is that read
+     input  wire        ipc_read_start,
+     input  wire [31:0] ipc_sector,
+     input  wire        qlsd_read_start,
+@@ -14,8 +19,6 @@ module ql_sd_request_arbiter (
+     input  wire        mdv_read_start,
+     input  wire        mdv_write_start,
+     input  wire [31:0] mdv_sector,
+-    input  wire        qsound_read_start,
+-    input  wire [31:0] qsound_sector,
+ 
+     input  wire        sd_busy,
+     input  wire        sd_done,
+@@ -38,6 +41,7 @@ module ql_sd_request_arbiter (
+             state <= ST_IDLE;
+             owner <= 3'd0;
+             owner_write <= 1'b0;
++            rom_on_cart <= 1'b0;
+             sd_read_start <= 8'd0;
+             sd_write_start <= 8'd0;
+             sd_sector <= 32'd0;
+@@ -47,14 +51,18 @@ module ql_sd_request_arbiter (
+ 
+             case (state)
+                 ST_IDLE: begin
+-                    // Match sd_card.v's source priority exactly.
++                    // The source numbers are the system's drive slots:
++                    // 0 Microdrive, 1 QL-SD, 2 QL ROM, 3 IPC ROM.
++                    if (rom_read_start || ipc_read_start || qlsd_read_start ||
++                        qlsd_write_start || mdv_read_start || mdv_write_start)
++                        rom_on_cart <= rom_read_start && rom_from_cart;
+                     if (rom_read_start) begin
+-                        owner <= 3'd0;
++                        owner <= rom_from_cart ? 3'd0 : 3'd2;
+                         owner_write <= 1'b0;
+                         sd_sector <= rom_sector;
+                         state <= ST_ASSERT;
+                     end else if (ipc_read_start) begin
+-                        owner <= 3'd4;
++                        owner <= 3'd3;
+                         owner_write <= 1'b0;
+                         sd_sector <= ipc_sector;
+                         state <= ST_ASSERT;
+@@ -64,15 +72,10 @@ module ql_sd_request_arbiter (
+                         sd_sector <= qlsd_sector;
+                         state <= ST_ASSERT;
+                     end else if (mdv_read_start || mdv_write_start) begin
+-                        owner <= 3'd2;
++                        owner <= 3'd0;
+                         owner_write <= mdv_write_start;
+                         sd_sector <= mdv_sector;
+                         state <= ST_ASSERT;
+-                    end else if (qsound_read_start) begin
+-                        owner <= 3'd3;
+-                        owner_write <= 1'b0;
+-                        sd_sector <= qsound_sector;
+-                        state <= ST_ASSERT;
+                     end
+                 end
+ 
+diff --git a/src/ql_video_test.sv b/src/ql_video_test.sv
+index b28779d..2856587 100644
+--- a/src/ql_video_test.sv
++++ b/src/ql_video_test.sv
+@@ -1,9 +1,12 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_video_test(
+     input  wire        clk_bus,
+     input  wire        clk_pixel,
+     input  wire        reset,
++    input  wire        reset_pixel,     // reset, synchronised to clk_pixel
+     input  wire        core_reset,
+     input  wire [2:0]  video_mode,
++    input  wire        small_screen,
+     input  wire        snapshot_valid,
+     input  wire [21:0] snapshot_base,
+     input  wire        snapshot_buffer_select,
+@@ -49,10 +52,11 @@ module ql_video_test(
+ 
+     ql_hdmi_window hdmi_window (
+         .clk(clk_pixel),
+-        .reset(reset),
++        .reset(reset_pixel),
+         .x(x),
+         .y(y),
+         .video_mode(video_mode),
++        .small_screen(small_screen),
+         .visible(visible_now),
+         .ql_area(ql_area_now),
+         .ql_fetch_start(ql_fetch_start_now),
+@@ -61,8 +65,9 @@ module ql_video_test(
+         .ql_y(ql_y_now)
+     );
+ 
++    // The HDMI encoder counts the same raster: both start from reset_pixel.
+     always @(posedge clk_pixel) begin
+-        if (reset) begin
++        if (reset_pixel) begin
+             x <= 11'd0;
+             y <= 10'd0;
+         end else begin
+diff --git a/src/ql_zx8301.sv b/src/ql_zx8301.sv
+index 136472c..ab0902e 100644
+--- a/src/ql_zx8301.sv
++++ b/src/ql_zx8301.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ // Sinclair QL ZX8301 master-chip model.
+ //
+ // Native video timings and MC_STAT behavior follow the MiSTer QL core. The
+@@ -74,8 +75,12 @@ module ql_zx8301 #(
+ 
+     reg [7:0] mc_stat;
+ 
+-    // The physical ZX8301 samples MC_STAT on the falling bus-clock edge.
+-    always @(negedge clk_bus) begin
++    // The physical ZX8301 samples MC_STAT on the falling bus-clock edge, and
++    // NanoQL did too. Changed for this system 2026-11-29: the write strobe and
++    // data are registers of this clock held for a cycle, so the rising edge
++    // takes the same value and the path gets a whole cycle (the half cycle
++    // one missed timing here).
++    always @(posedge clk_bus) begin
+         if (core_reset)
+             mc_stat <= 8'h00;
+         else if (cpu_cs)
+diff --git a/src/ql_zx8302.sv b/src/ql_zx8302.sv
+index d93f09e..d4903ba 100644
+--- a/src/ql_zx8302.sv
++++ b/src/ql_zx8302.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ // Sinclair QL ZX8302 register, interrupt, RTC, and IPC interface.
+ // Adapted from QL_MiSTer's rtl/zx8302.v.
+ // Copyright (c) 2015 Till Harbaum
+@@ -10,6 +11,8 @@ module ql_zx8302 (
+     input  wire        ce_bus_n,
+     input  wire        vs,
+     input  wire [63:0] keyboard_matrix,
++    // 1: no IPC firmware loaded, use the stand-in in logic
++    input  wire        use_builtin_ipc,
+     input  wire        ipc_rom_write_enable,
+     input  wire [10:0] ipc_rom_write_address,
+     input  wire [7:0]  ipc_rom_write_data,
+@@ -59,20 +62,53 @@ module ql_zx8302 (
+     wire zx8302_comdata_in = ipc_comdata_in && ipc_comdata_out;
+     wire ipc_comctrl_falling = !ipc_comctrl && previous_ipc_comctrl;
+ 
++    // Either the 8049 running the user's firmware, or the stand-in. The one
++    // not chosen is held in reset. The choice only changes while the QL is in
++    // reset.
++    wire t48_comctrl, t48_comdata_out, t48_audio;
++    wire [1:0] t48_ipl;
++    wire own_comctrl, own_comdata_out, own_audio;
++    wire [1:0] own_ipl;
++
++    assign ipc_comctrl = use_builtin_ipc ? own_comctrl : t48_comctrl;
++    assign ipc_comdata_out = use_builtin_ipc ? own_comdata_out :
++                                               t48_comdata_out;
++    assign audio = use_builtin_ipc ? own_audio : t48_audio;
++    assign ipc_ipl = use_builtin_ipc ? own_ipl : t48_ipl;
++
++    ql_ipc_builtin ipc_builtin (
++        .clk(clk),
++        .reset(reset || !use_builtin_ipc),
++        .comdata_in(ipc_comdata_in),
++        .keyboard_matrix(keyboard_matrix),
++        .comctrl(own_comctrl),
++        .comdata_out(own_comdata_out),
++        .audio(own_audio),
++        .ipl(own_ipl)
++    );
++
++`ifdef QL_SIM_NO_T48
++    // The VHDL 8049 cannot be simulated here: the stand-in only
++    assign t48_comctrl = 1'b1;
++    assign t48_comdata_out = 1'b1;
++    assign t48_audio = 1'b0;
++    assign t48_ipl = 2'b11;
++`else
+     ql_ipc_t48 ipc (
+         .clk(clk),
+-        .reset(reset),
++        .reset(reset || use_builtin_ipc),
+         .ce_11m(ce_11m),
+         .comdata_in(ipc_comdata_in),
+         .keyboard_matrix(keyboard_matrix),
+         .rom_write_enable(ipc_rom_write_enable),
+         .rom_write_address(ipc_rom_write_address),
+         .rom_write_data(ipc_rom_write_data),
+-        .comctrl(ipc_comctrl),
+-        .comdata_out(ipc_comdata_out),
+-        .audio(audio),
+-        .ipl(ipc_ipl)
++        .comctrl(t48_comctrl),
++        .comdata_out(t48_comdata_out),
++        .audio(t48_audio),
++        .ipl(t48_ipl)
+     );
++`endif
+ 
+     assign microdrive_selected = microdrive_select[0];
+     assign microdrive_write_enable = microdrive_control[2];

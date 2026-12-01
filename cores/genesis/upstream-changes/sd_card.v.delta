@@ -1,0 +1,6 @@
+@ 92 92 3
+    // mega drive port (as in the SMS port): a request of the core is held here and will still be carried out,
+    // even if rstart / wstart are lowered now
+    output			  core_pending,
+@ 156 156 1
+assign core_pending = core_request != CORE_REQ_IDLE;

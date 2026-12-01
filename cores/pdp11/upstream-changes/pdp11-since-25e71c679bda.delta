@@ -1,0 +1,496 @@
+# file src/hdmi/hdmi.sv
+@ 78 79 1
+wire [7:0] cea0 = 8'd1; // CEA is HDMI mode in group 1
+@ 84 85 1
+wire [7:0] cea1 = 8'd1; // CEA is HDMI mode in group 1
+@ 90 91 1
+wire [7:0] cea2 = 8'd1;
+# file src/misc/pdp2011nano.xml
+@ 52 53 1
+      <list label="PDP-11 Model" id="M" default="4">
+@ 60 63 3
+      <list label="Boot ROM" id="$" default="0">
+	<listentry label="Auto boot" value="0"/>
+	<listentry label="ODT console" value="1"/>
+@ 64 73 1
+      <list label="Colour" id="(" default="0">
+@ 76 77 1
+	<listentry label="Amber" value="3"/>
+@ 78 87 1
+      <button label="Reset" action="reset_hide"/>
+@ 88 95 6
+    <menu label="Disks">
+      <fileselector label="RK05 disk" ext="rk;dsk" index="0"/>
+      <fileselector label="RL disk" ext="rl;dsk" index="1"/>
+      <fileselector label="RM/RP disk" ext="rp;dsk" index="2"/>
+      <fileselector label="DECtape" ext="tu;dsk" index="3"/>
+      <list label="RM/RP type" id=")" default="6">
+@ 97 98 0
+@ 103 104 1
+      <button label="Reset" action="reset_hide"/>
+@ 105 124 1
+    <button label="Save settings" action="save"/>
+# file src/rtl/sdram.vhd
+@ 82 82 3
+-- dram_counter = 0, a cycle late: the compare and the state decoding did not
+-- fit in one clk_100 cycle together. Used in the power-up states only.
+signal dram_counter_zero : std_logic := '0';
+@ 189 189 6
+         if dram_counter = 0 then
+            dram_counter_zero <= '1';
+         else
+            dram_counter_zero <= '0';
+         end if;
+
+@ 220 220 1
+                  dram_counter_zero <= '0';
+@ 232 233 1
+                  if dram_counter_zero = '1' then
+@ 277 278 1
+                     if dram_counter_zero = '1' then
+# file src/rtl/top.vhd
+@ 199 199 1
+signal mmu_ready_r : std_logic := '0';
+@ 328 328 11
+   -- The memory controller sees "ready" one clk_100 cycle after the MMU says
+   -- it. This ends the lookup's compare at a register, and means the address and
+   -- protection signals are at least two cycles old when the controller first
+   -- acts on them (pdp11nano.sdc relies on this).
+   mmu_ready_register : process(clk_100)
+   begin
+      if rising_edge(clk_100) then
+         mmu_ready_r <= mmu_ready;
+      end if;
+   end process;
+
+@ 340 341 1
+      mmu_ready => mmu_ready_r,
+@ 463 464 1
+   vga_ht <= '0';
+# file src/scripts/build.tcl
+@ 19 19 1
+add_file misc/disk_guard.v
+@ 115 115 3
+set_option -place_option 2
+set_option -route_option 1
+
+# file src/tang/tn20k/pdp11nano.cst
+@ 0 16 0
+@ 25 37 0
+@ 76 77 1
+// the companion on the header pins
+# file src/tang/tn20k/pdp11nano.sdc
+@ 23 26 1
+# SPI clock of the companion (20 MHz).
+@ 27 29 44
+set_clock_groups -asynchronous -group [get_clocks {clk_pixel}] -group [get_clocks {clk_spi_companion}]
+
+# MMU lookup to SDRAM controller: two clk_100 cycles.
+# The lookup (mmu.vhd) reads the PAR, PDR and Unibus map block RAMs and takes
+# its tags on clk_100 (edge E), adds the address on edge E+1, and only after
+# that says mmu_ready (the tag and epoch compare). top.vhd registers mmu_ready
+# once more, so the SDRAM controller, which waits in state c6 until it sees it,
+# cannot act on a result before edge E+3: what was registered at E is then three
+# clk_100 cycles old and what was registered at E+1 two. The later states that
+# use the address (c8, c13) follow c6, and the lookup's inputs (CPU, MMU
+# registers, bus masters) change only on a CPU clock edge, made in states c1 and
+# c8. Only paths from the lookup's own registers into the controller are relaxed;
+# the compare into the ready register and every CPU-clock path are analysed as
+# before. This rests on reading the source; no timing simulation was done.
+set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/pdr_low_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/pdr_low_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/pdr_high_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/pdr_high_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_low_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_low_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_mid_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_mid_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_high_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_high_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/addr_p18*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/addr_p18*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/addr_p22*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/addr_p22*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/ppr_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/ppr_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/ubm_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/ubm_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/lookup_epoch*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/lookup_epoch*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/lookup_started*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/lookup_started*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/address_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/address_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/address_offset*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/address_offset*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/address_epoch*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/address_epoch*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/address_started*}] -to [get_regs {pdp11_inst/sdram0/*}]
+set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/address_started*}] -to [get_regs {pdp11_inst/sdram0/*}]
+# file src/tang/tn20k/pdp11nano.vhd
+@ 15 22 0
+@ 26 32 0
+@ 74 77 0
+@ 96 97 0
+@ 112 112 5
+signal guard_read, guard_write, guard_grant, guard_done : std_logic_vector(3 downto 0);
+signal guard_wr_err, guard_outen : std_logic_vector(3 downto 0);
+signal guard_sector   : std_logic_vector(127 downto 0);
+signal guard_outaddr  : std_logic_vector(35 downto 0);
+signal guard_outbyte  : std_logic_vector(31 downto 0);
+@ 132 133 0
+@ 157 158 0
+@ 187 205 4
+  -- The companion is on the header pins and nowhere else; the on-board
+  -- controller's pins and the serial console are not used.
+  spi_io_din <= pmod_companion_din;
+  spi_io_ss <= pmod_companion_ss;
+@ 207 209 0
+@ 276 277 1
+  spi_io_clk     => pmod_companion_clk,     -- SPI SCLK
+@ 435 450 28
+-- Slot requests go through disk_guard, which keeps them inside the mounted
+-- image files (sd_card.v itself checks nothing).
+disk_guard_inst: entity work.disk_guard
+    port map (
+        clk           => clk_pixel,
+        rstn          => pll_lock,
+        image_mounted => sd_img_mounted,
+        image_size    => sd_img_size,
+        req_read      => guard_read,
+        req_write     => guard_write,
+        req_sector    => guard_sector,
+        rsp_grant     => guard_grant,
+        rsp_done      => guard_done,
+        rsp_wr_err    => guard_wr_err,
+        rsp_outen     => guard_outen,
+        rsp_outaddr   => guard_outaddr,
+        rsp_outbyte   => guard_outbyte,
+        card_rstart   => sd_rd,
+        card_wstart   => sd_wr,
+        card_sector   => sd_lba,
+        card_busy     => sd_core_busy,
+        card_src      => sd_rsrc,
+        card_done     => sd_done,
+        card_wr_err   => sd_wr_err,
+        card_outen    => sd_rd_byte_strobe,
+        card_outaddr  => sd_byte_index,
+        card_outbyte  => sd_rd_data
+    );
+@ 451 452 1
+sd_wr_data <= disk_req(conv_integer(sd_rsrc(1 downto 0))).wbyte;
+@ 453 464 12
+guard_slots: for i in 0 to 3 generate
+    guard_read(i)                          <= disk_req(i).rstart;
+    guard_write(i)                         <= disk_req(i).wstart;
+    guard_sector(32 * i + 31 downto 32 * i) <= disk_req(i).sector;
+    disk_rsp(i).grant   <= guard_grant(i);
+    disk_rsp(i).done    <= guard_done(i);
+    disk_rsp(i).wr_err  <= guard_wr_err(i);
+    disk_rsp(i).outen   <= guard_outen(i);
+    disk_rsp(i).outaddr <= guard_outaddr(9 * i + 8 downto 9 * i);
+    disk_rsp(i).outbyte <= guard_outbyte(8 * i + 7 downto 8 * i);
+    disk_rsp(i).ready   <= sd_card_ready;
+end generate;
+@ 563 564 1
+    serial_console => '0',
+@ 570 572 2
+    rx1            => '1',
+    tx1            => open,
+# file src/vt52/keyboard.v
+@ 77 78 1
+         caps_lock_active <= 0;  // off, as on any keyboard today (Unix wants lower case)
+# file src/misc/disk_guard.v
+@ 0 0 119
+// disk_guard.v: keeps the disk controllers inside their image files.
+//
+// sd_card.v adds the file's first card sector to the sector a controller asks
+// for and checks nothing. A controller that goes past the end of a short image
+// (V6 Unix swapping on a truncated RK05 pack, a wrong RM/RP type) would write
+// over whatever follows the file on the card. Requests at or past the end are
+// answered here and never reach the card: a read gives zeros, a write fails.
+//
+// Sits between the four controller ports and sd_card.v, in sd_card.v's clock.
+// SPDX-License-Identifier: 0BSD
+
+module disk_guard (
+    input             clk,
+    input             rstn,
+
+    // from sd_card.v: image inserted or removed (size 0)
+    input      [7:0]  image_mounted,
+    input      [31:0] image_size,
+
+    // controller side, slot i in bit i / bits 32*i+31 : 32*i
+    input      [3:0]  req_read,
+    input      [3:0]  req_write,
+    input      [127:0] req_sector,
+    output     [3:0]  rsp_grant,
+    output     [3:0]  rsp_done,
+    output     [3:0]  rsp_wr_err,
+    output     [3:0]  rsp_outen,
+    output     [35:0] rsp_outaddr,
+    output     [31:0] rsp_outbyte,
+
+    // sd_card.v side
+    output     [7:0]  card_rstart,
+    output     [7:0]  card_wstart,
+    output     [31:0] card_sector,
+    input             card_busy,
+    input      [2:0]  card_src,
+    input             card_done,
+    input             card_wr_err,
+    input             card_outen,
+    input      [8:0]  card_outaddr,
+    input      [7:0]  card_outbyte
+);
+
+    // whole sectors in each slot's image; 0 = nothing mounted
+    reg [22:0] blocks0 = 0, blocks1 = 0, blocks2 = 0, blocks3 = 0;
+
+    always @(posedge clk) begin
+        if (!rstn) begin
+            blocks0 <= 0; blocks1 <= 0; blocks2 <= 0; blocks3 <= 0;
+        end else begin
+            if (image_mounted[0]) blocks0 <= image_size[31:9];
+            if (image_mounted[1]) blocks1 <= image_size[31:9];
+            if (image_mounted[2]) blocks2 <= image_size[31:9];
+            if (image_mounted[3]) blocks3 <= image_size[31:9];
+        end
+    end
+
+    wire [3:0] outside;
+    assign outside[0] = req_sector[31:0]   >= {9'd0, blocks0};
+    assign outside[1] = req_sector[63:32]  >= {9'd0, blocks1};
+    assign outside[2] = req_sector[95:64]  >= {9'd0, blocks2};
+    assign outside[3] = req_sector[127:96] >= {9'd0, blocks3};
+
+    wire [3:0] pass_read  = req_read  & ~outside;
+    wire [3:0] pass_write = req_write & ~outside;
+    wire [3:0] passing    = pass_read | pass_write;
+    assign card_rstart = {4'd0, pass_read};
+    assign card_wstart = {4'd0, pass_write};
+    // the lowest requesting slot, as sd_card.v picks it
+    assign card_sector = passing[0] ? req_sector[31:0]  :
+                         passing[1] ? req_sector[63:32] :
+                         passing[2] ? req_sector[95:64] :
+                         passing[3] ? req_sector[127:96] : 32'd0;
+
+    // answer for a request outside the image
+    wire [3:0] refused = (req_read | req_write) & outside;
+    localparam IDLE = 2'd0, RUN = 2'd1, FINISH = 2'd2, RELEASE = 2'd3;
+    reg [1:0] state = IDLE;
+    reg [1:0] slot = 0;
+    reg       writing = 0;
+    reg [8:0] count = 0;
+
+    always @(posedge clk) begin
+        if (!rstn) begin
+            state <= IDLE;
+            count <= 0;
+        end else case (state)
+            IDLE: if (refused != 0) begin
+                slot <= refused[0] ? 2'd0 : refused[1] ? 2'd1 :
+                        refused[2] ? 2'd2 : 2'd3;
+                writing <= refused[0] ? req_write[0] : refused[1] ? req_write[1] :
+                           refused[2] ? req_write[2] : req_write[3];
+                count <= 0;
+                state <= RUN;
+            end
+            // 512 clocks: long enough for the controller's clock to see grant
+            RUN: begin
+                count <= count + 9'd1;
+                if (count == 9'd511) state <= FINISH;
+            end
+            FINISH: state <= RELEASE;
+            RELEASE: if (!req_read[slot] && !req_write[slot]) state <= IDLE;
+        endcase
+    end
+
+    genvar i;
+    generate
+        for (i = 0; i < 4; i = i + 1) begin : slots
+            wire mine = state != IDLE && state != RELEASE && slot == i;
+            wire card = card_src == i;
+            assign rsp_grant[i]  = mine | (card_busy & card);
+            assign rsp_done[i]   = mine ? state == FINISH : card_done & card;
+            assign rsp_wr_err[i] = mine ? writing : card_wr_err & card;
+            assign rsp_outen[i]  = mine ? state == RUN && !writing : card_outen & card;
+            assign rsp_outaddr[9*i+8:9*i] = mine ? count : card_outaddr;
+            assign rsp_outbyte[8*i+7:8*i] = mine ? 8'd0 : card_outbyte;
+        end
+    endgenerate
+endmodule
+# file cores/pdp11/build.sh
+@ 0 0 53
+#!/bin/sh
+# Builds the PDP-11 core with Gowin from the pinned upstream commit plus
+# patches/, checks it, and leaves deploy/PDP-11/boot.core.candidate.
+# Touches no hardware. Needs the clone in upstream/PDP2011Nano.
+set -eu
+cd "$(dirname "$0")"
+ROOT=$(pwd)
+COMMIT=25e71c679bdac8b7254f37ce2d1ce0985586d82a   # branch tn20k-improve-and-tc11, 2026-11-29 (not a release)
+free_kb=$(df -k . | awk 'NR==2 {print $4}')
+[ "$free_kb" -gt 1572864 ] || { echo "less than 1.5 GB free, not building" >&2; exit 1; }
+dir=$ROOT/build/gowin
+rm -rf "$dir" out/pdp11.bin
+mkdir -p "$dir" out
+git -C upstream/PDP2011Nano archive "$COMMIT" src |
+    tar x -C "$dir"
+for p in patches/*.patch; do
+    patch -d "$dir" -p1 -s < "$p"
+done
+src=$dir/src
+cp rtl/disk_guard.v "$src/misc/"
+# one Gowin build at a time on this Mac, and only when it is not busy
+while pgrep -f 'IDE/bin/gw_sh' >/dev/null ||
+      [ "$(sysctl -n vm.loadavg | awk '{print int($2 + 0.999)}')" -gt 9 ]; do
+    sleep 30
+done
+if ! (cd "$src" && SLOT_DIR=${SLOT_DIR:-/tmp/gowin-slots-overnight} \
+        sh "$ROOT/../spectrum/tools/gowin_slot.sh" nice -n 15 "$ROOT/../../shared/tang/tools/gw_sh.sh" \
+        scripts/build.tcl -NSAppSleepDisabled YES < /dev/null > "$ROOT/out/build.log" 2>&1); then
+    echo "build failed, see out/build.log" >&2; grep -E '^ERROR' out/build.log | head >&2; exit 1
+fi
+if grep -E '^ERROR|Cannot open file|can.t open file' out/build.log; then exit 1; fi
+if grep EX3638 out/build.log; then exit 1; fi
+pnr=$src/impl/pnr
+[ -f "$pnr/pdp11.fs" ] || { echo "no bitstream, see out/build.log" >&2; exit 1; }
+python3 -I ../../shared/tang/tools/fs_to_bin.py "$pnr/pdp11.fs" out/unchecked.bin
+cmp -s out/unchecked.bin "$pnr/pdp11.bin" || echo "note: differs from Gowin's own .bin"
+cp "$pnr/pdp11.rpt.txt" out/resources.rpt.txt
+cp "$pnr/pdp11_tr_content.html" out/timing.html
+cp "$pnr/pdp11.pin.html" out/pins.html
+cp "$pnr/device.cfg" out/device.cfg
+grep -q '^set JTAG regular_io = false' out/device.cfg ||
+    { echo "the JTAG pins are not left as JTAG: see out/device.cfg" >&2; exit 1; }
+grep -a -q '^//JTAGAsRegularIO: OFF' "$pnr/pdp11.fs" ||
+    { echo "bitstream header: JTAG is not left alone" >&2; exit 1; }
+size=$(wc -c < out/unchecked.bin | tr -d ' ')
+[ "$size" -le 913408 ] || { echo "bitstream of $size bytes is too large" >&2; exit 1; }
+python3 -I tools/check_menu.py "$src/misc/pdp2011nano_xml.hex"
+python3 -I tools/check_timing.py out/timing.html
+mv out/unchecked.bin out/pdp11.bin
+mkdir -p deploy/PDP-11
+cp out/pdp11.bin deploy/PDP-11/boot.core.candidate
+(cd deploy && find PDP-11 -type f -exec shasum -a 256 {} + | sort -k 2 > SHA256SUMS && cat SHA256SUMS)
+echo "out/pdp11.bin: $size bytes, no timing violations, JTAG pins left alone"
+# file cores/pdp11/tools/check_menu.py
+@ 0 0 23
+#!/usr/bin/env python3
+"""check_menu.py misc/pdp2011nano_xml.hex
+
+Fails unless the menu ROM image unpacks to well-formed XML with the expected
+system name, fits the 2048-byte ROM, and every list default is one of its
+entries. Run with python3 -I."""
+import gzip
+import sys
+import xml.etree.ElementTree as ET
+
+data = bytes(int(x, 16) for x in open(sys.argv[1]).read().split())
+if len(data) > 2048:
+    sys.exit(f"menu is {len(data)} bytes, the ROM holds 2048")
+if data[:3] != b"\x1f\x8b\x08" or data[3] & ~0x08:
+    sys.exit("menu is not a gzip stream the firmware accepts")
+root = ET.fromstring(gzip.decompress(data))
+if root.tag != "config" or root.get("name") != "PDP2011Nano":
+    sys.exit("unexpected config name")
+for item in root.iter("list"):
+    values = [e.get("value") for e in item.findall("listentry")]
+    if item.get("default") not in values:
+        sys.exit(f"list {item.get('label')}: default is not an entry")
+print(f"menu: {len(data)} of 2048 bytes, XML well formed")
+# file cores/pdp11/tools/check_timing.py
+@ 0 0 24
+#!/usr/bin/env python3
+"""Prints Gowin's clock speeds and fails if any timing path is violated.
+check_timing.py impl/pnr/loader_tr_content.html"""
+import html
+import re
+import sys
+
+page = open(sys.argv[1], errors="replace").read()
+rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
+         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
+
+violations = {}
+for cells in rows:
+    # clock speeds: number, clock name, constraint, actual, levels, entity
+    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
+        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
+    for kind in ("Setup", "Hold"):
+        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
+            violations[kind.lower()] = int(cells[1])
+if len(violations) != 2:
+    sys.exit("timing report not understood")
+print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
+sys.exit(1 if any(violations.values()) else 0)
+# file cores/pdp11/tools/disks.py
+@ 0 0 38
+#!/usr/bin/env python3
+"""disks.py: makes deploy/PDP-11/disk*/ from software/. Run with python3 -I.
+
+RK05: a pack is 4872 sectors of 512 bytes, and this core's RK11 starts unit n at
+sector n * 6144 of the image. RL02: 20480 sectors. The kit images are shorter
+than a pack, so they are filled out with zeros: the core refuses any access past
+the end of the file."""
+import hashlib
+import pathlib
+import shutil
+
+root = pathlib.Path(__file__).resolve().parent.parent
+sw = root / "software"
+out = root / "deploy" / "PDP-11"
+SECTOR, PACK, UNIT = 512, 4872, 6144
+
+
+def pad(data, sectors):
+    if len(data) > sectors * SECTOR:
+        raise SystemExit("image larger than its slot")
+    return data + bytes(sectors * SECTOR - len(data))
+
+
+def put(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    print("%s  %s (%d bytes)" % (hashlib.sha256(data).hexdigest(),
+                                 path.relative_to(root), len(data)))
+
+
+v6 = [(sw / "v6" / ("unix%d_v6_rk.dsk" % n)).read_bytes() for n in range(4)]
+put(out / "disk" / "UNIX V6.rk", pad(v6[0], PACK))
+put(out / "disk" / "UNIX V6 with sources.rk",
+    b"".join(pad(d, UNIT) for d in v6[:3]) + pad(v6[3], PACK))
+# needs the firmware to put .rl files in drive 1 (porting notes): until then
+# choose it from the core's menu
+put(out / "disk-rl" / "UNIX V7.rl", pad((sw / "v7" / "unix_v7_rl.dsk").read_bytes(), 20480))
+shutil.copyfile(sw / "v6" / "AncientUnix.pdf", out / "AncientUnix-licence.pdf")
+# file cores/pdp11/tools/paths.py
+@ 0 0 25
+#!/usr/bin/env python3
+"""paths.py timing.html [n]: the violated paths of a Gowin report, grouped by
+start and end. Run with python3 -I."""
+import collections
+import html
+import re
+import sys
+
+page = open(sys.argv[1], errors="replace").read()
+rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", c))).strip()
+         for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)]
+        for r in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
+bad = [c for c in rows if len(c) >= 9 and re.match(r"-\d+\.\d+$", c[1])]
+
+
+def short(name):
+    return re.sub(r"(_\d+)?_s\d+/\w+(\[\d+\])?$|/DOB?\[\d+\]$", "", name)
+
+
+print(len(bad), "violated paths listed")
+for key, n in collections.Counter(
+        (short(c[2]), short(c[3]).rsplit("/", 1)[0], c[4], c[5], c[6]) for c in bad).most_common(30):
+    print(n, *key)
+for c in bad[:int(sys.argv[2]) if len(sys.argv) > 2 else 0]:
+    print(c[1], c[2], "->", c[3], c[4], c[5], c[6], c[8])

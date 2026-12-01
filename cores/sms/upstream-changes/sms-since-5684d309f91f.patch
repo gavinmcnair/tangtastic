@@ -1,0 +1,5212 @@
+diff --git a/port/build.sh b/port/build.sh
+new file mode 100755
+index 0000000..eb46546
+--- /dev/null
++++ b/port/build.sh
+@@ -0,0 +1,66 @@
++#!/bin/sh
++# Builds the core with Gowin and leaves it in out/sms.bin, checked. Touches no
++# hardware. Needs upstream/ (tools/fetch_upstream.sh).
++#
++#   ./build.sh
++#
++# At most three Gowin builds may run on this machine at once: a slot directory
++# is taken in $SLOT_DIR if that exists.
++set -eu
++cd "$(dirname "$0")"
++[ -f upstream/engine/system.v ] || tools/fetch_upstream.sh
++python3 tools/make_config.py
++
++SLOT_DIR=${SLOT_DIR:-}
++slot=
++release() {
++    if [ -n "$slot" ]; then
++        rmdir "$slot" 2>/dev/null || echo "note: slot $slot was already gone" >&2
++        slot=
++    fi
++}
++trap release EXIT
++trap 'release; exit 130' INT TERM
++if [ -d "$SLOT_DIR" ]; then
++    waited=0
++    while [ -z "$slot" ]; do
++        for n in 1 2 3; do
++            if mkdir "$SLOT_DIR/gowin-slot-$n" 2>/dev/null; then
++                slot="$SLOT_DIR/gowin-slot-$n"; break
++            fi
++        done
++        [ -n "$slot" ] && break
++        [ $waited -eq 0 ] && echo "all three Gowin slots are taken, waiting"
++        waited=$((waited + 1))
++        [ $waited -gt 180 ] && { echo "no Gowin slot after 90 minutes" >&2; exit 1; }
++        sleep 30
++    done
++    echo "took $(basename "$slot")"
++fi
++
++free_kb=$(df -k . | awk 'NR==2 {print $4}')
++[ "$free_kb" -gt 819200 ] || { echo "less than 800 MB free, not building" >&2; exit 1; }
++
++rm -rf impl
++mkdir -p out
++# macOS puts the windowless tool to sleep on a busy machine ("App Nap",
++# scheduling priority 4), which has been seen to stall placement for good. The
++# extra words switch that off for this process; build.tcl ignores them.
++if ! ../../shared/tang/tools/gw_sh.sh build.tcl -NSAppSleepDisabled YES < /dev/null > out/build.log 2>&1; then
++    echo "build failed, see out/build.log" >&2; exit 1
++fi
++release
++if grep -E '^ERROR|Cannot open file|can.t open file' out/build.log; then exit 1; fi
++[ -f impl/pnr/sms.fs ] || { echo "no bitstream, see out/build.log" >&2; exit 1; }
++
++# out/sms.bin appears only if every check passes
++rm -f out/sms.bin out/sms.unchecked.bin
++python3 ../../shared/tang/tools/fs_to_bin.py impl/pnr/sms.fs out/sms.unchecked.bin
++cmp -s out/sms.unchecked.bin impl/pnr/sms.bin || echo "note: differs from Gowin's own .bin"
++
++cp impl/pnr/sms.rpt.txt out/resources.rpt.txt
++cp impl/pnr/sms_tr_content.html out/timing.html
++python3 tools/check_config_rom.py out/sms.unchecked.bin gen/config.hex
++python3 tools/check_timing.py impl/pnr/sms_tr_content.html
++mv out/sms.unchecked.bin out/sms.bin
++echo "out/sms.bin: $(wc -c < out/sms.bin | tr -d ' ') bytes, configuration present, no timing violations"
+diff --git a/port/build.tcl b/port/build.tcl
+new file mode 100644
+index 0000000..daf8fde
+--- /dev/null
++++ b/port/build.tcl
+@@ -0,0 +1,48 @@
++# Run through build.sh (it fetches sources, takes a build slot and checks the
++# result).
++set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C
++
++foreach f {
++    rtl/sms_tn20k_top.sv rtl/sms_machine.sv rtl/companion_sms.v rtl/sysctrl_sms.v
++    rtl/hid_sms.v rtl/cart_ctrl.sv rtl/sms_memory.sv rtl/sms_ce.sv rtl/sms_core.sv
++    rtl/sms_video.sv rtl/sector_dpram.v
++    upstream/shared/sms_nano_sdram.sv upstream/shared/sms_nano_raster.v
++    upstream/shared/cdc_mailbox.sv upstream/shared/reset_release.sv
++    upstream/hdmi2/audio_clock_regeneration_packet.sv upstream/hdmi2/audio_info_frame.sv
++    upstream/hdmi2/audio_sample_packet.sv
++    upstream/hdmi2/auxiliary_video_information_info_frame.sv upstream/hdmi2/hdmi.sv
++    upstream/hdmi2/packet_assembler.sv upstream/hdmi2/packet_picker.sv
++    upstream/hdmi2/serializer.sv upstream/hdmi2/source_product_description_info_frame.sv
++    upstream/hdmi2/tmds_channel.sv
++    upstream/mistle/mcu_spi.v upstream/mistle/osd_u8g2.v upstream/mistle/sd_card.v
++    upstream/mistle/sd_rw.v upstream/mistle/sdcmd_ctrl.v
++    upstream/engine/system.v upstream/engine/vdp.v upstream/engine/vdp_main.v
++    upstream/engine/vdp_background.v upstream/engine/vdp_sprites.v
++    upstream/engine/vdp_sprite_shifter.v upstream/engine/vdp_cram.v
++    upstream/engine/io.v upstream/engine/audiomix.v upstream/engine/dpram.v
++    upstream/engine/spram.v upstream/engine/opll.v
++    upstream/engine/t80/t80.v upstream/engine/t80/t80_alu.v upstream/engine/t80/t80_mcode.v
++    upstream/engine/t80/t80_reg.v upstream/engine/t80/t80s.v
++    upstream/engine/jt89/jt89.v upstream/engine/jt89/jt89_mixer.v
++    upstream/engine/jt89/jt89_noise.v upstream/engine/jt89/jt89_tone.v
++    upstream/engine/jt89/jt89_vol.v
++} { add_file $f }
++add_file sms.cst
++add_file sms.sdc
++
++set_option -synthesis_tool gowinsynthesis
++set_option -output_base_name sms
++set_option -verilog_std sysv2017
++set_option -top_module sms_tn20k_top
++# the SD card pins are dual purpose; the JTAG pins are left alone, so that the
++# Companion can load the next core
++set_option -use_sspi_as_gpio 1
++set_option -place_option 2
++# route option 2 since 2026-11-28: the system clock reaches 68.8 MHz against
++# 64.8 needed (65.0 with option 1; the worst paths are inside the FM netlist).
++# Pins the report does not cover were compared with tools/io_delays.py.
++set_option -route_option 2
++set_option -rw_check_on_ram 1
++set_option -bit_compress 0
++
++run all
+diff --git a/port/config.xml b/port/config.xml
+new file mode 100644
+index 0000000..2a3ecd4
+--- /dev/null
++++ b/port/config.xml
+@@ -0,0 +1,73 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Sega Master System / Game Gear core -->
++<config name="SMS" version="0">
++  <actions>
++    <action name="init">
++      <load file="sms.ini"/>
++      <set id="R" value="1"/>
++    </action>
++    <action name="ready">
++      <set id="R" value="0"/>
++    </action>
++    <action name="save">
++      <save file="sms.ini"/>
++    </action>
++    <action name="reset">
++      <set id="R" value="1"/>
++      <delay ms="10"/>
++      <set id="R" value="0"/>
++    </action>
++    <action name="reset_hide">
++      <link action="reset"/>
++      <hide/>
++    </action>
++    <action name="savenow">
++      <set id="S" value="1"/>
++      <delay ms="10"/>
++      <set id="S" value="0"/>
++      <hide/>
++    </action>
++    <action name="hide">
++      <hide/>
++    </action>
++  </actions>
++
++  <menu label="Master System">
++    <fileselector label="Cartridge" ext="sms;sg;bin;gg" index="0" action="hide"/>
++    <fileselector label="Game Gear" ext="gg" index="2" action="hide"/>
++    <fileselector label="Save RAM" ext="sav" index="1" action="hide"/>
++    <menu label="Settings">
++      <list label="System:" id="M" default="0">
++        <listentry label="Auto" value="0"/>
++        <listentry label="SMS" value="1"/>
++        <listentry label="Game Gear" value="2"/>
++      </list>
++      <list label="Region:" id="J" default="0">
++        <listentry label="Export" value="0"/>
++        <listentry label="Japan" value="1"/>
++      </list>
++      <list label="FM sound:" id="F" default="1">
++        <listentry label="Off" value="0"/>
++        <listentry label="On" value="1"/>
++      </list>
++      <list label="Volume:" id="A" default="3">
++        <listentry label="Mute" value="0"/>
++        <listentry label="25%" value="1"/>
++        <listentry label="50%" value="2"/>
++        <listentry label="100%" value="3"/>
++      </list>
++      <list label="Screen:" id="Z" default="0">
++        <listentry label="1280x720" value="0"/>
++        <listentry label="1024x600" value="1"/>
++        <listentry label="800x480" value="2"/>
++      </list>
++      <list label="Pads:" id="W" default="0">
++        <listentry label="Normal" value="0"/>
++        <listentry label="Swapped" value="1"/>
++      </list>
++      <button label="Save settings" action="save"/>
++    </menu>
++    <button label="Write save RAM" action="savenow"/>
++    <button label="Reset" action="reset_hide"/>
++  </menu>
++</config>
+diff --git a/port/firmware/sms-system-per-launch.patch b/port/firmware/sms-system-per-launch.patch
+new file mode 100644
+index 0000000..6510a09
+--- /dev/null
++++ b/port/firmware/sms-system-per-launch.patch
+@@ -0,0 +1,35 @@
++Master System / Game Gear: choose the console from the file name at a launch.
++
++Written by the SMS core agent on 2026-11-28; NOT applied, NOT compiled, never
++run. Apply from the project root:  git apply sms/firmware/sms-system-per-launch.patch
++
++diff --git a/pico/firmware/src/main.c b/pico/firmware/src/main.c
++index 3f61a67..1662170 100644
++--- a/pico/firmware/src/main.c
+++++ b/pico/firmware/src/main.c
++@@ -5,6 +5,7 @@
++ 
++ #include <stdio.h>
++ #include <string.h>
+++#include <strings.h>
++ #include "../mcu_hw.h"
++ 
++ #include "../config.h"
++@@ -249,6 +250,17 @@ bool core_session_start(void) {
++     if(model >= 0) menu_set_value('Y', model);
++   }
++ 
+++  // Master System / Game Gear: a cartridge header cannot always tell the two
+++  // apart ("Prince of Persia.sms" carries a Game Gear region and starts as
+++  // one), the file name can. For this launch a .sms file in the cartridge drive
+++  // is a Master System ('M' = 1); anything else goes back to Auto, so that an
+++  // 'M' = 1 kept in sms.ini cannot turn a .gg cartridge into a Master System.
+++  // The settings file is not written; F12 "System" still changes it afterwards.
+++  if(cfg && cfg->name && !strcmp(cfg->name, "SMS") && pending_applied) {
+++    const char *dot = strrchr(pending[0], '.');   // empty unless drive 0 got one
+++    menu_set_value('M', dot && !strcasecmp(dot, ".sms") ? 1 : 0);
+++  }
+++
++ #ifdef ENABLE_CORE_SWITCH
++   mcu_hw_guard_feed();
++ #endif
+diff --git a/port/rtl/cart_ctrl.sv b/port/rtl/cart_ctrl.sv
+new file mode 100644
+index 0000000..4a4e7e4
+--- /dev/null
++++ b/port/rtl/cart_ctrl.sv
+@@ -0,0 +1,591 @@
++// Cartridge and save RAM controller. Written for this project.
++//
++// Takes the Companion's "image inserted" reports from sd_card.v and moves the
++// files between the SD card and SDRAM, one 512 byte sector at a time through
++// its own buffer:
++//
++//   drive 0  cartridge (.sms, or .gg recognised by its header)
++//   drive 1  save RAM image (.sav, normally 32 KB)
++//   drive 2  Game Gear cartridge (.gg: Game Gear whatever the header says)
++//
++// A cartridge may arrive at any time, before or after the Pico releases the
++// core's reset, and a new one replaces the old one. The console is allowed to
++// run only while run_ok is high.
++//
++// Save RAM is written back to its file about a second after the game stops
++// writing to it, at the latest eight seconds after the first unsaved write,
++// when the overlay is opened, and from the menu. Only 512 byte pieces that
++// changed are written, and never beyond the end of the file.
++//
++// A save file belongs to the cartridge it was first used with: when another
++// cartridge is inserted, unsaved data are written to it and it is then let go,
++// so one game cannot overwrite another's save. A save file mounted after the
++// new cartridge is used for that one.
++module cart_ctrl #(
++    parameter integer SETTLE      = 1 << 20,     // after a mount, before reading
++    parameter integer IDLE_FLUSH  = 64_800_000,  // quiet time before autosave
++    parameter integer MAX_AGE     = 518_400_000, // longest an unsaved write waits
++    parameter integer RETRY       = 130_000_000, // ask the Pico again after this
++    parameter integer GAP         = 256,         // between sectors: Pico's turn
++    parameter integer DRAIN       = 1 << 25      // quiet after a withdrawal
++                                                 // (half a second: the Pico
++                                                 // may still be answering)
++) (
++    input  wire        clk,
++    input  wire        reset,
++    input  wire        ram_ready,
++
++    // sd_card.v
++    input  wire [7:0]  image_mounted,
++    input  wire [63:0] image_size,
++    output wire [7:0]  rstart,
++    output wire [7:0]  wstart,
++    output reg  [31:0] rsector,
++    input  wire        rbusy,
++    input  wire        rdone,
++    input  wire        pending,        // sd_card holds a request of ours
++    input  wire        outen,
++    input  wire [8:0]  outaddr,
++    input  wire [7:0]  outbyte,
++    output wire [7:0]  inbyte,
++
++    // SDRAM, through sms_memory's second port
++    output reg         ld_valid,
++    output reg         ld_wr,
++    output reg  [22:0] ld_addr,
++    output reg  [7:0]  ld_wdata,
++    input  wire        ld_ack,
++    input  wire [7:0]  ld_rdata,
++
++    // the console wrote to save RAM
++    input  wire        save_written,
++    input  wire [5:0]  save_written_sector,
++
++    input  wire [1:0]  cfg_mode,       // 0 auto, 1 Master System, 2 Game Gear
++    input  wire        flush_now,      // pulse: write unsaved data now
++
++    output wire        run_ok,
++    output reg         cart_present,
++    output wire        gg,             // Game Gear mode
++    output reg  [21:0] rom_mask,
++    output wire        loading,
++    output reg         load_error,
++    output reg         save_attached,
++    output wire        save_dirty,     // unsaved data and somewhere to put them
++    output wire        flushing
++);
++    localparam [22:0] SAVE_BASE = 23'h400000;
++    localparam [31:0] ROM_MAX = 32'h400000;
++
++    localparam [4:0]
++        IDLE        = 5'd0,
++        CART_BEGIN  = 5'd1,
++        CART_DETACH = 5'd2,
++        CART_SETTLE = 5'd3,
++        CART_RD     = 5'd4,
++        CART_COPY   = 5'd5,
++        CART_PAD    = 5'd6,
++        CLEAR       = 5'd7,
++        SAVE_LOAD   = 5'd8,
++        SAVE_COPY   = 5'd9,
++        DONE        = 5'd10,
++        FLUSH_NEXT  = 5'd11,
++        FLUSH_COPY  = 5'd12,
++        FLUSH_DONE  = 5'd13,
++        SD_REQ      = 5'd14,
++        SD_PAUSE    = 5'd15,
++        SD_DRAIN    = 5'd16,
++        SD_BUSY     = 5'd17,
++        GAPWAIT     = 5'd18;
++
++    reg [4:0]  state, sd_ret, flush_ret, gap_ret;
++    reg [31:0] count;          // settle, retry, gap and drain timer
++
++    // reports from the Pico, held until the state machine takes them
++    reg        ev_cart, ev_save;
++    reg [31:0] ev_cart_size;
++    reg [1:0]  ev_cart_drive;
++    reg        ev_cart_big;
++
++    reg [1:0]  cart_drive;     // drive of the cartridge being loaded or loaded
++    reg        cart_active;    // a cartridge has been accepted
++    reg [31:0] data_len;       // bytes of ROM in the file
++    reg [31:0] pad_len;        // rounded up to a power of two
++    reg        skip_header;
++    reg [22:0] done_bytes;     // bytes put in SDRAM
++    reg [31:0] sector;
++
++    // save RAM
++    reg [6:0]  save_sectors;
++    reg        save_used;      // belongs to a cartridge
++    reg        detach_pending;
++    reg [63:0] dirty;
++    reg [31:0] idle_time, age;
++    reg        flush_req;
++    reg [6:0]  fsec;           // sector being written back
++    reg [6:0]  lsec;           // sector being loaded
++
++    // byte copy between the sector buffer and SDRAM
++    reg [9:0]  idx;
++    reg [1:0]  step;
++
++    // SD request
++    reg        sd_write;
++    reg [2:0]  sd_drive;
++    reg        sd_cancelled;
++
++    // "TMR SEGA" header: its last byte holds the region in the top four bits
++    reg        hdr_match, hdr_found;
++    reg [3:0]  hdr_region;
++
++    wire hdr_gg = hdr_found && (hdr_region == 4'd5 || hdr_region == 4'd6 ||
++                                hdr_region == 4'd7);
++    assign gg = cfg_mode == 2'd2 ||
++                (cfg_mode != 2'd1 && (cart_drive == 2'd2 || hdr_gg));
++
++    assign run_ok = cart_present && !ev_cart && !(ev_save && save_attached);
++    assign loading = (cart_active && !cart_present) || ev_cart && ev_cart_size != 0;
++
++    wire [63:0] save_mask = save_sectors[6] ? {64{1'b1}} :
++                            ~({64{1'b1}} << save_sectors[5:0]);
++    wire        dirty_valid = (dirty & save_mask) != 64'd0;
++    assign save_dirty = save_attached && dirty_valid;
++    assign flushing = state != IDLE && (state == FLUSH_NEXT || state == FLUSH_COPY ||
++                      state == FLUSH_DONE || (sd_write && state >= SD_REQ));
++
++    assign rstart = (state == SD_REQ && !sd_write) ? (8'd1 << sd_drive) : 8'd0;
++    assign wstart = (state == SD_REQ &&  sd_write) ? (8'd1 << sd_drive) : 8'd0;
++
++    // ---- sector buffer: port A to the card, port B to this state machine ----
++    reg        buf_we;
++    reg  [8:0] buf_addr;
++    reg  [7:0] buf_din;
++    wire [7:0] buf_dout;
++    wire       card_we = outen && state == SD_BUSY && !sd_write;
++
++    sector_dpram buffer (
++        .clka(clk), .reseta(1'b0), .cea(1'b1), .ocea(1'b1),
++        .ada(outaddr), .wrea(card_we), .dina(outbyte), .douta(inbyte),
++        .clkb(clk), .resetb(1'b0), .ceb(1'b1), .oceb(1'b1),
++        .adb(buf_addr), .wreb(buf_we), .dinb(buf_din), .doutb(buf_dout)
++    );
++
++    function automatic [31:0] pow2_ceil(input [31:0] value);
++        integer i;
++        begin
++            pow2_ceil = 32'd8192;
++            for (i = 13; i < 22; i = i + 1)
++                if (value > (32'd1 << i)) pow2_ceil = 32'd1 << (i + 1);
++        end
++    endfunction
++
++    function automatic [7:0] tmr(input [2:0] i);
++        case (i)
++            3'd0: tmr = "T";
++            3'd1: tmr = "M";
++            3'd2: tmr = "R";
++            3'd3: tmr = " ";
++            3'd4: tmr = "S";
++            3'd5: tmr = "E";
++            3'd6: tmr = "G";
++            default: tmr = "A";
++        endcase
++    endfunction
++
++    // the cartridge header sits at 0x1FF0, 0x3FF0 or 0x7FF0
++    wire hdr_area = done_bytes[22:15] == 8'd0 && done_bytes[12:4] == 9'h1ff &&
++                    (done_bytes[14:13] == 2'b00 || done_bytes[14:13] == 2'b01 ||
++                     done_bytes[14:13] == 2'b11);
++
++    wire [31:0] ev_data_len = (ev_cart_size[9:0] == 10'h200) ?
++                              ev_cart_size - 32'd512 : ev_cart_size;
++    wire [31:0] size32 = image_size[63:32] != 32'd0 ? 32'hffffffff : image_size[31:0];
++    wire        cart_event = image_mounted[0] || image_mounted[2];
++    wire [1:0]  cart_event_drive = image_mounted[2] ? 2'd2 : 2'd0;
++    // an ejection counts only for the drive whose cartridge is in use
++    wire        cart_event_counts = cart_event && (size32 != 32'd0 ||
++                    (ev_cart ? ev_cart_size != 32'd0 && ev_cart_drive == cart_event_drive
++                             : (cart_active && cart_drive == cart_event_drive)));
++    wire        cart_cancel = (sd_drive == 3'd1) ? ev_save : ev_cart;
++
++    always @(posedge clk) begin
++        buf_we <= 1'b0;
++
++        // autosave timers
++        if (dirty_valid) begin
++            if (idle_time != IDLE_FLUSH) idle_time <= idle_time + 32'd1;
++            if (age != MAX_AGE) age <= age + 32'd1;
++        end else begin
++            idle_time <= 32'd0;
++            age <= 32'd0;
++        end
++        if (flush_now) flush_req <= 1'b1;
++
++        case (state)
++            IDLE:
++                if (ev_cart) begin
++                    ev_cart <= 1'b0;
++                    cart_present <= 1'b0;
++                    cart_active <= ev_cart_size != 32'd0;
++                    load_error <= 1'b0;
++                    cart_drive <= ev_cart_drive;
++                    skip_header <= ev_cart_size[9:0] == 10'h200;
++                    data_len <= ev_cart_big ? 32'hffffffff : ev_data_len;
++                    state <= CART_BEGIN;
++                end else if (ev_save) begin
++                    ev_save <= 1'b0;
++                    if (save_attached && cart_present) begin
++                        cart_present <= 1'b0;     // restart with the save in place
++                        idx <= 10'd0;
++                        done_bytes <= 23'd0;
++                        step <= 2'd0;
++                        state <= CLEAR;
++                    end
++                end else if (save_dirty && (idle_time == IDLE_FLUSH ||
++                                            age == MAX_AGE || flush_req)) begin
++                    flush_req <= 1'b0;
++                    fsec <= 7'd0;
++                    flush_ret <= IDLE;
++                    state <= FLUSH_NEXT;
++                end else if (flush_req && !save_dirty)
++                    flush_req <= 1'b0;
++
++            CART_BEGIN:
++                if (detach_pending && save_dirty) begin
++                    fsec <= 7'd0;
++                    flush_ret <= CART_DETACH;
++                    state <= FLUSH_NEXT;
++                end else
++                    state <= CART_DETACH;
++
++            CART_DETACH: begin
++                if (detach_pending) begin
++                    detach_pending <= 1'b0;
++                    save_attached <= 1'b0;
++                    save_used <= 1'b0;
++                    dirty <= 64'd0;
++                end
++                if (!cart_active)
++                    state <= IDLE;
++                else if (data_len == 32'd0 || data_len > ROM_MAX) begin
++                    load_error <= 1'b1;
++                    cart_active <= 1'b0;
++                    state <= IDLE;
++                end else begin
++                    pad_len <= pow2_ceil(data_len);
++                    sector <= {31'd0, skip_header};
++                    done_bytes <= 23'd0;
++                    hdr_match <= 1'b0;
++                    hdr_found <= 1'b0;
++                    hdr_region <= 4'd0;
++                    count <= 32'd0;
++                    state <= CART_SETTLE;
++                end
++            end
++
++            // let the Pico finish telling sd_card where the file is
++            CART_SETTLE:
++                if (ev_cart)
++                    state <= IDLE;
++                else if (count < SETTLE || !ram_ready)
++                    count <= count + 32'd1;
++                else begin
++                    rom_mask <= pad_len[21:0] - 22'd1;
++                    state <= CART_RD;
++                end
++
++            CART_RD: begin
++                sd_write <= 1'b0;
++                sd_drive <= {1'b0, cart_drive};
++                rsector <= sector;
++                sd_cancelled <= 1'b0;
++                sd_ret <= CART_COPY;
++                count <= 32'd0;
++                idx <= 10'd0;
++                step <= 2'd0;
++                state <= SD_REQ;
++            end
++
++            CART_COPY:
++                if (sd_cancelled)
++                    state <= IDLE;
++                else case (step)
++                    2'd0: begin buf_addr <= idx[8:0]; step <= 2'd1; end
++                    2'd1: step <= 2'd2;
++                    2'd2: begin
++                        ld_valid <= 1'b1;
++                        ld_wr <= 1'b1;
++                        ld_addr <= done_bytes;
++                        ld_wdata <= buf_dout;
++                        step <= 2'd3;
++                    end
++                    default: if (ld_ack) begin
++                        ld_valid <= 1'b0;
++                        step <= 2'd0;
++                        if (hdr_area) begin
++                            if (!done_bytes[3])
++                                hdr_match <= (done_bytes[2:0] == 3'd0 || hdr_match) &&
++                                             ld_wdata == tmr(done_bytes[2:0]);
++                            else if (done_bytes[3:0] == 4'hf && hdr_match) begin
++                                hdr_found <= 1'b1;
++                                hdr_region <= ld_wdata[7:4];
++                            end
++                        end
++                        done_bytes <= done_bytes + 23'd1;
++                        if ({9'd0, done_bytes} + 32'd1 == data_len) begin
++                            state <= CART_PAD;
++                        end else if (idx == 10'd511) begin
++                            sector <= sector + 32'd1;
++                            if (ev_cart)
++                                state <= IDLE;
++                            else begin
++                                count <= 32'd0;
++                                gap_ret <= CART_RD;
++                                state <= GAPWAIT;
++                            end
++                        end else
++                            idx <= idx + 10'd1;
++                    end
++                endcase
++
++            GAPWAIT:
++                if (count < GAP) count <= count + 32'd1;
++                else state <= gap_ret;
++
++            // fill up to the power of two the address mask covers
++            CART_PAD:
++                if (!ld_valid) begin
++                    if (ev_cart)
++                        state <= IDLE;
++                    else if ({9'd0, done_bytes} < pad_len) begin
++                        ld_valid <= 1'b1;
++                        ld_wr <= 1'b1;
++                        ld_addr <= done_bytes;
++                        ld_wdata <= 8'h00;
++                    end else begin
++                        done_bytes <= 23'd0;
++                        state <= CLEAR;
++                    end
++                end else if (ld_ack) begin
++                    ld_valid <= 1'b0;
++                    done_bytes <= done_bytes + 23'd1;
++                end
++
++            // empty save RAM reads as 0xFF
++            CLEAR:
++                if (!ld_valid) begin
++                    if (ev_cart)
++                        state <= IDLE;
++                    else if (done_bytes < 23'h8000) begin
++                        ld_valid <= 1'b1;
++                        ld_wr <= 1'b1;
++                        ld_addr <= SAVE_BASE | done_bytes;
++                        ld_wdata <= 8'hff;
++                    end else begin
++                        lsec <= 7'd0;
++                        ev_save <= 1'b0;      // what is mounted now is loaded now
++                        dirty <= 64'd0;
++                        state <= SAVE_LOAD;
++                    end
++                end else if (ld_ack) begin
++                    ld_valid <= 1'b0;
++                    done_bytes <= done_bytes + 23'd1;
++                end
++
++            SAVE_LOAD:
++                if (ev_cart)
++                    state <= IDLE;
++                else if (ev_save || !save_attached || lsec >= save_sectors)
++                    state <= DONE;
++                else begin
++                    sd_write <= 1'b0;
++                    sd_drive <= 3'd1;
++                    rsector <= {25'd0, lsec};
++                    sd_cancelled <= 1'b0;
++                    sd_ret <= SAVE_COPY;
++                    count <= 32'd0;
++                    idx <= 10'd0;
++                    step <= 2'd0;
++                    state <= SD_REQ;
++                end
++
++            SAVE_COPY:
++                if (sd_cancelled)
++                    state <= DONE;
++                else case (step)
++                    2'd0: begin buf_addr <= idx[8:0]; step <= 2'd1; end
++                    2'd1: step <= 2'd2;
++                    2'd2: begin
++                        ld_valid <= 1'b1;
++                        ld_wr <= 1'b1;
++                        ld_addr <= SAVE_BASE | {8'd0, lsec[5:0], idx[8:0]};
++                        ld_wdata <= buf_dout;
++                        step <= 2'd3;
++                    end
++                    default: if (ld_ack) begin
++                        ld_valid <= 1'b0;
++                        step <= 2'd0;
++                        if (idx == 10'd511) begin
++                            lsec <= lsec + 7'd1;
++                            count <= 32'd0;
++                            gap_ret <= SAVE_LOAD;
++                            state <= GAPWAIT;
++                        end else
++                            idx <= idx + 10'd1;
++                    end
++                endcase
++
++            DONE: begin
++                // if a save arrived meanwhile, IDLE restarts the console for it
++                cart_present <= cart_active;
++                state <= IDLE;
++            end
++
++            FLUSH_NEXT:
++                if (ev_save || !save_attached || fsec >= save_sectors)
++                    state <= flush_ret;
++                else if (!dirty[fsec[5:0]])
++                    fsec <= fsec + 7'd1;
++                else begin
++                    dirty[fsec[5:0]] <= 1'b0;   // writes from now on mark it again
++                    idx <= 10'd0;
++                    step <= 2'd0;
++                    state <= FLUSH_COPY;
++                end
++
++            FLUSH_COPY:
++                case (step)
++                    2'd0: begin
++                        ld_valid <= 1'b1;
++                        ld_wr <= 1'b0;
++                        ld_addr <= SAVE_BASE | {8'd0, fsec[5:0], idx[8:0]};
++                        step <= 2'd1;
++                    end
++                    2'd1: if (ld_ack) begin
++                        ld_valid <= 1'b0;
++                        buf_we <= 1'b1;
++                        buf_addr <= idx[8:0];
++                        buf_din <= ld_rdata;
++                        step <= 2'd2;
++                    end
++                    default: begin
++                        step <= 2'd0;
++                        if (idx != 10'd511)
++                            idx <= idx + 10'd1;
++                        else if (ev_save)
++                            state <= flush_ret;
++                        else begin
++                            sd_write <= 1'b1;
++                            sd_drive <= 3'd1;
++                            rsector <= {25'd0, fsec[5:0]};
++                            sd_cancelled <= 1'b0;
++                            sd_ret <= FLUSH_DONE;
++                            count <= 32'd0;
++                            state <= SD_REQ;
++                        end
++                    end
++                endcase
++
++            FLUSH_DONE: begin
++                fsec <= fsec + 7'd1;
++                count <= 32'd0;
++                gap_ret <= FLUSH_NEXT;
++                state <= sd_cancelled ? flush_ret : GAPWAIT;
++                sd_write <= 1'b0;
++            end
++
++            // ---- one sector transfer; returns to sd_ret ----
++            SD_REQ:
++                // held until the card starts on it
++                if (rbusy)
++                    state <= SD_BUSY;
++                else if (cart_cancel) begin
++                    sd_cancelled <= 1'b1;
++                    count <= 32'd0;
++                    state <= SD_DRAIN;
++                end else if (count < RETRY)
++                    count <= count + 32'd1;
++                else begin
++                    count <= 32'd0;
++                    state <= SD_PAUSE;
++                end
++
++            SD_PAUSE:
++                if (cart_cancel) begin
++                    sd_cancelled <= 1'b1;
++                    count <= 32'd0;
++                    state <= SD_DRAIN;
++                end else if (count < GAP)
++                    count <= count + 32'd1;
++                else begin
++                    count <= 32'd0;
++                    state <= SD_REQ;
++                end
++
++            // A request that was withdrawn may already be held by sd_card,
++            // which then carries it out: wait for that. And leave the Pico
++            // time to finish answering it, so that its answer cannot be taken
++            // for the answer to the next request.
++            SD_DRAIN:
++                if (rbusy)
++                    state <= SD_BUSY;
++                else if (pending)
++                    count <= 32'd0;
++                else if (count < DRAIN)
++                    count <= count + 32'd1;
++                else
++                    state <= sd_ret;
++
++            SD_BUSY:
++                if (rdone) begin
++                    count <= 32'd0;
++                    state <= sd_cancelled ? SD_DRAIN : sd_ret;
++                end
++
++            default:
++                state <= IDLE;
++        endcase
++
++        // ---- events; after the state machine so that none is lost ----
++        if (save_written) begin
++            dirty[save_written_sector] <= 1'b1;
++            idle_time <= 32'd0;
++        end
++
++        if (cart_event_counts) begin
++            ev_cart <= 1'b1;
++            ev_cart_size <= size32;
++            ev_cart_big <= size32 > ROM_MAX + 32'd512;
++            ev_cart_drive <= cart_event_drive;
++            if (save_attached) begin
++                if (save_used) detach_pending <= 1'b1;
++                else if (size32 != 32'd0) save_used <= 1'b1;
++            end
++        end
++
++        if (image_mounted[1]) begin
++            ev_save <= 1'b1;
++            save_attached <= size32 != 32'd0;
++            save_sectors <= size32[31:15] != 17'd0 ? 7'd64 : {1'b0, size32[14:9]};
++            save_used <= size32 != 32'd0 &&
++                         (cart_active || (ev_cart && ev_cart_size != 32'd0));
++            detach_pending <= 1'b0;
++            dirty <= 64'd0;
++        end
++
++        if (reset) begin
++            state <= IDLE;
++            ev_cart <= 1'b0; ev_save <= 1'b0;
++            ev_cart_size <= 32'd0; ev_cart_drive <= 2'd0; ev_cart_big <= 1'b0;
++            cart_drive <= 2'd0; cart_active <= 1'b0; cart_present <= 1'b0;
++            load_error <= 1'b0; rom_mask <= 22'd0;
++            ld_valid <= 1'b0; ld_wr <= 1'b0; ld_addr <= 23'd0; ld_wdata <= 8'd0;
++            save_attached <= 1'b0; save_used <= 1'b0; detach_pending <= 1'b0;
++            save_sectors <= 7'd0; dirty <= 64'd0; flush_req <= 1'b0;
++            idle_time <= 32'd0; age <= 32'd0;
++            sd_write <= 1'b0; sd_drive <= 3'd0; sd_cancelled <= 1'b0;
++            hdr_found <= 1'b0; hdr_region <= 4'd0; hdr_match <= 1'b0;
++            rsector <= 32'd0;
++        end
++    end
++endmodule
+diff --git a/port/rtl/companion_sms.v b/port/rtl/companion_sms.v
+new file mode 100644
+index 0000000..f21a5cf
+--- /dev/null
++++ b/port/rtl/companion_sms.v
+@@ -0,0 +1,108 @@
++// The whole Pico side of the core: SPI receiver, system control, input and SD
++// card. The overlay (SPI target 2) lives with the video; its bytes are passed
++// on. mcu_spi and sd_card are MiSTle's modules, used unchanged.
++module companion_sms #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter SD_CLK_DIV = 3'd1,     // 64.8 MHz / (2 * (1 + 1)) = 16.2 MHz
++    parameter SD_SIMULATE = 0
++) (
++    input  wire        clk,
++    input  wire        reset,
++
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    // the core's own sector access
++    input  wire [7:0]  sd_rstart,
++    input  wire [7:0]  sd_wstart,
++    input  wire [31:0] sd_rsector,
++    output wire        sd_rbusy,
++    output wire        sd_rdone,
++    output wire        sd_pending,     // a request is held inside sd_card
++    output wire        sd_outen,
++    output wire [8:0]  sd_outaddr,
++    output wire [7:0]  sd_outbyte,
++    input  wire [7:0]  sd_inbyte,
++    output wire [7:0]  sd_image_mounted,
++    output wire [63:0] sd_image_size,
++
++    // overlay bytes
++    output wire        osd_strobe,
++    output wire        mcu_start,
++    output wire [7:0]  mcu_data,
++
++    input  wire        release_pads,
++    output wire [6:0]  pad1,
++    output wire [6:0]  pad2,
++
++    output wire        cfg_reset,
++    output wire [1:0]  cfg_mode,
++    output wire        cfg_japan,
++    output wire        cfg_fm,
++    output wire [1:0]  cfg_volume,
++    output wire        cfg_swap,
++    output wire [1:0]  cfg_zoom,
++    output wire        cfg_save_now,
++
++    output wire        config_read,
++    output wire [1:0]  leds
++);
++    wire       sys_strobe, hid_strobe, sdc_strobe, start;
++    wire [7:0] sys_data, hid_data, sdc_data;
++    assign mcu_start = start;
++
++    mcu_spi mcu (
++        .clk(clk), .reset(reset),
++        .spi_io_ss(spi_csn), .spi_io_clk(spi_sck),
++        .spi_io_din(spi_mosi), .spi_io_dout(spi_miso),
++        .mcu_sys_strobe(sys_strobe), .mcu_hid_strobe(hid_strobe),
++        .mcu_osd_strobe(osd_strobe), .mcu_sdc_strobe(sdc_strobe),
++        .mcu_start(start), .mcu_dout(mcu_data),
++        .mcu_sys_din(sys_data), .mcu_hid_din(hid_data),
++        .mcu_osd_din(8'h00),    .mcu_sdc_din(sdc_data)
++    );
++
++    hid_sms hid (
++        .clk(clk), .reset(reset), .release_pads(release_pads),
++        .data_in_strobe(hid_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(hid_data),
++        .pad1(pad1), .pad2(pad2)
++    );
++
++    wire       sdc_int;
++    wire [7:0] int_ack;
++
++    sysctrl_sms #(.CONFIG_FILE(CONFIG_FILE)) sysctrl (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(sys_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(sys_data),
++        .int_out_n(spi_irqn),
++        .int_in({4'b0000, sdc_int, 3'b000}), .int_ack(int_ack),
++        .leds(leds), .config_read(config_read),
++        .cfg_reset(cfg_reset), .cfg_mode(cfg_mode), .cfg_japan(cfg_japan),
++        .cfg_fm(cfg_fm), .cfg_volume(cfg_volume), .cfg_swap(cfg_swap), .cfg_zoom(cfg_zoom),
++        .cfg_save_now(cfg_save_now)
++    );
++
++    // The card is shared: the Pico's file system and the core's two images
++    // (cartridge and save RAM).
++    sd_card #(.CLK_DIV(SD_CLK_DIV), .SIMULATE(SD_SIMULATE)) card (
++        .rstn(!reset), .clk(clk),
++        .sdclk(sd_clk), .sdcmd(sd_cmd), .sddat(sd_dat),
++        .data_strobe(sdc_strobe), .data_start(start),
++        .data_in(mcu_data), .data_out(sdc_data),
++        .irq(sdc_int), .iack(int_ack[3]),
++        .image_size(sd_image_size), .image_mounted(sd_image_mounted),
++        .rstart(sd_rstart), .wstart(sd_wstart), .rsector(sd_rsector),
++        .rsrc(), .rbusy(sd_rbusy), .rdone(sd_rdone), .core_pending(sd_pending),
++        .inbyte(sd_inbyte), .outen(sd_outen), .outaddr(sd_outaddr),
++        .outbyte(sd_outbyte)
++    );
++endmodule
+diff --git a/port/rtl/hid_sms.v b/port/rtl/hid_sms.v
+new file mode 100644
+index 0000000..7c09853
+--- /dev/null
++++ b/port/rtl/hid_sms.v
+@@ -0,0 +1,118 @@
++// The companion's input target (SPI target 1) for the Master System / Game
++// Gear core. Written for this project.
++//
++//   command 0  status: replies version 1.0
++//   command 1  key: bit 7 set = released, bits 6:0 = USB HID usage code
++//              (modifiers are sent as 0x68 + modifier bit number); further
++//              bytes are the same key again and are ignored
++//   command 3  joystick: device, buttons, analogue x, analogue y, extra
++//              buttons. buttons: 0 right, 1 left, 2 down, 3 up, 4 A, 5 B,
++//              6 X, 7 Y. extra: bit 3 start
++//   command 4  local joystick port: none, replies 0
++//
++// pad bits: 0 right, 1 left, 2 down, 3 up, 4 button 1, 5 button 2,
++//           6 pause (Master System) / start (Game Gear)
++//
++// Keyboard, player 1: cursor keys; Z or left Ctrl or Space = 1;
++// X or left Alt = 2; Enter or P = pause/start.
++// Player 2: W A S D; G = 1; H = 2.
++module hid_sms (
++    input  wire       clk,
++    input  wire       reset,
++    input  wire       release_pads,   // the overlay opened: no more reports come
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++    output wire [6:0] pad1,
++    output wire [6:0] pad2
++);
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] device;
++    reg [7:0] joy0, joy1;      // buttons byte
++    reg       start0, start1;  // start button of the extra byte
++
++    // one flag per mapped key, so that releasing one of two keys with the
++    // same meaning does not release the other
++    reg k_right, k_left, k_down, k_up, k_z, k_ctrl, k_space, k_x, k_alt,
++        k_enter, k_p;
++    reg k2_up, k2_left, k2_down, k2_right, k2_1, k2_2;
++
++    wire pressed = !data_in[7];
++
++    always @(posedge clk) begin
++        if (reset) begin
++            command <= 8'hff;
++            state <= 4'd0;
++            device <= 8'hff;
++            data_out <= 8'h00;
++            joy0 <= 8'd0; joy1 <= 8'd0;
++            start0 <= 1'b0; start1 <= 1'b0;
++            {k_right, k_left, k_down, k_up, k_z, k_ctrl, k_space, k_x} <= 8'd0;
++            {k_alt, k_enter, k_p} <= 3'd0;
++            {k2_up, k2_left, k2_down, k2_right, k2_1, k2_2} <= 6'd0;
++        end else if (release_pads) begin
++            // the Pico sends gamepad reports to its menu while that is open, so
++            // a button held while opening it would otherwise stay held
++            joy0 <= 8'd0; joy1 <= 8'd0;
++            start0 <= 1'b0; start1 <= 1'b0;
++        end else if (data_in_strobe) begin
++            if (data_in_start) begin
++                command <= data_in;
++                state <= 4'd0;
++                data_out <= 8'h00;
++            end else begin
++                if (state != 4'd15) state <= state + 4'd1;
++                data_out <= 8'h00;
++                case (command)
++                    8'd0: if (state == 4'd0) data_out <= 8'h01;
++                    8'd1: if (state == 4'd0)
++                        case (data_in[6:0])
++                            7'h4f: k_right  <= pressed;
++                            7'h50: k_left   <= pressed;
++                            7'h51: k_down   <= pressed;
++                            7'h52: k_up     <= pressed;
++                            7'h1d: k_z      <= pressed;
++                            7'h68: k_ctrl   <= pressed;
++                            7'h2c: k_space  <= pressed;
++                            7'h1b: k_x      <= pressed;
++                            7'h6a: k_alt    <= pressed;
++                            7'h28: k_enter  <= pressed;
++                            7'h13: k_p      <= pressed;
++                            7'h1a: k2_up    <= pressed;
++                            7'h04: k2_left  <= pressed;
++                            7'h16: k2_down  <= pressed;
++                            7'h07: k2_right <= pressed;
++                            7'h0a: k2_1     <= pressed;
++                            7'h0b: k2_2     <= pressed;
++                            default: ;
++                        endcase
++                    8'd3: begin
++                        if (state == 4'd0) device <= data_in;
++                        if (state == 4'd1) begin
++                            if (device == 8'd0) joy0 <= data_in;
++                            if (device == 8'd1) joy1 <= data_in;
++                        end
++                        if (state == 4'd4) begin
++                            if (device == 8'd0) start0 <= data_in[3];
++                            if (device == 8'd1) start1 <= data_in[3];
++                        end
++                    end
++                    default: ;
++                endcase
++            end
++        end
++    end
++
++    assign pad1 = {start0 | k_enter | k_p,
++                   joy0[5] | joy0[7] | k_x | k_alt,
++                   joy0[4] | joy0[6] | k_z | k_ctrl | k_space,
++                   joy0[3] | k_up, joy0[2] | k_down,
++                   joy0[1] | k_left, joy0[0] | k_right};
++    assign pad2 = {start1,
++                   joy1[5] | joy1[7] | k2_2,
++                   joy1[4] | joy1[6] | k2_1,
++                   joy1[3] | k2_up, joy1[2] | k2_down,
++                   joy1[1] | k2_left, joy1[0] | k2_right};
++endmodule
+diff --git a/port/rtl/sector_dpram.v b/port/rtl/sector_dpram.v
+new file mode 100644
+index 0000000..e63f3c1
+--- /dev/null
++++ b/port/rtl/sector_dpram.v
+@@ -0,0 +1,35 @@
++// 512 x 8 true dual port RAM, in the shape MiSTle's sd_card.v instantiates
++// (it normally gets a Gowin IP block of this name). Written for this project;
++// inferred as block RAM by Gowin and simulated by Icarus as it stands.
++module sector_dpram (
++    input  wire       clka,
++    input  wire       reseta,
++    input  wire       cea,
++    input  wire       ocea,
++    input  wire [8:0] ada,
++    input  wire       wrea,
++    input  wire [7:0] dina,
++    output reg  [7:0] douta,
++    input  wire       clkb,
++    input  wire       resetb,
++    input  wire       ceb,
++    input  wire       oceb,
++    input  wire [8:0] adb,
++    input  wire       wreb,
++    input  wire [7:0] dinb,
++    output reg  [7:0] doutb
++);
++    reg [7:0] mem [0:511];
++
++    always @(posedge clka)
++        if (cea) begin
++            if (wrea) mem[ada] <= dina;
++            else douta <= mem[ada];
++        end
++
++    always @(posedge clkb)
++        if (ceb) begin
++            if (wreb) mem[adb] <= dinb;
++            else doutb <= mem[adb];
++        end
++endmodule
+diff --git a/port/rtl/sms_ce.sv b/port/rtl/sms_ce.sv
+new file mode 100644
+index 0000000..3345381
+--- /dev/null
++++ b/port/rtl/sms_ce.sv
+@@ -0,0 +1,49 @@
++// Clock enables of the console, made from the 64.8 MHz system clock. Written
++// for this project, with the enable phases of the Nano 20K SMSTang fork's
++// sms_nano_ce.sv (itself those of SMS_MiSTer).
++//
++// One "phase" is a cycle of the console's 53.69 MHz master clock; 30 of them
++// make the pattern below. The phase rate is the exact fraction N/D of the
++// system clock chosen so that one console frame (342 x 262 pixels of 10
++// phases, 896040 phases) takes exactly as long as one HDMI frame of
++// 1661 x 746 pixels at 74.25 MHz. Both clocks come from the one 27 MHz
++// crystal (64.8 = 27 * 12 / 5, 74.25 = 27 * 11 / 4), so the two never drift:
++//   N/D = 896040 / (1661 * 746 * 64.8 / 74.25) = 186675 / 225292
++// which is 53.6927 MHz, 8.5 parts per million below a real console.
++module sms_ce #(
++    parameter [17:0] N = 18'd186675,
++    parameter [17:0] D = 18'd225292
++) (
++    input  wire clk,
++    input  wire restart,      // pulse: start the pattern again from phase 0
++    output reg  ce_cpu,       // every 15th phase: 3.58 MHz
++    output reg  ce_vdp,       // every 5th: 10.7 MHz
++    output reg  ce_pix,       // every 10th: 5.37 MHz
++    output reg  ce_sp         // every 2nd (odd phases)
++);
++    reg [17:0] acc = 18'd0;
++    reg [4:0]  phase = 5'd0;
++    wire [18:0] sum = {1'b0, acc} + {1'b0, N};
++    wire        step = sum >= {1'b0, D};
++    wire [18:0] rest = sum - {1'b0, D};
++
++    always @(posedge clk) begin
++        ce_cpu <= 1'b0;
++        ce_vdp <= 1'b0;
++        ce_pix <= 1'b0;
++        ce_sp <= 1'b0;
++        if (restart) begin
++            acc <= 18'd0;
++            phase <= 5'd0;
++        end else if (step) begin
++            acc <= rest[17:0];
++            phase <= (phase == 5'd29) ? 5'd0 : phase + 5'd1;
++            ce_sp <= phase[0];
++            ce_vdp <= phase == 5'd4 || phase == 5'd9 || phase == 5'd14 ||
++                      phase == 5'd19 || phase == 5'd24 || phase == 5'd29;
++            ce_pix <= phase == 5'd9 || phase == 5'd19 || phase == 5'd29;
++            ce_cpu <= phase == 5'd9 || phase == 5'd24;
++        end else
++            acc <= sum[17:0];
++    end
++endmodule
+diff --git a/port/rtl/sms_core.sv b/port/rtl/sms_core.sv
+new file mode 100644
+index 0000000..82ac35b
+--- /dev/null
++++ b/port/rtl/sms_core.sv
+@@ -0,0 +1,97 @@
++// The console itself: SMS_MiSTer's system (as converted to Verilog for
++// SMSTang), its raster counter and its 8 KB work RAM. Written for this
++// project following the Nano 20K SMSTang fork's sms_nano_core.sv.
++//
++// pad bits: 0 right, 1 left, 2 down, 3 up, 4 button 1, 5 button 2,
++//           6 pause (Master System) / start (Game Gear)
++module sms_core (
++    input  wire        clk,
++    input  wire        run,            // low: in reset
++    input  wire        ce_cpu,
++    input  wire        ce_vdp,
++    input  wire        ce_pix,
++    input  wire        ce_sp,
++
++    input  wire        gg,
++    input  wire        japan,
++    input  wire        fm,
++    input  wire [6:0]  pad1,
++    input  wire [6:0]  pad2,
++
++    output wire        rom_rd,
++    output wire [21:0] rom_addr,
++    input  wire [7:0]  rom_data,
++    output wire        save_rd,
++    output wire        save_we,
++    output wire [14:0] save_addr,
++    output wire [7:0]  save_din,
++    input  wire [7:0]  save_dout,
++    input  wire        cpu_wait_n,
++
++    output wire [8:0]  x,
++    output wire [8:0]  y,
++    output wire [8:0]  height,         // visible lines: 144, 192, 224 or 240
++    output wire [7:0]  gg_top,         // first Game Gear line
++    output wire [11:0] color,          // {blue, green, red}
++    output wire [15:0] audio_l,
++    output wire [15:0] audio_r
++);
++    wire [13:0] ram_addr;
++    wire [7:0]  ram_data, ram_q;
++    wire        ram_we, th1, th2, mask_column, smode_m1, smode_m3;
++
++    assign gg_top = smode_m1 ? 8'd40 : 8'd24;
++    assign height = gg ? 9'd144 : smode_m1 ? 9'd224 : smode_m3 ? 9'd240 : 9'd192;
++
++    sms_nano_raster raster (
++        .clk(clk), .resetn(run), .ce_pix(ce_pix), .pal(1'b0),
++        .border(1'b0), .ggres(1'b0), .mask_column(mask_column), .cut_mask(1'b0),
++        .smode_M1(smode_m1), .smode_M3(smode_m3), .x(x), .y(y),
++        .hsync(), .vsync(), .hblank(), .vblank()
++    );
++
++    // the console's 8 KB of work RAM
++    spram #(.widthad_a(13)) work_ram (
++        .clock(clk), .address(ram_addr[12:0]), .wren(ram_we),
++        .data(ram_data), .q(ram_q)
++    );
++
++    system #(.MAX_SPPL(7), .SMS_ONLY(1)) sms (
++        .clk_sys(clk), .ce_cpu(ce_cpu), .ce_vdp(ce_vdp), .ce_pix(ce_pix),
++        .ce_sp(ce_sp), .turbo(1'b0), .gg(gg), .ggres(gg), .systeme(1'b0),
++        .bios_en(1'b0),
++        .GG_EN(1'b0), .GG_CODE(129'b0), .GG_RESET(!run), .GG_AVAIL(),
++        .RESET_n(run), .cart_wait_n(cpu_wait_n), .nvram_rd(save_rd),
++        .debug_wait_stall(), .debug_wait_t2_sample(), .debug_wait_m1(),
++        .debug_wait_mem(), .debug_wait_io(), .debug_MCycle(), .debug_TState(),
++        .debug_M1_n(),
++        .rom_rd(rom_rd), .rom_a(rom_addr), .rom_do(rom_data),
++        .j1_up(!pad1[3]), .j1_down(!pad1[2]),
++        .j1_left(!pad1[1]), .j1_right(!pad1[0]),
++        .j1_tl(!pad1[4]), .j1_tr(!pad1[5]), .j1_th(th1),
++        .j1_start(1'b1), .j1_coin(1'b1), .j1_a3(1'b1),
++        .j2_up(!pad2[3]), .j2_down(!pad2[2]),
++        .j2_left(!pad2[1]), .j2_right(!pad2[0]),
++        .j2_tl(!pad2[4]), .j2_tr(!pad2[5]), .j2_th(th2),
++        .j2_start(1'b1), .j2_coin(1'b1), .j2_a3(1'b1),
++        // Pause (NMI) on the Master System, the Start button on the Game Gear
++        .pause(!(pad1[6] || (!gg && pad2[6]))),
++        .j1_tr_out(), .j1_th_out(th1), .j2_tr_out(), .j2_th_out(th2),
++        .E0Type(2'b0), .E1Use(1'b0), .E2Use(1'b0),
++        .E0(8'hff), .F2(8'hff), .F3(8'hff),
++        .has_paddle(1'b0), .has_pedal(1'b0),
++        .paddle(8'b0), .paddle2(8'b0), .pedal(8'b0),
++        .x(x), .y(y), .color(color), .palettemode(1'b0),
++        .mask_column(mask_column), .black_column(1'b0),
++        .smode_M1(smode_m1), .smode_M2(), .smode_M3(smode_m3), .ysj_quirk(1'b0),
++        .pal(1'b0), .region(japan), .mapper_lock(1'b0),
++        .vdp_enables(2'b0), .psg_enables(2'b0),
++        .audioL(audio_l), .audioR(audio_r), .fm_ena(fm && !gg),
++        .dbr(1'b0), .sp64(1'b0),
++        .ram_a(ram_addr), .ram_d(ram_data), .ram_we(ram_we), .ram_q(ram_q),
++        .nvram_a(save_addr), .nvram_d(save_din), .nvram_we(save_we),
++        .nvram_q(save_dout),
++        .encrypt(2'b0), .key_a(), .key_d(8'b0),
++        .ROMCL(clk), .ROMAD(25'b0), .ROMDT(8'b0), .ROMEN(1'b0)
++    );
++endmodule
+diff --git a/port/rtl/sms_machine.sv b/port/rtl/sms_machine.sv
+new file mode 100644
+index 0000000..4fe8b90
+--- /dev/null
++++ b/port/rtl/sms_machine.sv
+@@ -0,0 +1,236 @@
++// The whole core except what only the board has (PLLs, HDMI serialisers):
++// companion link, cartridge loading and save RAM, SDRAM, console, picture and
++// sound. Simulated as it stands. Written for this project.
++module sms_machine #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter [2:0]   SD_CLK_DIV = 3'd1,
++    parameter         SD_SIMULATE = 0,
++    parameter [17:0]  CE_N = 18'd186675,
++    parameter [17:0]  CE_D = 18'd225292,
++    parameter         GENLOCK = 1,
++    parameter integer SETTLE = 1 << 20,
++    parameter integer IDLE_FLUSH = 64_800_000,
++    parameter integer MAX_AGE = 518_400_000,
++    parameter integer RETRY = 130_000_000,
++    parameter integer SDRAM_INIT = 12960          // 200 us at 64.8 MHz
++) (
++    input  wire        clk,             // 64.8 MHz
++    input  wire        reset,
++
++    input  wire        clk_pixel,       // 74.25 MHz
++    input  wire        pixel_reset,
++    input  wire [10:0] cx,
++    input  wire [9:0]  cy,
++    output wire [23:0] rgb,             // one pixel clock behind cx / cy
++    output wire [15:0] audio_left,      // pixel clock domain
++    output wire [15:0] audio_right,
++
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    inout  wire [31:0] sdram_dq,
++    output wire [10:0] sdram_a,
++    output wire [1:0]  sdram_ba,
++    output wire [3:0]  sdram_dqm,
++    output wire        sdram_cs_n,
++    output wire        sdram_ras_n,
++    output wire        sdram_cas_n,
++    output wire        sdram_we_n,
++    output wire        sdram_cke,
++
++    output wire [5:0]  leds
++);
++    wire        osd_opened;      // from the video side: the overlay was shown
++
++    // ---- the Companion ----
++    wire [7:0]  sd_rstart, sd_wstart, sd_outbyte, sd_inbyte, mounted, mcu_data;
++    wire [31:0] sd_rsector;
++    wire [63:0] image_size;
++    wire [8:0]  sd_outaddr;
++    wire        sd_rbusy, sd_rdone, sd_pending, sd_outen, osd_strobe, mcu_start, config_read;
++    wire [6:0]  pad1, pad2;
++    wire        cfg_reset, cfg_japan, cfg_fm, cfg_swap, cfg_save_now;
++    wire [1:0]  cfg_mode, cfg_volume, cfg_zoom, mcu_leds;
++
++    companion_sms #(
++        .CONFIG_FILE(CONFIG_FILE), .SD_CLK_DIV(SD_CLK_DIV),
++        .SD_SIMULATE(SD_SIMULATE)
++    ) companion (
++        .clk(clk), .reset(reset),
++        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++        .sd_rstart(sd_rstart), .sd_wstart(sd_wstart), .sd_rsector(sd_rsector),
++        .sd_rbusy(sd_rbusy), .sd_rdone(sd_rdone), .sd_pending(sd_pending),
++        .sd_outen(sd_outen),
++        .sd_outaddr(sd_outaddr), .sd_outbyte(sd_outbyte), .sd_inbyte(sd_inbyte),
++        .sd_image_mounted(mounted), .sd_image_size(image_size),
++        .osd_strobe(osd_strobe), .mcu_start(mcu_start), .mcu_data(mcu_data),
++        .release_pads(osd_opened), .pad1(pad1), .pad2(pad2),
++        .cfg_reset(cfg_reset), .cfg_mode(cfg_mode), .cfg_japan(cfg_japan),
++        .cfg_fm(cfg_fm), .cfg_volume(cfg_volume), .cfg_swap(cfg_swap), .cfg_zoom(cfg_zoom),
++        .cfg_save_now(cfg_save_now),
++        .config_read(config_read), .leds(mcu_leds)
++    );
++
++    // ---- cartridge and save RAM ----
++    wire        ld_valid, ld_wr, ld_ack, save_written;
++    wire [22:0] ld_addr;
++    wire [7:0]  ld_wdata, ld_rdata;
++    wire [5:0]  save_written_sector;
++    wire        run_ok, cart_present, gg, loading, load_error;
++    wire        save_attached, save_dirty, flushing;
++    wire [21:0] rom_mask;
++    wire        ram_ready;
++
++    reg save_now_d;
++    always @(posedge clk) save_now_d <= cfg_save_now;
++    wire flush_now = (cfg_save_now && !save_now_d) || osd_opened;
++
++    cart_ctrl #(
++        .SETTLE(SETTLE), .IDLE_FLUSH(IDLE_FLUSH), .MAX_AGE(MAX_AGE),
++        .RETRY(RETRY)
++    ) cart (
++        .clk(clk), .reset(reset), .ram_ready(ram_ready),
++        .image_mounted(mounted), .image_size(image_size),
++        .rstart(sd_rstart), .wstart(sd_wstart), .rsector(sd_rsector),
++        .rbusy(sd_rbusy), .rdone(sd_rdone), .pending(sd_pending),
++        .outen(sd_outen),
++        .outaddr(sd_outaddr), .outbyte(sd_outbyte), .inbyte(sd_inbyte),
++        .ld_valid(ld_valid), .ld_wr(ld_wr), .ld_addr(ld_addr),
++        .ld_wdata(ld_wdata), .ld_ack(ld_ack), .ld_rdata(ld_rdata),
++        .save_written(save_written), .save_written_sector(save_written_sector),
++        .cfg_mode(cfg_mode), .flush_now(flush_now),
++        .run_ok(run_ok), .cart_present(cart_present), .gg(gg),
++        .rom_mask(rom_mask), .loading(loading), .load_error(load_error),
++        .save_attached(save_attached), .save_dirty(save_dirty),
++        .flushing(flushing)
++    );
++
++    // ---- starting and stopping the console ----
++    // It starts at a fixed point of the HDMI frame, see sms_video.sv.
++    wire frame_sms, frame_gg;
++    wire want = run_ok && !cfg_reset && ram_ready;
++    reg  run, run_gg;
++    wire start = want && !run && (!GENLOCK || (gg ? frame_gg : frame_sms));
++
++    always @(posedge clk) begin
++        if (reset) begin
++            run <= 1'b0;
++            run_gg <= 1'b0;
++        end else if (!want || (run && gg != run_gg))
++            run <= 1'b0;
++        else if (start) begin
++            run <= 1'b1;
++            run_gg <= gg;
++        end
++    end
++
++    // ---- the console ----
++    wire        ce_cpu, ce_vdp, ce_pix, ce_sp;
++    sms_ce #(.N(CE_N), .D(CE_D)) enables (
++        .clk(clk), .restart(start), .ce_cpu(ce_cpu), .ce_vdp(ce_vdp),
++        .ce_pix(ce_pix), .ce_sp(ce_sp)
++    );
++
++    wire        rom_rd, save_rd, save_we, cpu_wait_n;
++    wire [21:0] rom_addr;
++    wire [14:0] save_addr;
++    wire [7:0]  rom_data, save_din, save_dout, gg_top;
++    wire [8:0]  x, y, height;
++    wire [11:0] color;
++    wire [15:0] core_l, core_r;
++
++    sms_core core (
++        .clk(clk), .run(run), .ce_cpu(ce_cpu), .ce_vdp(ce_vdp),
++        .ce_pix(ce_pix), .ce_sp(ce_sp),
++        .gg(run_gg), .japan(cfg_japan), .fm(cfg_fm),
++        .pad1(cfg_swap ? pad2 : pad1), .pad2(cfg_swap ? pad1 : pad2),
++        .rom_rd(rom_rd), .rom_addr(rom_addr), .rom_data(rom_data),
++        .save_rd(save_rd), .save_we(save_we), .save_addr(save_addr),
++        .save_din(save_din), .save_dout(save_dout), .cpu_wait_n(cpu_wait_n),
++        .x(x), .y(y), .height(height), .gg_top(gg_top), .color(color),
++        .audio_l(core_l), .audio_r(core_r)
++    );
++
++    // ---- memory ----
++    wire        ram_req, ram_wr, ram_ack;
++    wire [22:0] ram_addr;
++    wire [7:0]  ram_din, ram_dout;
++
++    sms_memory memory (
++        .clk(clk), .reset(reset), .running(run),
++        .rom_mask(rom_mask), .rom_rd(rom_rd), .rom_addr(rom_addr),
++        .rom_data(rom_data), .save_rd(save_rd), .save_we(save_we),
++        .save_addr(save_addr), .save_din(save_din), .save_dout(save_dout),
++        .cpu_wait_n(cpu_wait_n), .save_written(save_written),
++        .save_written_sector(save_written_sector),
++        .ld_valid(ld_valid), .ld_wr(ld_wr), .ld_addr(ld_addr),
++        .ld_wdata(ld_wdata), .ld_ack(ld_ack), .ld_rdata(ld_rdata),
++        .ram_ready(ram_ready), .req(ram_req), .wr(ram_wr), .addr(ram_addr),
++        .din(ram_din), .ack(ram_ack), .dout(ram_dout)
++    );
++
++    // the fork's controller for the SDRAM in the FPGA package; its other two
++    // ports are unused
++    sms_nano_sdram #(.FREQ(64_800_000), .INIT_CYCLES(SDRAM_INIT)) sdram (
++        .clk(clk), .resetn(!reset),
++        .req(ram_req), .wr(ram_wr), .addr(ram_addr), .din(ram_din),
++        .ack(ram_ack), .dout(ram_dout), .ready(ram_ready),
++        .rv_valid(1'b0), .rv_addr(23'd0), .rv_wdata(32'd0), .rv_wstrb(4'd0),
++        .rv_ready(), .rv_rdata(),
++        .bg_enable(1'b0), .bg_req(1'b0), .bg_addr(20'd0), .bg_ack(),
++        .bg_valid(), .bg_data(), .bg_word(),
++        .sdram_dq(sdram_dq), .sdram_a(sdram_a), .sdram_ba(sdram_ba),
++        .sdram_dqm(sdram_dqm), .sdram_cs_n(sdram_cs_n),
++        .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n),
++        .sdram_we_n(sdram_we_n), .sdram_cke(sdram_cke)
++    );
++
++    // ---- picture ----
++    sms_video video (
++        .clk(clk), .run(run), .gg(run_gg), .ce_pix(ce_pix), .x(x), .y(y),
++        .height(height), .gg_top(gg_top), .color(color), .zoom(cfg_zoom),
++        .loading(loading), .load_error(load_error),
++        .frame_sms(frame_sms), .frame_gg(frame_gg),
++        .osd_strobe(osd_strobe), .osd_start(mcu_start), .osd_data(mcu_data),
++        .osd_opened(osd_opened),
++        .clk_pixel(clk_pixel), .pixel_reset(pixel_reset), .cx(cx), .cy(cy),
++        .rgb(rgb)
++    );
++
++    // ---- sound ----
++    // volume: 0 mute, 1 quarter, 2 half, 3 full
++    function automatic [15:0] scale(input [15:0] s, input [1:0] v);
++        case (v)
++            2'd0: scale = 16'd0;
++            2'd1: scale = {{2{s[15]}}, s[15:2]};
++            2'd2: scale = {s[15], s[15:1]};
++            default: scale = s;
++        endcase
++    endfunction
++    reg [31:0] sample;
++    always @(posedge clk)
++        sample <= run ? {scale(core_r, cfg_volume), scale(core_l, cfg_volume)}
++                      : 32'd0;
++
++    cdc_mailbox #(.WIDTH(32)) audio_cdc (
++        .src_clk(clk), .src_resetn(!reset), .src_data(sample),
++        .dst_clk(clk_pixel), .dst_resetn(!pixel_reset),
++        .dst_data({audio_right, audio_left})
++    );
++
++    // ---- lights: heartbeat, configuration read, cartridge in, card busy,
++    // bad file, the Pico's own ----
++    reg [25:0] beat = 26'd0;
++    always @(posedge clk) beat <= beat + 26'd1;
++    assign leds = {mcu_leds[0], load_error, loading || flushing, cart_present,
++                   config_read, beat[25]};
++endmodule
+diff --git a/port/rtl/sms_memory.sv b/port/rtl/sms_memory.sv
+new file mode 100644
+index 0000000..6753abd
+--- /dev/null
++++ b/port/rtl/sms_memory.sv
+@@ -0,0 +1,128 @@
++// The console's and the cartridge controller's access to the one SDRAM
++// channel. Written for this project; the CPU side (one byte cached per client,
++// WAIT held until it is there) follows the arrangement of the Nano 20K SMSTang
++// fork's sms_nano_memory.sv.
++//
++// ROM is at 0x000000 (up to 4 MB), save RAM at 0x400000 (32 KB).
++//
++// The console has priority. The Z80 is held with cpu_wait_n until its byte is
++// there; at 64.8 MHz a read is normally done before the Z80 looks, so no wait
++// states are inserted.
++module sms_memory (
++    input  wire        clk,
++    input  wire        reset,
++    input  wire        running,        // the console is out of reset
++
++    input  wire [21:0] rom_mask,
++    input  wire        rom_rd,
++    input  wire [21:0] rom_addr,
++    output reg  [7:0]  rom_data,
++    input  wire        save_rd,
++    input  wire        save_we,
++    input  wire [14:0] save_addr,
++    input  wire [7:0]  save_din,
++    output reg  [7:0]  save_dout,
++    output reg         cpu_wait_n,
++    output reg         save_written,   // pulse
++    output reg  [5:0]  save_written_sector,
++
++    // cartridge controller; hold valid and the payload until ack
++    input  wire        ld_valid,
++    input  wire        ld_wr,
++    input  wire [22:0] ld_addr,
++    input  wire [7:0]  ld_wdata,
++    output reg         ld_ack,
++    output reg  [7:0]  ld_rdata,
++
++    // sms_nano_sdram.sv: request toggle, payload held until ack
++    input  wire        ram_ready,
++    output reg         req,
++    output reg         wr,
++    output reg  [22:0] addr,
++    output reg  [7:0]  din,
++    input  wire        ack,
++    input  wire [7:0]  dout
++);
++    localparam [2:0] NONE = 3'd0, ROM = 3'd1, SAVER = 3'd2, SAVEW = 3'd3,
++                     LOADER = 3'd4;
++    reg [2:0]  job;
++    reg        rom_cached, save_cached, wrote;
++    reg [21:0] rom_tag, job_rom;
++    reg [14:0] save_tag, job_save;
++
++    wire [21:0] masked = rom_addr & rom_mask;
++    wire need_rom  = rom_rd && !save_rd && !save_we &&
++                     (!rom_cached || rom_tag != masked);
++    wire need_save = save_rd && (!save_cached || save_tag != save_addr);
++    wire need_write = save_we && !wrote;
++
++    // Registered to shorten the path from the mapper registers into the Z80.
++    // A clock late does not matter: the Z80 changes its address and strobes
++    // only on its clock enable and looks at WAIT on a later one, never less
++    // than 14 clocks on.
++    always @(posedge clk)
++        cpu_wait_n <= running && !need_rom && !need_save && !need_write &&
++                      job != SAVEW;
++
++    always @(posedge clk) begin
++        ld_ack <= 1'b0;
++        save_written <= 1'b0;
++        if (!save_we) wrote <= 1'b0;
++
++        if (job != NONE && req == ack) begin
++            case (job)
++                ROM: begin
++                    rom_data <= dout;
++                    rom_tag <= job_rom;
++                    rom_cached <= 1'b1;
++                end
++                SAVER: begin
++                    save_dout <= dout;
++                    save_tag <= job_save;
++                    save_cached <= 1'b1;
++                end
++                SAVEW: begin
++                    save_dout <= din;
++                    save_tag <= job_save;
++                    save_cached <= 1'b1;
++                    wrote <= 1'b1;
++                    save_written <= 1'b1;
++                    save_written_sector <= job_save[14:9];
++                end
++                default: begin
++                    ld_ack <= 1'b1;
++                    ld_rdata <= dout;
++                end
++            endcase
++            job <= NONE;
++        end else if (job == NONE && req == ack && ram_ready) begin
++            if (running && need_write) begin
++                addr <= {8'h80, save_addr}; din <= save_din; wr <= 1'b1;
++                job_save <= save_addr; job <= SAVEW; req <= !req;
++            end else if (running && need_save) begin
++                addr <= {8'h80, save_addr}; wr <= 1'b0;
++                job_save <= save_addr; job <= SAVER; req <= !req;
++            end else if (running && need_rom) begin
++                addr <= {1'b0, masked}; wr <= 1'b0;
++                job_rom <= masked; job <= ROM; req <= !req;
++            end else if (ld_valid && !ld_ack) begin
++                addr <= ld_addr; din <= ld_wdata; wr <= ld_wr;
++                job <= LOADER; req <= !req;
++            end
++        end
++
++        // memory contents change only while the console is stopped
++        if (!running) begin
++            rom_cached <= 1'b0;
++            save_cached <= 1'b0;
++        end
++
++        if (reset) begin
++            req <= 1'b0; wr <= 1'b0; addr <= 23'd0; din <= 8'd0; job <= NONE;
++            rom_cached <= 1'b0; save_cached <= 1'b0; wrote <= 1'b0;
++            rom_tag <= 22'd0; save_tag <= 15'd0; job_rom <= 22'd0; job_save <= 15'd0;
++            rom_data <= 8'd0; save_dout <= 8'd0; ld_ack <= 1'b0; ld_rdata <= 8'd0;
++            save_written <= 1'b0; save_written_sector <= 6'd0;
++        end
++    end
++endmodule
+diff --git a/port/rtl/sms_tn20k_top.sv b/port/rtl/sms_tn20k_top.sv
+new file mode 100644
+index 0000000..f6400ad
+--- /dev/null
++++ b/port/rtl/sms_tn20k_top.sv
+@@ -0,0 +1,157 @@
++// Tang Nano 20K top level: clocks, HDMI output and pins. Only this file uses
++// Gowin primitives (the HDMI serialiser files do too). Written for this
++// project; the PLL settings are those of the Nano 20K SMSTang fork.
++module sms_tn20k_top (
++    input  wire        clk,            // 27 MHz crystal
++
++    // Companion (Pico) SPI, the MiSTle "M0S" pins
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    // the SDRAM in the FPGA package: Gowin connects these names by itself
++    output wire        O_sdram_clk,
++    output wire        O_sdram_cke,
++    output wire        O_sdram_cs_n,
++    output wire        O_sdram_cas_n,
++    output wire        O_sdram_ras_n,
++    output wire        O_sdram_wen_n,
++    inout  wire [31:0] IO_sdram_dq,
++    output wire [10:0] O_sdram_addr,
++    output wire [1:0]  O_sdram_ba,
++    output wire [3:0]  O_sdram_dqm,
++
++    output wire [5:0]  leds_n,
++
++    output wire        tmds_clk_p,
++    output wire        tmds_clk_n,
++    output wire [2:0]  tmds_d_p,
++    output wire [2:0]  tmds_d_n
++);
++    // ---- system clock: 64.8 MHz, and the same shifted for the SDRAM ----
++    wire clk_sys, lock_sys;
++    rPLL #(
++        .FCLKIN("27"),
++        .DYN_IDIV_SEL("false"),  .IDIV_SEL(4),
++        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(11),
++        .DYN_ODIV_SEL("false"),  .ODIV_SEL(8),
++        .DYN_DA_EN("false"),     .PSDA_SEL("1010"), .DUTYDA_SEL("1000"),
++        .DYN_SDIV_SEL(2),
++        .CLKFB_SEL("internal"),
++        .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"),
++        .CLKOUTD_SRC("CLKOUT"),  .CLKOUTD3_SRC("CLKOUT"),
++        .CLKOUT_FT_DIR(1'b1),    .CLKOUTP_FT_DIR(1'b1),
++        .CLKOUT_DLY_STEP(0),     .CLKOUTP_DLY_STEP(0),
++        .DEVICE("GW2AR-18C")
++    ) pll_sys (
++        .CLKOUT(clk_sys), .LOCK(lock_sys), .CLKOUTP(O_sdram_clk),
++        .CLKOUTD(), .CLKOUTD3(),
++        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(clk), .CLKFB(1'b0),
++        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
++        .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'b1111)
++    );
++
++    // ---- HDMI: 371.25 MHz (27 * 55 / 4) and its fifth, 74.25 MHz ----
++    wire clk_x5, clk_pixel, lock_hdmi;
++    rPLL #(
++        .FCLKIN("27"),
++        .DYN_IDIV_SEL("false"),  .IDIV_SEL(3),
++        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(54),
++        .DYN_ODIV_SEL("false"),  .ODIV_SEL(2),
++        .DYN_DA_EN("false"),     .PSDA_SEL("0000"), .DUTYDA_SEL("1000"),
++        .DYN_SDIV_SEL(2),
++        .CLKFB_SEL("internal"),
++        .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"),
++        .CLKOUTD_SRC("CLKOUT"),  .CLKOUTD3_SRC("CLKOUT"),
++        .CLKOUT_FT_DIR(1'b1),    .CLKOUTP_FT_DIR(1'b1),
++        .CLKOUT_DLY_STEP(0),     .CLKOUTP_DLY_STEP(0),
++        .DEVICE("GW2AR-18C")
++    ) pll_hdmi (
++        .CLKOUT(clk_x5), .LOCK(lock_hdmi), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(),
++        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(clk), .CLKFB(1'b0),
++        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
++        .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
++    );
++    CLKDIV #(.DIV_MODE("5"), .GSREN("false")) clkdiv (
++        .CLKOUT(clk_pixel), .HCLKIN(clk_x5), .RESETN(lock_hdmi), .CALIB(1'b0)
++    );
++
++    // ---- resets: about 2 ms after the PLL has locked ----
++    reg [17:0] por = 18'd0;
++    reg        reset = 1'b1;
++    always @(posedge clk_sys or negedge lock_sys)
++        if (!lock_sys) begin
++            por <= 18'd0;
++            reset <= 1'b1;
++        end else if (!por[17])
++            por <= por + 18'd1;
++        else
++            reset <= 1'b0;
++
++    wire pixel_resetn;
++    reset_release pixel_release (
++        .clk(clk_pixel), .async_resetn(!reset && lock_hdmi),
++        .resetn(pixel_resetn)
++    );
++
++    wire [10:0] cx;
++    wire [9:0]  cy;
++    wire [23:0] rgb;
++    wire [15:0] audio_left, audio_right;
++    wire [5:0]  leds;
++    assign leds_n = ~leds;
++
++    sms_machine #(.CONFIG_FILE("../gen/config.hex")) machine (
++        .clk(clk_sys), .reset(reset),
++        .clk_pixel(clk_pixel), .pixel_reset(!pixel_resetn), .cx(cx), .cy(cy),
++        .rgb(rgb), .audio_left(audio_left), .audio_right(audio_right),
++        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++        .sdram_dq(IO_sdram_dq), .sdram_a(O_sdram_addr), .sdram_ba(O_sdram_ba),
++        .sdram_dqm(O_sdram_dqm), .sdram_cs_n(O_sdram_cs_n),
++        .sdram_ras_n(O_sdram_ras_n), .sdram_cas_n(O_sdram_cas_n),
++        .sdram_we_n(O_sdram_wen_n), .sdram_cke(O_sdram_cke),
++        .leds(leds)
++    );
++
++    // ---- sound clock: 48 kHz made from the pixel clock ----
++    reg [31:0] audio_fraction = 32'd0;
++    reg        clk_audio = 1'b0;
++    // 2^32 * 2 * 48000 / 74250000
++    wire [32:0] audio_next = {1'b0, audio_fraction} + 33'd5553089;
++    always @(posedge clk_pixel) begin
++        audio_fraction <= audio_next[31:0];
++        if (audio_next[32]) clk_audio <= !clk_audio;
++    end
++    wire [15:0] samples [1:0];
++    assign samples[0] = audio_left;
++    assign samples[1] = audio_right;
++
++    wire [2:0] tmds;
++    wire       tmds_clock;
++    // 720p with the frame stretched to 1661 x 746 to run at the console's
++    // 59.92 Hz
++    hdmi #(
++        .VIDEO_ID_CODE(4), .DVI_OUTPUT(0),
++        .VIDEO_REFRESH_RATE(59.92223425598778),
++        .FRAME_WIDTH_OVERRIDE(1661), .FRAME_HEIGHT_OVERRIDE(746),
++        .IT_CONTENT(1), .AUDIO_RATE(48000), .AUDIO_BIT_WIDTH(16),
++        .START_X(0), .START_Y(0)
++    ) hdmi_out (
++        .clk_pixel_x5(clk_x5), .clk_pixel(clk_pixel), .clk_audio(clk_audio),
++        .rgb(rgb), .reset(!pixel_resetn), .reset_serializer(!pixel_resetn),
++        .audio_sample_word(samples), .tmds(tmds), .tmds_clock(tmds_clock),
++        .cx(cx), .cy(cy), .frame_width(), .frame_height()
++    );
++    ELVDS_OBUF tmds_buffers [3:0] (
++        .I({clk_pixel, tmds}), .O({tmds_clk_p, tmds_d_p}),
++        .OB({tmds_clk_n, tmds_d_n})
++    );
++endmodule
+diff --git a/port/rtl/sms_video.sv b/port/rtl/sms_video.sv
+new file mode 100644
+index 0000000..af6e52c
+--- /dev/null
++++ b/port/rtl/sms_video.sv
+@@ -0,0 +1,326 @@
++// The console's picture on a 1280x720 screen with the Companion's overlay.
++//
++// Derived from sms_nano_hdmi.sv of the Nano 20K SMSTang fork (GPL-3.0): the
++// frame store with two Master System pixels or one Game Gear pixel per word
++// and the colour coding are its design. The scaler, line buffer, status
++// screens, overlay and frame synchronisation were written for this project.
++//
++// The console draws into a frame store; this module reads it one source line
++// ahead, during horizontal blanking. The HDMI frame lasts exactly as long as a
++// console frame (see sms_ce.sv), and the console is started at a fixed point
++// of it (frame_sms / frame_gg), so that the screen is always read a few lines
++// behind the console and never sees half of two pictures.
++//
++// Master System: 256 x 192/224/240 to 960 x 720. Game Gear: 160 x 144 to
++// 800 x 720 (five times, exact).
++module sms_video #(
++    parameter integer FRAME_W = 1661,
++    parameter integer FRAME_H = 746
++) (
++    // system clock side: the console
++    input  wire        clk,
++    input  wire        run,
++    input  wire        gg,
++    input  wire        ce_pix,
++    input  wire [8:0]  x,
++    input  wire [8:0]  y,
++    input  wire [8:0]  height,
++    input  wire [7:0]  gg_top,
++    input  wire [11:0] color,        // {blue, green, red}
++    input  wire [1:0]  zoom,         // screen size: 0 1280x720, 1 1024x600, 2 800x480
++    input  wire        loading,
++    input  wire        load_error,
++    output wire        frame_sms,    // pulse: start a Master System frame now
++    output wire        frame_gg,     // pulse: start a Game Gear frame now
++
++    // overlay bytes from the Companion
++    input  wire        osd_strobe,
++    input  wire        osd_start,
++    input  wire [7:0]  osd_data,
++    output reg         osd_opened,   // pulse: the overlay has been shown
++
++    // pixel clock side
++    input  wire        clk_pixel,
++    input  wire        pixel_reset,
++    input  wire [10:0] cx,
++    input  wire [9:0]  cy,
++    output wire [23:0] rgb           // one clock behind cx / cy
++);
++    // where in the HDMI frame the console is released: 8 console lines before
++    // the top of the picture; 32 for the Game Gear, whose window starts 24
++    // lines down
++    localparam [9:0] SYNC_SMS = FRAME_H - 23;
++    localparam [9:0] SYNC_GG = FRAME_H - 91;
++    // the smaller screens (zoom 1, 2): the picture is smaller and starts lower,
++    // so the console is released earlier (SMS) to keep the screen's read of the
++    // frame store behind the console's write even in 224 and 240 line modes
++    // (reader slope H/lines must not fall far below the console's 2.85 screen
++    // lines a line: 576/240 = 2.4 and 432/240 = 1.8 need a lead of 125 and 250)
++    localparam [9:0] SYNC_SMS_Z1 = FRAME_H - 125;
++    localparam [9:0] SYNC_SMS_Z2 = FRAME_H - 250;
++
++    // The console's colours are two bits per channel (stored as 6 bits), plus
++    // the fixed colours of the older TMS9918 modes.
++    function automatic [6:0] encode_color(input [11:0] c);
++        case (c)
++            12'h4A2: encode_color = 7'd64;
++            12'h7E6: encode_color = 7'd65;
++            12'hF55: encode_color = 7'd66;
++            12'hF88: encode_color = 7'd67;
++            12'h55D: encode_color = 7'd68;
++            12'hFF4: encode_color = 7'd69;
++            12'h55F: encode_color = 7'd70;
++            12'h88F: encode_color = 7'd71;
++            12'h5DD: encode_color = 7'd72;
++            12'h8DE: encode_color = 7'd73;
++            12'h4B2: encode_color = 7'd74;
++            12'hA6B: encode_color = 7'd75;
++            12'hBBB: encode_color = 7'd76;
++            default: encode_color = {1'b0, c[11:10], c[7:6], c[3:2]};
++        endcase
++    endfunction
++
++    // ---- writing, in the system clock ----
++    reg [13:0] frame [0:30719];
++    reg [6:0]  first_pixel;
++    wire       sms_write = run && ce_pix && !gg && x >= 9'd1 && x <= 9'd256 &&
++                           y < 9'd240 && !x[0];
++    wire       gg_write  = run && ce_pix && gg && x > 9'd48 && x <= 9'd208 &&
++                           y >= {1'b0, gg_top} && y < {1'b0, gg_top} + 9'd144;
++    wire [7:0] gg_row = y[7:0] - gg_top;
++    wire [6:0] sms_pair = x[7:1] - 7'd1;
++    wire [14:0] write_addr = gg ?
++        ({7'd0, gg_row} << 7) + ({7'd0, gg_row} << 5) + {6'd0, x - 9'd49} :
++        {y[7:0], sms_pair};
++    wire [13:0] write_data = gg ? {2'b00, color} : {encode_color(color), first_pixel};
++
++    // (one stage between the raster counter and the block RAM, for timing)
++    reg        store;
++    reg [14:0] store_addr;
++    reg [13:0] store_data;
++    always @(posedge clk) begin
++        store <= sms_write || gg_write;
++        store_addr <= write_addr;
++        store_data <= write_data;
++        if (store) frame[store_addr] <= store_data;
++        if (ce_pix && x[0]) first_pixel <= encode_color(color);
++    end
++
++    // ---- frame start pulses, from the pixel clock to the system clock ----
++    reg t_sms = 1'b0, t_gg = 1'b0;
++    reg [9:0] sync_sms = SYNC_SMS;
++    always @(posedge clk_pixel)
++        if (cx == 11'd0) begin
++            if (cy == sync_sms) t_sms <= !t_sms;
++            if (cy == SYNC_GG) t_gg <= !t_gg;
++        end
++    reg [2:0] s_sms = 3'd0, s_gg = 3'd0;
++    always @(posedge clk) begin
++        s_sms <= {s_sms[1:0], t_sms};
++        s_gg <= {s_gg[1:0], t_gg};
++    end
++    assign frame_sms = s_sms[2] ^ s_sms[1];
++    assign frame_gg = s_gg[2] ^ s_gg[1];
++
++    // ---- slowly changing signals, to the pixel clock ----
++    reg [4:0] m1 = 5'd0, m2 = 5'd0;
++    reg [1:0] z1 = 2'd0, z2 = 2'd0;
++    always @(posedge clk_pixel) begin
++        m1 <= {run, gg, height == 9'd224, height == 9'd240, load_error};
++        m2 <= m1;
++        z1 <= zoom;
++        z2 <= z1;
++    end
++    wire p_run = m2[4], p_gg = m2[3], p_224 = m2[2], p_240 = m2[1], p_error = m2[0];
++    reg l1 = 1'b0, p_loading = 1'b0;
++    always @(posedge clk_pixel) begin
++        l1 <= loading;
++        p_loading <= l1;
++    end
++
++    // ---- reading and scaling ----
++    // the picture's place on the 1280x720 screen: zoom 0 is the whole screen,
++    // 1 the top left 1024x600 and 2 the top left 800x480 (Game Gear: whole
++    // multiples, 5x 4x 3x; Master System: 3.75x 3x 2.25x). osd_x/osd_y are the
++    // middle of the picture, where the overlay is centred.
++    reg [10:0] win_left, win_w, osd_x;
++    reg [9:0]  win_top, win_h, osd_y;
++    always @(posedge clk_pixel) begin
++        case ({z2 == 2'd3 ? 2'd0 : z2, p_gg})
++            3'b001: begin win_left <= 11'd240; win_w <= 11'd800; win_top <= 10'd0;  win_h <= 10'd720; end
++            3'b010: begin win_left <= 11'd128; win_w <= 11'd768; win_top <= 10'd12; win_h <= 10'd576; end
++            3'b011: begin win_left <= 11'd192; win_w <= 11'd640; win_top <= 10'd12; win_h <= 10'd576; end
++            3'b100: begin win_left <= 11'd112; win_w <= 11'd576; win_top <= 10'd24; win_h <= 10'd432; end
++            3'b101: begin win_left <= 11'd160; win_w <= 11'd480; win_top <= 10'd24; win_h <= 10'd432; end
++            default: begin win_left <= 11'd160; win_w <= 11'd960; win_top <= 10'd0; win_h <= 10'd720; end
++        endcase
++        osd_x <= win_left + (win_w >> 1);
++        osd_y <= {1'b0, win_top} + (win_h >> 1);
++        sync_sms <= z2 == 2'd1 ? SYNC_SMS_Z1 : z2 == 2'd2 ? SYNC_SMS_Z2 : SYNC_SMS;
++    end
++    wire [10:0] src_w    = p_gg ? 11'd160 : 11'd256;
++    wire [10:0] src_h    = p_gg ? 11'd144 : p_224 ? 11'd224 : p_240 ? 11'd240 :
++                           11'd192;
++
++    // the source line of the next screen line, found during blanking
++    reg [7:0]  row;
++    reg [10:0] yacc;
++    // pre_line: the line on which the first source line is set up. The
++    // picture's lines are win_top .. win_end - 1.
++    reg [9:0]  win_end, pre_line;
++    always @(posedge clk_pixel) begin
++        win_end <= win_top + win_h;
++        pre_line <= (win_top == 10'd0) ? FRAME_H - 1 : win_top - 10'd1;
++    end
++    wire       last_line = cy == pre_line;
++    wire       in_rows = cy >= win_top && cy < win_end - 10'd1;
++    wire       next_visible = last_line || in_rows;
++    wire [10:0] ysum = yacc + src_h;
++
++    reg        fetching;
++    reg [7:0]  fetch_i;
++    reg        fetched_valid;
++    reg [7:0]  fetched_i;
++    reg [13:0] frame_q;
++    reg [13:0] line [0:159];
++    wire [7:0] words = p_gg ? 8'd160 : 8'd128;
++    wire [14:0] read_addr = p_gg ?
++        ({7'd0, row} << 7) + ({7'd0, row} << 5) + {7'd0, fetch_i} :
++        {row, fetch_i[6:0]};
++
++    always @(posedge clk_pixel) begin
++        if (cx == 11'd1280) begin
++            if (last_line) begin
++                row <= 8'd0;
++                yacc <= 11'd0;
++            end else if (in_rows) begin
++                if (ysum >= {1'b0, win_h}) begin
++                    yacc <= ysum - {1'b0, win_h};
++                    row <= row + 8'd1;
++                end else
++                    yacc <= ysum;
++            end
++        end
++        if (cx == 11'd1282 && next_visible) begin
++            fetching <= 1'b1;
++            fetch_i <= 8'd0;
++        end else if (fetching) begin
++            if (fetch_i == words - 8'd1) fetching <= 1'b0;
++            fetch_i <= fetch_i + 8'd1;
++        end
++        frame_q <= frame[read_addr];
++        fetched_valid <= fetching;
++        fetched_i <= fetch_i;
++        if (fetched_valid) line[fetched_i] <= frame_q;
++        if (pixel_reset) begin
++            fetching <= 1'b0;
++            row <= 8'd0;
++            yacc <= 11'd0;
++        end
++    end
++
++    // col / in_window describe the pixel after the one cx names
++    reg [7:0]  col;
++    reg [10:0] xacc;
++    reg        in_window;
++    wire [11:0] next2 = {1'b0, cx} + 12'd2;
++    wire [10:0] xsum = xacc + src_w;
++    reg [13:0] pair;
++    reg        half, visible;
++
++    always @(posedge clk_pixel) begin
++        if (next2 == {1'b0, win_left}) begin
++            col <= 8'd0;
++            xacc <= 11'd0;
++            in_window <= 1'b1;
++        end else if (in_window) begin
++            if (next2 == {1'b0, win_left} + {1'b0, win_w})
++                in_window <= 1'b0;
++            else if (xsum >= win_w) begin
++                xacc <= xsum - win_w;
++                col <= col + 8'd1;
++            end else
++                xacc <= xsum;
++        end
++        pair <= line[p_gg ? col : {1'b0, col[7:1]}];
++        half <= col[0];
++        visible <= in_window && cy >= win_top && cy < win_end;
++        if (pixel_reset) begin
++            in_window <= 1'b0;
++            visible <= 1'b0;
++        end
++    end
++
++    wire [6:0] code = half ? pair[13:7] : pair[6:0];
++    reg [11:0] sms_color;
++    always @* begin
++        case (code)
++            7'd64: sms_color = 12'h4A2;
++            7'd65: sms_color = 12'h7E6;
++            7'd66: sms_color = 12'hF55;
++            7'd67: sms_color = 12'hF88;
++            7'd68: sms_color = 12'h55D;
++            7'd69: sms_color = 12'hFF4;
++            7'd70: sms_color = 12'h55F;
++            7'd71: sms_color = 12'h88F;
++            7'd72: sms_color = 12'h5DD;
++            7'd73: sms_color = 12'h8DE;
++            7'd74: sms_color = 12'h4B2;
++            7'd75: sms_color = 12'hA6B;
++            7'd76: sms_color = 12'hBBB;
++            default: sms_color = {{2{code[5:4]}}, {2{code[3:2]}}, {2{code[1:0]}}};
++        endcase
++    end
++    wire [11:0] shown = p_gg ? pair[11:0] : sms_color;
++
++    // Without a running console the whole screen says why: blue waiting for a
++    // cartridge, green loading one, red it could not be used.
++    wire [23:0] game_rgb =
++        !p_run ? (p_error ? 24'h550000 : p_loading ? 24'h005500 : 24'h000055) :
++        visible ? {{2{shown[3:0]}}, {2{shown[7:4]}}, {2{shown[11:8]}}} : 24'h000000;
++
++    // ---- the Companion's overlay ----
++    reg       o_toggle = 1'b0, o_start;
++    reg [7:0] o_data;
++    reg       o_cmd_enable, o_first;
++    always @(posedge clk) begin
++        osd_opened <= 1'b0;
++        if (osd_strobe) begin
++            o_toggle <= !o_toggle;
++            o_start <= osd_start;
++            o_data <= osd_data;
++            if (osd_start) begin
++                o_cmd_enable <= osd_data == 8'd1;
++                o_first <= 1'b1;
++            end else begin
++                o_first <= 1'b0;
++                if (o_cmd_enable && o_first && osd_data[0]) osd_opened <= 1'b1;
++            end
++        end
++    end
++    reg [2:0] o_sync = 3'd0;
++    always @(posedge clk_pixel) o_sync <= {o_sync[1:0], o_toggle};
++    wire p_strobe = o_sync[2] ^ o_sync[1];
++
++    // The overlay centres itself on the sync pulses it is given. These are
++    // placed so that its window lands in the middle of the picture.
++    // (zoom 0: the middle of the 1280x720 screen, as before)
++    reg [10:0] OSD_HS;                                      // x - W/2 mod W
++    reg [9:0]  OSD_VS;                                      // y - H/2 mod H
++    always @(posedge clk_pixel) begin
++        OSD_HS <= FRAME_W / 2 + osd_x;
++        OSD_VS <= FRAME_H / 2 + osd_y;
++    end
++    wire ohs = cx >= OSD_HS && cx < OSD_HS + 11'd40;
++    wire ovs = !(cy >= OSD_VS && cy < OSD_VS + 10'd5);
++
++    wire [5:0] r, g, b;
++    osd_u8g2 osd (
++        .clk(clk_pixel), .reset(pixel_reset),
++        .data_in_strobe(p_strobe), .data_in_start(o_start), .data_in(o_data),
++        .hs(ohs), .vs(ovs),
++        .r_in(game_rgb[23:18]), .g_in(game_rgb[15:10]), .b_in(game_rgb[7:2]),
++        .r_out(r), .g_out(g), .b_out(b), .osd_status()
++    );
++    assign rgb = {r, r[5:4], g, g[5:4], b, b[5:4]};
++endmodule
+diff --git a/port/rtl/sysctrl_sms.v b/port/rtl/sysctrl_sms.v
+new file mode 100644
+index 0000000..799c576
+--- /dev/null
++++ b/port/rtl/sysctrl_sms.v
+@@ -0,0 +1,134 @@
++// System control target (SPI target 0) of the MiSTle companion protocol for
++// the Master System / Game Gear core. Written for this project following the
++// command set in MiSTeryNano's sysctrl.v and the Pico's sysctrl.c, and grown
++// from loader/rtl/sysctrl_loader.v.
++//
++// Byte timing: a strobe delivers each byte after the target byte. The first has
++// data_in_start set and is the command. What is put in data_out on one strobe
++// is returned to the Pico during the following byte.
++module sysctrl_sms #(
++    parameter CONFIG_FILE  = "config.hex",
++    parameter CONFIG_BYTES = 1024
++) (
++    input  wire       clk,
++    input  wire       reset,
++
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++
++    output wire       int_out_n,      // to the Pico, low = something pending
++    input  wire [7:0] int_in,         // bit 3: SD card
++    output reg  [7:0] int_ack,
++
++    output reg  [1:0] leds,
++    output reg        config_read,    // the Pico has read the core's config
++
++    // settings from the on screen menu (ids are those of config.xml)
++    output reg        cfg_reset,      // R: hold the console in reset
++    output reg  [1:0] cfg_mode,       // M: 0 auto, 1 Master System, 2 Game Gear
++    output reg        cfg_japan,      // J: console region
++    output reg        cfg_fm,         // F: FM sound unit present
++    output reg  [1:0] cfg_volume,     // A: 0 mute, 1 25%, 2 50%, 3 100%
++    output reg        cfg_swap,       // W: swap the two controllers
++    output reg [1:0]  cfg_zoom,       // Z: screen size, 0 1280x720, 1 1024x600, 2 800x480
++    output reg        cfg_save_now    // S: a rising edge writes save RAM out
++);
++    localparam CMD_STATUS = 8'd0, CMD_LEDS = 8'd1, CMD_BUTTONS = 8'd3,
++               CMD_SET = 8'd4, CMD_IRQ_CTRL = 8'd5, CMD_IRQ_SRC = 8'd6,
++               CMD_CONFIG = 8'd8;
++
++    // The XML (gzip compressed) the Pico reads to learn the core's name and
++    // menu. Zero padded.
++    reg [7:0] config_rom [0:CONFIG_BYTES-1];
++    initial $readmemh(CONFIG_FILE, config_rom);
++
++    reg [$clog2(CONFIG_BYTES)-1:0] rom_addr;
++    reg [7:0] rom_data;
++    always @(posedge clk) rom_data <= config_rom[rom_addr];
++
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] id;
++    reg       coldboot;       // set until the Pico has seen this fresh core
++    reg       sys_int;
++
++    assign int_out_n = !(int_in != 8'h00 || sys_int);
++
++    always @(posedge clk) begin
++        if (reset) begin
++            command <= 8'hff;
++            state <= 4'd0;
++            id <= 8'h00;
++            data_out <= 8'h00;
++            int_ack <= 8'h00;
++            leds <= 2'b00;
++            coldboot <= 1'b1;
++            sys_int <= 1'b1;      // announce the power-on
++            config_read <= 1'b0;
++            rom_addr <= 0;
++            // defaults; the Pico sends the menu's values soon after start
++            cfg_reset <= 1'b0;
++            cfg_mode <= 2'd0;
++            cfg_japan <= 1'b0;
++            cfg_fm <= 1'b1;
++            cfg_volume <= 2'd3;
++            cfg_swap <= 1'b0;
++            cfg_zoom <= 2'd0;
++            cfg_save_now <= 1'b0;
++        end else begin
++            int_ack <= 8'h00;
++            if (int_ack[0]) sys_int <= 1'b0;
++
++            if (data_in_strobe) begin
++                if (data_in_start) begin
++                    command <= data_in;
++                    state <= 4'd0;
++                    rom_addr <= 0;
++                    data_out <= 8'h00;
++                end else begin
++                    if (state != 4'd15) state <= state + 4'd1;
++                    data_out <= 8'h00;
++                    case (command)
++                        CMD_STATUS: begin
++                            // magic bytes, then core id 0 (generic core)
++                            if (state == 4'd0) data_out <= 8'h5c;
++                            if (state == 4'd1) data_out <= 8'h42;
++                        end
++                        CMD_LEDS:
++                            if (state == 4'd0) leds <= data_in[1:0];
++                        CMD_BUTTONS: ;                    // none wired: 0
++                        CMD_SET: begin
++                            if (state == 4'd0) id <= data_in;
++                            if (state == 4'd1) begin
++                                if (id == "R") cfg_reset <= data_in[1:0] != 2'd0;
++                                if (id == "M") cfg_mode <= data_in[1:0];
++                                if (id == "J") cfg_japan <= data_in[0];
++                                if (id == "F") cfg_fm <= data_in[0];
++                                if (id == "A") cfg_volume <= data_in[1:0];
++                                if (id == "W") cfg_swap <= data_in[0];
++                                if (id == "Z") cfg_zoom <= (data_in[1:0] == 2'd3) ? 2'd0 : data_in[1:0];
++                                if (id == "S") cfg_save_now <= data_in[0];
++                            end
++                        end
++                        CMD_IRQ_CTRL: begin
++                            if (state == 4'd0) int_ack <= data_in;
++                            data_out <= {int_in[7:1], sys_int};
++                        end
++                        CMD_IRQ_SRC: begin
++                            data_out <= {7'd0, coldboot};
++                            if (state == 4'd0) coldboot <= 1'b0;
++                        end
++                        CMD_CONFIG: begin
++                            data_out <= rom_data;
++                            rom_addr <= rom_addr + 1'b1;
++                            config_read <= 1'b1;
++                        end
++                        default: ;                        // ignored
++                    endcase
++                end
++            end
++        end
++    end
++endmodule
+diff --git a/port/sms.cst b/port/sms.cst
+new file mode 100644
+index 0000000..81cdd5e
+--- /dev/null
++++ b/port/sms.cst
+@@ -0,0 +1,54 @@
++// Tang Nano 20K pins, those verified on the board by loader/loader.cst (and
++// used by MiSTeryNano). The SDRAM pins have none: Gowin connects the
++// O_sdram_* / IO_sdram_* ports to the memory in the package by name.
++
++IO_LOC "clk" 4;
++IO_PORT "clk" IO_TYPE=LVCMOS33 PULL_MODE=UP;
++
++// companion (Pico) SPI: MiSTle M0S pins 0..4
++IO_LOC "spi_miso" 42;
++IO_PORT "spi_miso" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_mosi" 41;
++IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_csn" 56;
++IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_sck" 54;
++IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_irqn" 51;
++IO_PORT "spi_irqn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++
++IO_LOC "sd_clk" 83;
++IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_cmd" 82;
++IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[0]" 84;
++IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[1]" 85;
++IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[2]" 80;
++IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[3]" 81;
++IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++
++IO_LOC "leds_n[0]" 15;
++IO_LOC "leds_n[1]" 16;
++IO_LOC "leds_n[2]" 17;
++IO_LOC "leds_n[3]" 18;
++IO_LOC "leds_n[4]" 19;
++IO_LOC "leds_n[5]" 20;
++IO_PORT "leds_n[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++
++// HDMI
++IO_LOC "tmds_clk_p" 33,34;
++IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[0]" 35,36;
++IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[1]" 37,38;
++IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[2]" 39,40;
++IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
+diff --git a/port/sms.sdc b/port/sms.sdc
+new file mode 100644
+index 0000000..2b403f0
+--- /dev/null
++++ b/port/sms.sdc
+@@ -0,0 +1,31 @@
++// 27 MHz crystal and the clocks the two PLLs make from it
++create_clock -name clk_osc -period 37.037 -waveform {0 18.518} [get_ports {clk}]
++create_clock -name clk_sys -period 15.432 -waveform {0 7.716} [get_nets {clk_sys}]
++create_clock -name clk_x5 -period 2.694 -waveform {0 1.347} [get_nets {clk_x5}]
++create_clock -name clk_pixel -period 13.468 -waveform {0 6.734} [get_nets {clk_pixel}]
++// the SPI clock from the Pico (20 MHz)
++create_clock -name clk_spi -period 50 -waveform {0 25} [get_ports {spi_sck}]
++// the system and pixel clocks meet only through synchronisers, mailboxes and
++// the two-clock frame store
++set_clock_groups -asynchronous -group [get_clocks {clk_spi}] -group [get_clocks {clk_sys}] -group [get_clocks {clk_pixel clk_x5}] -group [get_clocks {clk_osc}]
++// The Z80's registers all change only on its clock enable, which comes every
++// 15th console phase (more than 17 clocks apart), including the NMI edge
++// detector (patches/0003). A path from one Z80 register to another therefore
++// has far longer than one clock; two are claimed. Paths into the Z80 from
++// outside it and out of it keep the single clock.
++//
++// "*" does not cross a level of hierarchy here, so each level is named: the
++// bus wrapper (z80_inst), the CPU (u0) and its register file (u0/Regs, which
++// is distributed RAM and is reached by pin).
++set_multicycle_path -setup -end 2 -from [get_regs {machine/core/sms/z80_inst/*}] -to [get_regs {machine/core/sms/z80_inst/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {machine/core/sms/z80_inst/*}] -to [get_regs {machine/core/sms/z80_inst/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {machine/core/sms/z80_inst/*}] -to [get_regs {machine/core/sms/z80_inst/u0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {machine/core/sms/z80_inst/*}] -to [get_regs {machine/core/sms/z80_inst/u0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {machine/core/sms/z80_inst/*}] -to [get_pins {machine/core/sms/z80_inst/u0/Regs/*/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {machine/core/sms/z80_inst/*}] -to [get_pins {machine/core/sms/z80_inst/u0/Regs/*/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {machine/core/sms/z80_inst/u0/*}] -to [get_regs {machine/core/sms/z80_inst/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {machine/core/sms/z80_inst/u0/*}] -to [get_regs {machine/core/sms/z80_inst/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {machine/core/sms/z80_inst/u0/*}] -to [get_regs {machine/core/sms/z80_inst/u0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {machine/core/sms/z80_inst/u0/*}] -to [get_regs {machine/core/sms/z80_inst/u0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {machine/core/sms/z80_inst/u0/*}] -to [get_pins {machine/core/sms/z80_inst/u0/Regs/*/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {machine/core/sms/z80_inst/u0/*}] -to [get_pins {machine/core/sms/z80_inst/u0/Regs/*/*}]
+diff --git a/port/tools/check_config_rom.py b/port/tools/check_config_rom.py
+new file mode 100755
+index 0000000..cdc5a1c
+--- /dev/null
++++ b/port/tools/check_config_rom.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++"""check_config_rom.py out/sms.bin gen/config.hex
++
++Fails unless the configuration ROM is really in the bitstream: Gowin only warns
++when a memory file is missing. (Method of loader/tools/check_bitstream.py.)
++The bits set in the block RAM section of the bitstream must be those of
++config.hex plus those of the design's other initialised block ROM, which does
++not change unless the sources do."""
++import re
++import sys
++
++# set bits of the other initialised block ROM in this design, measured on a
++# build (the check reports the figure if it differs)
++OTHER_ROM_BITS = 479
++
++stream = open(sys.argv[1], "rb").read()
++config = bytes(int(line, 16) for line in open(sys.argv[2]))
++
++
++def bits(data):
++    return sum(bin(byte).count("1") for byte in data)
++
++
++# after the logic frames come the block RAM frames, 430 bytes each: six 0xff,
++# the data, a two byte checksum
++SYNC, FRAME = b"\xff" * 6, 430
++start = next(m.start() for m in re.finditer(SYNC, stream)
++             if m.start() > 577000 and
++             stream[m.start() + FRAME:m.start() + FRAME + 6] == SYNC)
++found = sum(bits(stream[at + 6:at + FRAME - 2])
++            for at in range(start, len(stream) - FRAME, FRAME)
++            if stream[at:at + 6] == SYNC and
++            stream[at + FRAME:at + FRAME + 6] == SYNC)
++wanted = bits(config) + OTHER_ROM_BITS
++if found != wanted:
++    sys.exit(f"bitstream block RAM holds {found} set bits, expected {wanted} "
++             f"({bits(config)} of the configuration + {OTHER_ROM_BITS}): is the "
++             "configuration ROM missing? If the sources changed on purpose, "
++             f"OTHER_ROM_BITS would now be {found - bits(config)}")
++print(f"the configuration ROM is in the bitstream ({found} bits, "
++      f"{bits(config)} of them the configuration)")
+diff --git a/port/tools/check_timing.py b/port/tools/check_timing.py
+new file mode 100755
+index 0000000..96d6695
+--- /dev/null
++++ b/port/tools/check_timing.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Prints Gowin's clock speeds and fails if any timing path is violated.
++check_timing.py impl/pnr/loader_tr_content.html"""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
++         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
++        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
++
++violations = {}
++for cells in rows:
++    # clock speeds: number, clock name, constraint, actual, levels, entity
++    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
++        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
++    for kind in ("Setup", "Hold"):
++        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
++            violations[kind.lower()] = int(cells[1])
++if len(violations) != 2:
++    sys.exit("timing report not understood")
++print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
++sys.exit(1 if any(violations.values()) else 0)
+diff --git a/port/tools/fetch_upstream.sh b/port/tools/fetch_upstream.sh
+new file mode 100755
+index 0000000..5d31466
+--- /dev/null
++++ b/port/tools/fetch_upstream.sh
+@@ -0,0 +1,80 @@
++#!/bin/sh
++# Gets the third party sources at pinned commits into upstream/ and applies
++# patches/. Nothing else in this project edits them.
++#
++#   tools/fetch_upstream.sh            from GitHub
++#   SMS_LOCAL=1 tools/fetch_upstream.sh   from the clones this Mac already has
++#                                         (a local copy of the same projects), same commits
++set -eu
++cd "$(dirname "$0")/.."
++ROOT=$(pwd)
++
++FORK_URL=https://github.com/Schmiddty/SMSTangNano20k.git
++FORK_REV=5684d309f91f5a518b2cd6becfa6e327d35c135a
++NANOMIG_URL=https://github.com/MiSTle-Dev/NanoMig.git
++NANOMIG_REV=55628ba7a0ad6c30bd726a732319fb60f2f774ea
++C64_URL=https://github.com/MiSTle-Dev/C64Nano.git
++C64_REV=defe30e634d8afa1cecca1f45f4359f0a9cb8fc9
++
++WORK="$ROOT/tmp/fetch"
++rm -rf "$WORK"; mkdir -p "$WORK"
++
++# get <name> <url> <rev> <local clone> <paths...>
++get() {
++    name=$1; url=$2; rev=$3; localdir=$4; shift 4
++    dst="$WORK/$name"
++    if [ -n "${SMS_LOCAL:-}" ] && [ -d "$localdir/.git" ] &&
++       git -C "$localdir" cat-file -e "$rev^{commit}" 2>/dev/null; then
++        mkdir -p "$dst"
++        # read-only use of the other clone
++        git -C "$localdir" archive "$rev" -- "$@" | tar -x -C "$dst"
++        echo "$name: $rev from $localdir"
++    else
++        git init -q "$dst"
++        git -C "$dst" fetch -q --depth 1 --filter=blob:limit=2m "$url" "$rev"
++        git -C "$dst" checkout -q FETCH_HEAD -- "$@"
++        echo "$name: $rev from $url"
++    fi
++}
++
++get fork "$FORK_URL" "$FORK_REV" "$ROOT/../../shared/porting/clones/Schmiddty_SMSTangNano20k" \
++    LICENSE THIRD_PARTY_NOTICES.md README.md \
++    fpga/engine fpga/opll.v fpga/shared/hdmi2 fpga/shared/cdc_mailbox.sv \
++    fpga/shared/reset_release.sv fpga/rtl/sms_nano_sdram.sv fpga/rtl/sms_nano_raster.v
++get nanomig "$NANOMIG_URL" "$NANOMIG_REV" "$ROOT/../amiga500/upstream" \
++    src/misc/sd_card.v src/misc/sd_rw.v src/misc/sdcmd_ctrl.v
++get c64 "$C64_URL" "$C64_REV" "$ROOT/none" \
++    LICENSE src/misc/mcu_spi.v src/misc/osd_u8g2.v
++
++rm -rf upstream
++mkdir -p upstream/engine/t80 upstream/engine/jt89 upstream/hdmi2 upstream/shared upstream/mistle
++F="$WORK/fork/fpga"
++for f in system.v vdp.v vdp_main.v vdp_background.v vdp_sprites.v vdp_sprite_shifter.v \
++         vdp_cram.v io.v audiomix.v dpram.v spram.v; do
++    cp "$F/engine/$f" upstream/engine/
++done
++cp "$F"/engine/t80/*.v upstream/engine/t80/
++cp "$F"/engine/jt89/jt89.v "$F"/engine/jt89/jt89_*.v upstream/engine/jt89/
++cp "$F/opll.v" upstream/engine/
++cp "$F"/shared/hdmi2/*.sv upstream/hdmi2/
++cp "$F/shared/cdc_mailbox.sv" "$F/shared/reset_release.sv" upstream/shared/
++cp "$F/rtl/sms_nano_sdram.sv" "$F/rtl/sms_nano_raster.v" upstream/shared/
++cp "$WORK/fork/LICENSE" upstream/LICENSE.GPL3
++cp "$WORK/fork/THIRD_PARTY_NOTICES.md" upstream/
++cp "$WORK/fork/README.md" upstream/README.fork.md
++cp "$WORK"/nanomig/src/misc/*.v upstream/mistle/
++cp "$WORK"/c64/src/misc/*.v upstream/mistle/
++
++( cd upstream && find . -type f | LC_ALL=C sort | xargs shasum -a 256 ) > tmp/upstream.sha256
++if [ -f tools/upstream.sha256 ]; then
++    diff tools/upstream.sha256 tmp/upstream.sha256 > /dev/null || {
++        echo "ERROR: fetched files differ from tools/upstream.sha256" >&2; exit 1; }
++    echo "checksums match tools/upstream.sha256"
++fi
++for p in patches/*.patch; do
++    [ -e "$p" ] || continue
++    patch -d upstream -p1 --no-backup-if-mismatch -s < "$p"
++    echo "applied $p"
++done
++rm -rf "$WORK"
++echo "upstream/ is ready"
+diff --git a/port/tools/font8x8.py b/port/tools/font8x8.py
+new file mode 100644
+index 0000000..80f30d0
+--- /dev/null
++++ b/port/tools/font8x8.py
+@@ -0,0 +1,68 @@
++"""The public domain "font8x8" shapes (as used by loader/tools/make_font.py):
++8 bytes a character, top row first, bit 0 leftmost."""
++GLYPHS = {
++    ' ': '0000000000000000',
++    '!': '183c3c1818001800',
++    '"': '3636000000000000',
++    '#': '36367f367f363600',
++    '$': '0c3e031e301f0c00',
++    '%': '006333180c666300',
++    '&': '1c361c6e3b336e00',
++    "'": '0606030000000000',
++    '(': '180c0606060c1800',
++    ')': '060c1818180c0600',
++    '*': '00663cff3c660000',
++    '+': '000c0c3f0c0c0000',
++    ',': '00000000000c0c06',
++    '-': '0000003f00000000',
++    '.': '00000000000c0c00',
++    '/': '6030180c06030100',
++    '0': '3e63737b6f673e00',
++    '1': '0c0e0c0c0c0c3f00',
++    '2': '1e33301c06333f00',
++    '3': '1e33301c30331e00',
++    '4': '383c36337f307800',
++    '5': '3f031f3030331e00',
++    '6': '1c06031f33331e00',
++    '7': '3f3330180c0c0c00',
++    '8': '1e33331e33331e00',
++    '9': '1e33333e30180e00',
++    ':': '000c0c00000c0c00',
++    ';': '000c0c00000c0c06',
++    '<': '180c0603060c1800',
++    '=': '00003f00003f0000',
++    '>': '060c1830180c0600',
++    '?': '1e3330180c000c00',
++    '@': '3e637b7b7b031e00',
++    'A': '0c1e33333f333300',
++    'B': '3f66663e66663f00',
++    'C': '3c66030303663c00',
++    'D': '1f36666666361f00',
++    'E': '7f46161e16467f00',
++    'F': '7f46161e16060f00',
++    'G': '3c66030373667c00',
++    'H': '3333333f33333300',
++    'I': '1e0c0c0c0c0c1e00',
++    'J': '7830303033331e00',
++    'K': '6766361e36666700',
++    'L': '0f06060646667f00',
++    'M': '63777f7f6b636300',
++    'N': '63676f7b73636300',
++    'O': '1c36636363361c00',
++    'P': '3f66663e06060f00',
++    'Q': '1e3333333b1e3800',
++    'R': '3f66663e36666700',
++    'S': '1e33070e38331e00',
++    'T': '3f2d0c0c0c0c1e00',
++    'U': '3333333333333f00',
++    'V': '33333333331e0c00',
++    'W': '6363636b7f776300',
++    'X': '6363361c1c366300',
++    'Y': '3333331e0c0c1e00',
++    'Z': '7f6331184c667f00',
++    '[': '1e06060606061e00',
++    '\\': '03060c1830604000',
++    ']': '1e18181818181e00',
++    '^': '081c366300000000',
++    '_': '00000000000000ff',
++}
+diff --git a/port/tools/io_delays.py b/port/tools/io_delays.py
+new file mode 100644
+index 0000000..caa43dd
+--- /dev/null
++++ b/port/tools/io_delays.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++"""io_delays.py A.sdf B.sdf : the delays of the paths the timing report leaves
++out because the pins are not constrained (the SDRAM in the package and the SD
++card), compared between two builds. Built from Gowin's delay files
++(set_option -gen_sdf 1): from every input buffer through logic to the first
++register or block RAM pin, and from every register to every output buffer.
++Figures are the slow (maximum) and fast (minimum) corners, in ns, wires and
++logic only (not the registers' own clock to output or setup)."""
++import collections
++import re
++import sys
++
++
++def load(path):
++    text = open(path).read()
++    wires, cells = collections.defaultdict(list), {}
++    for chunk in re.split(r"\n  \(CELL\b", text):
++        kind = re.search(r'\(CELLTYPE "([^"]+)"\)', chunk)
++        if not kind:
++            continue
++        name = re.search(r"\(INSTANCE ?([^\s()]*)\)", chunk)
++        name = name.group(1).replace("\\", "") if name else ""
++        for a, b, d in re.findall(r"\(INTERCONNECT (\S+) (\S+) (\(.*\))\)", chunk):
++            v = [float(x) for t in re.findall(r"\(([^()]*)\)", d) for x in t.split(":") if x]
++            wires[a.replace("\\", "")].append((b.replace("\\", ""), min(v), max(v)))
++        arcs = collections.defaultdict(list)
++        for a, b, d in re.findall(r"\(IOPATH (\([^()]*\)|\S+) (\S+) (\(.*\))\)", chunk):
++            v = [float(x) for t in re.findall(r"\(([^()]*)\)", d) for x in t.split(":") if x]
++            arcs[a].append((b, min(v), max(v)))
++        cells[name] = (kind.group(1), arcs)
++    return wires, cells
++
++
++def split(pin):
++    cell, _, port = pin.rpartition("/")
++    return cell, port
++
++
++def walk(wires, cells, start):
++    """every endpoint reached from an output pin: {pin: (min, max)}"""
++    ends, todo, best = {}, [(start, 0.0, 0.0)], {}
++    while todo:
++        pin, lo, hi = todo.pop()
++        for to, a, b in wires.get(pin, []):
++            x, y = lo + a, hi + b
++            old = best.get(to)
++            if old and old[0] <= x and old[1] >= y:
++                continue
++            if old:
++                x, y = min(x, old[0]), max(y, old[1])
++            best[to] = (x, y)
++            cell, port = split(to)
++            kind, arcs = cells.get(cell, ("?", {}))
++            through = arcs.get(port, []) if re.match(r"(LUT|ALU|MUX2|INV)", kind) else []
++            if through:
++                for out, c, d in through:
++                    todo.append((cell + "/" + out, x + c, y + d))
++            else:
++                ends[to] = (x, y)
++    return ends
++
++
++def paths(path):
++    wires, cells = load(path)
++    result = {}
++    for pin in wires:
++        cell, port = split(pin)
++        kind = cells.get(cell, ("?", {}))[0]
++        if re.search(r"(IBUF|IOBUF)", kind) and port == "O":
++            for end, d in walk(wires, cells, pin).items():
++                result[("in", cell, end)] = d
++        elif re.match(r"(DFF|OSER)", kind) and port.startswith("Q"):
++            for end, d in walk(wires, cells, pin).items():
++                c = split(end)[0]
++                if re.search(r"(OBUF|IOBUF|TBUF)", cells.get(c, ("?", {}))[0]):
++                    result[("out", cell, end)] = d
++    return result
++
++
++a, b = paths(sys.argv[1]), paths(sys.argv[2])
++groups = collections.defaultdict(lambda: [[], [], 0])
++for tag, data in ((0, a), (1, b)):
++    for (way, start, end), d in data.items():
++        pad = start if way == "in" else split(end)[0]
++        name = re.sub(r"_\d+(?=_|$)", "", re.sub(r"_(iobuf|ibuf|obuf)$", "", pad))
++        port = re.sub(r"\[\d+\]", "", split(end)[1])
++        groups[(way, name, port)][tag].append(d)
++print("%-4s %-22s %-5s | %-28s | %-28s" % ("way", "pins", "port",
++      "A: paths, fastest, slowest", "B: paths, fastest, slowest"))
++for key in sorted(groups):
++    cols = []
++    for tag in (0, 1):
++        v = groups[key][tag]
++        cols.append("%4d %8.3f %8.3f" % (len(v), min(x for x, y in v), max(y for x, y in v))
++                    if v else "   -")
++    print("%-4s %-22s %-5s | %-28s | %-28s" % (key + tuple(cols)))
++changed = [(abs(b[k][1] - a[k][1]), k, a[k], b[k]) for k in a if k in b]
++print("paths only in A: %d, only in B: %d, in both: %d" %
++      (len(set(a) - set(b)), len(set(b) - set(a)), len(changed)))
++for d, k, x, y in sorted(changed, reverse=True)[:12]:
++    print("largest change %.3f: %s %s -> %s  A %.3f/%.3f  B %.3f/%.3f" % ((d,) + k + x + y))
+diff --git a/port/tools/line_store.py b/port/tools/line_store.py
+new file mode 100644
+index 0000000..3c1a668
+--- /dev/null
++++ b/port/tools/line_store.py
+@@ -0,0 +1,50 @@
++# Smallest rolling line store that keeps sms_video.sv's picture exact (timing arithmetic only)
++import math
++H=746; L=H/262.0          # HDMI lines per console line
++modes=[]
++for src in (192,224,240):
++    for z,(top,wh,sync) in enumerate([(0,720,-23),(12,576,-125),(24,432,-250)]):
++        modes.append(("SMS %d z%d"%(src,z),src,top,wh,sync,0))
++for z,(top,wh) in enumerate([(0,720),(12,576),(24,432)]):
++    for gt in (24,40):
++        modes.append(("GG top%d z%d"%(gt,z),144,top,wh,-91,gt))
++worst={}
++for name,src,top,wh,sync,off in modes:
++    # screen line n of the window shows row floor(n*src/wh), fetched during the line before
++    first={};last={}
++    for n in range(wh):
++        r=n*src//wh; t=top+n-1+1282/1661
++        first.setdefault(r,t); last[r]=t+(1661-1282)/1661
++    margin=min(first[r]-(sync+(off+r+1)*L) for r in range(src))   # written before read (HDMI lines)
++    def ok(K):
++        for r in range(src):
++            if r+K<src and sync+(off+r+K)*L<=last[r]+L: return False      # one console line to spare
++            j=r%K
++            if sync+H+(off+j)*L<=last[r]+L: return False
++        return True
++    K=next((k for k in range(2,513) if ok(k)),None)
++    print("%-14s min rows %3d   write ahead of first read: %.1f console lines"%(name,K,margin/L))
++    g=name.split()[0]; worst[g]=max(worst.get(g,0),K)
++print(worst)
++
++print("--- with the console's start point chosen per mode (at least 4 console lines of lead)")
++worst={}
++for name,src,top,wh,sync0,off in modes:
++    if off==40: continue
++    first={};last={}
++    for n in range(wh):
++        r=n*src//wh; t=top+n-1+1282/1661
++        first.setdefault(r,t); last[r]=t+(1661-1282)/1661
++    best=None
++    for sync in range(-600,0):
++        if min(first[r]-(sync+(off+r+1)*L) for r in range(src))<4*L: continue
++        def ok(K):
++            for r in range(src):
++                if r+K<src and sync+(off+r+K)*L<=last[r]+L: return False
++                if sync+H+(off+r%K)*L<=last[r]+L: return False
++            return True
++        K=next((k for k in range(2,513) if ok(k)),None)
++        if K and (best is None or K<best[0] or (K==best[0] and sync>best[1])): best=(K,sync)
++    g=name.split()[0]; worst[g]=max(worst.get(g,0),best[0])
++    print("%-14s rows %3d  start %d"%(name,*best))
++print(worst)
+diff --git a/port/tools/make_config.py b/port/tools/make_config.py
+new file mode 100755
+index 0000000..7133331
+--- /dev/null
++++ b/port/tools/make_config.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++"""config.xml -> gen/config.hex: gzip compressed, one byte per line, zero
++padded to the size of the ROM in rtl/sysctrl_sms.v."""
++import gzip
++import pathlib
++import sys
++import xml.dom.minidom
++
++root = pathlib.Path(__file__).resolve().parent.parent
++size = 1024
++text = (root / "config.xml").read_bytes()
++xml.dom.minidom.parseString(text)          # must be well formed
++packed = gzip.compress(text, compresslevel=9, mtime=0)
++if len(packed) >= size:
++    sys.exit(f"config.xml packs to {len(packed)} bytes, the ROM holds {size - 1}")
++if len(text) >= 8191:
++    sys.exit("config.xml is longer than the Pico reads")
++out = root / "gen"
++out.mkdir(exist_ok=True)
++data = packed + bytes(size - len(packed))
++(out / "config.hex").write_text("".join(f"{b:02x}\n" for b in data))
++(out / "config.xml.gz").write_bytes(packed)
++print(f"gen/config.hex: {len(text)} bytes of XML, {len(packed)} packed")
+diff --git a/port/tools/make_deploy.sh b/port/tools/make_deploy.sh
+new file mode 100755
+index 0000000..0db4cc2
+--- /dev/null
++++ b/port/tools/make_deploy.sh
+@@ -0,0 +1,38 @@
++#!/bin/sh
++# Puts the built core and this project's own test cartridges into deploy/, laid
++# out as the web server's cores/ folder. Run after build.sh. Copies nothing
++# else: only files this project made are redistributable here.
++set -eu
++cd "$(dirname "$0")/.."
++[ -f out/sms.bin ] || { echo "out/sms.bin missing: run ./build.sh first" >&2; exit 1; }
++python3 tools/make_testroms.py gen/roms > /dev/null
++rm -rf deploy
++sms="deploy/Master System"
++gg="deploy/Game Gear"
++mkdir -p "$sms/disk/Tests" "$gg/disk/Tests" deploy/extras
++cp out/sms.bin "$sms/boot.core"
++cp out/sms.bin "$gg/boot.core"
++cp gen/roms/smsdiag.sms "$sms/disk/Tests/SMS Diagnostics.sms"
++cp gen/roms/codemasters.sms "$sms/disk/Tests/Mapper Test Codemasters.sms"
++cp gen/roms/korean.sms "$sms/disk/Tests/Mapper Test Korean.sms"
++cp gen/roms/msx.sms "$sms/disk/Tests/Mapper Test MSX.sms"
++cp gen/roms/ggdiag.gg "$gg/disk/Tests/GG Diagnostics.gg"
++# an empty 32 KB save file, to copy to the card and choose as "Save RAM"
++python3 - <<'PY'
++open("deploy/extras/blank.sav", "wb").write(b"\xff" * 32768)
++PY
++cat > "deploy/LICENCES.txt" <<'TXT'
++Test cartridges (*.sms, *.gg) under "Master System/disk" and
++"Game Gear/disk", and extras/blank.sav: written for this project
++(tools/make_testroms.py), released into the public domain under CC0 1.0
++(https://creativecommons.org/publicdomain/zero/1.0/). Their 8x8 character
++shapes are the public domain "font8x8" set. They contain no Sega code or data
++apart from the 8 byte "TMR SEGA" header signature the format uses.
++
++boot.core: the FPGA core. It is built from sources under several licences
++(GPL-3.0, BSD style, MIT/Apache-2.0, files with no stated licence, and an FM
++sound unit whose licence forbids commercial use): see ../README.md, section
++"Licences". Do not publish it without sorting those out.
++TXT
++( cd deploy && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs -I{} shasum -a 256 "{}" > SHA256SUMS )
++find deploy -type f | sort
+diff --git a/port/tools/make_testroms.py b/port/tools/make_testroms.py
+new file mode 100644
+index 0000000..ae62c02
+--- /dev/null
++++ b/port/tools/make_testroms.py
+@@ -0,0 +1,1336 @@
++#!/usr/bin/env python3
++"""Builds this project's own test cartridges (public domain, CC0 1.0):
++
++    smsdiag.sms    Master System self test: work RAM, Sega mapper, save RAM,
++                   FM unit, controllers, pause, picture, sound
++    ggdiag.gg      the same for the Game Gear (160x144 window, 12 bit colour,
++                   Start button, stereo)
++    codemasters.sms, korean.sms, msx.sms
++                   one test of each other cartridge mapper
++
++Usage: make_testroms.py OUTPUT_DIR
++
++Results are shown on screen, left in work RAM from $C100 (read by the
++simulation) and, for the diag cartridges, written to save RAM so that they can
++be read from the .sav file on the card afterwards:
++
++    $0000  "SMSDSAVE"
++    $0008  number of starts with this save file
++    $0009  work RAM     'P' or 'F'
++    $000A  mapper       'P' or 'F'
++    $000B  save RAM     'P' or 'F'
++    $000C  second page  'P' or 'F'
++    $000D  FM unit      'Y' or 'N'
++    $0010  every controller 1 button seen so far (bits U D L R 1 2 start)
++    $0011  every controller 2 button seen so far
++    $0012  pause presses
++"""
++import pathlib
++import re
++import sys
++
++sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
++from z80asm import assemble          # noqa: E402
++from font8x8 import GLYPHS           # noqa: E402
++
++BANK = 0x4000
++BANKS = 16                           # 256 KB
++
++
++def reverse_bits(b):
++    return int(f"{b:08b}"[::-1], 2)
++
++
++def font_data():
++    """characters 32..95 as 1 bit rows, leftmost pixel in bit 7"""
++    out = []
++    for code in range(32, 96):
++        rows = bytes.fromhex(GLYPHS.get(chr(code), "0000000000000000"))
++        out += [reverse_bits(r) for r in rows]
++    return out
++
++
++def db_lines(data):
++    return "\n".join("    db " + ",".join(str(b) for b in data[i:i + 16])
++                     for i in range(0, len(data), 16))
++
++
++# ---------------------------------------------------------------- diag ------
++DIAG = r"""
++VDPC    equ $bf
++VDPD    equ $be
++PSG     equ $7f
++RES     equ $c100          ; done, ram, mapper, sram, page, fm, boots
++DONE    equ RES+0
++R_RAM   equ RES+1
++R_MAP   equ RES+2
++R_SRAM  equ RES+3
++R_PAGE  equ RES+4
++R_FM    equ RES+5
++R_BOOT  equ RES+6
++VBL     equ $c110          ; set by the vertical blank interrupt
++FRAMES  equ $c111          ; 16 bit
++PAUSES  equ $c113
++PAD1    equ $c114
++PAD2    equ $c115
++SEEN1   equ $c116
++SEEN2   equ $c117
++SPRX    equ $c118
++SPRY    equ $c119
++CUR     equ $c11a          ; 16 bit: name table address
++HIGH    equ $c11c          ; tile high bit set for the next text
++OFFSET  equ $c11d          ; added to characters: 0 white, 128 green, 256 red
++LAST1   equ $c11e
++
++        org 0
++        di
++        im 1
++        ld sp,$dff0
++        jp start
++
++        org $38
++        push af
++        in a,(VDPC)
++        ld a,1
++        ld (VBL),a
++        pop af
++        ei
++        reti
++
++        org $66            ; pause button (Master System)
++        push af
++        ld a,(PAUSES)
++        inc a
++        ld (PAUSES),a
++        pop af
++        retn
++
++; ---- slot 0 test: must run below $0400, which never moves ------------
++        org $300
++slot0test:
++        ld a,BANKS-1       ; the last bank
++        ld ($fffd),a
++        ld a,($3fe2)
++        ld b,a
++        xor a
++        ld ($fffd),a
++        ld a,b
++        cp BANKS-1
++        ret z
++        ld a,'F'
++        ld (R_MAP),a
++        ret
++
++        org $400
++start:
++        ld a,0
++        ld ($fffc),a       ; no save RAM mapped
++        ld a,0
++        ld ($fffd),a
++        ld a,1
++        ld ($fffe),a
++        ld a,2
++        ld ($ffff),a
++        ld hl,$c100        ; clear our variables
++        ld de,$c101
++        ld bc,$3f
++        ld (hl),0
++        ldir
++        ld a,128
++        ld (SPRX),a
++        ld a,100
++        ld (SPRY),a
++
++        call vdpinit
++        call psgoff
++
++        ld hl,title
++        ld bc,POS_TITLE
++        call text
++
++; ---- work RAM ------------------------------------------------------------
++        ld a,'P'
++        ld (R_RAM),a
++        ld c,0             ; pattern
++        call ramtest
++        ld c,$ff
++        call ramtest
++        ld c,$5a
++        call ramtest
++        ld hl,t_ram
++        ld bc,POS_RAM
++        ld a,(R_RAM)
++        call result
++
++; ---- the Sega mapper: 16 banks in slot 2, 14 in slot 1, one in slot 0 ----
++        ld a,'P'
++        ld (R_MAP),a
++        ld b,0
++map2:
++        ld a,b
++        ld ($ffff),a
++        ld hl,$bfe0
++        call checksig
++        inc b
++        ld a,b
++        cp BANKS
++        jr nz,map2
++        ld b,2
++map1:
++        ld a,b
++        ld ($fffe),a
++        ld hl,$7fe0
++        call checksig
++        inc b
++        ld a,b
++        cp BANKS
++        jr nz,map1
++        ld a,1
++        ld ($fffe),a
++        ld a,2
++        ld ($ffff),a
++        call slot0test
++        ld hl,t_map
++        ld bc,POS_MAP
++        ld a,(R_MAP)
++        call result
++
++; ---- save RAM ------------------------------------------------------------
++        ld a,'P'
++        ld (R_SRAM),a
++        ld (R_PAGE),a
++        ld a,$08
++        ld ($fffc),a       ; save RAM page 0 at $8000
++        ld hl,magic
++        ld de,$8000
++        ld b,8
++chkmagic:
++        ld a,(de)
++        cp (hl)
++        jr nz,fresh
++        inc hl
++        inc de
++        djnz chkmagic
++        ld a,($8008)
++        inc a
++        ld (R_BOOT),a
++        ld a,($8010)       ; what earlier runs saw
++        ld (SEEN1),a
++        ld a,($8011)
++        ld (SEEN2),a
++        ld a,($8012)
++        ld (PAUSES),a
++        jr counted
++fresh:
++        ld a,1
++        ld (R_BOOT),a
++        ld hl,$8000        ; clear the result block
++        ld de,$8001
++        ld bc,$1f
++        ld (hl),0
++        ldir
++counted:
++        ld hl,magic
++        ld de,$8000
++        ld bc,8
++        ldir
++        ld a,(R_BOOT)
++        ld ($8008),a
++        ld a,($8008)
++        ld hl,R_BOOT
++        cp (hl)
++        jr z,bootok
++        ld a,'F'
++        ld (R_SRAM),a
++bootok:
++        ld hl,$9000        ; 512 bytes of pattern, and the last byte
++        ld bc,512
++        ld e,$a5
++wr0:
++        ld a,l
++        xor h
++        xor e
++        ld (hl),a
++        inc hl
++        dec bc
++        ld a,b
++        or c
++        jr nz,wr0
++        ld a,$3c
++        ld ($bfff),a
++        ld a,$0c
++        ld ($fffc),a       ; page 1 at $8000
++        ld hl,$9000
++        ld bc,512
++        ld e,$17
++wr1:
++        ld a,l
++        xor h
++        xor e
++        ld (hl),a
++        inc hl
++        dec bc
++        ld a,b
++        or c
++        jr nz,wr1
++        ld hl,$9000        ; read page 1 back
++        ld bc,512
++        ld e,$17
++rd1:
++        ld a,l
++        xor h
++        xor e
++        cp (hl)
++        jr z,rd1ok
++        ld a,'F'
++        ld (R_PAGE),a
++rd1ok:
++        inc hl
++        dec bc
++        ld a,b
++        or c
++        jr nz,rd1
++        ld a,$08
++        ld ($fffc),a       ; page 0 must be as it was
++        ld hl,$9000
++        ld bc,512
++        ld e,$a5
++rd0:
++        ld a,l
++        xor h
++        xor e
++        cp (hl)
++        jr z,rd0ok
++        ld a,'F'
++        ld (R_SRAM),a
++rd0ok:
++        inc hl
++        dec bc
++        ld a,b
++        or c
++        jr nz,rd0
++        ld a,($bfff)
++        cp $3c
++        jr z,lastok
++        ld a,'F'
++        ld (R_SRAM),a
++lastok:
++        xor a
++        ld ($fffc),a       ; unmapped again: bank 2 is back
++        ld a,($bfe2)
++        cp 2
++        jr z,unmapped
++        ld a,'F'
++        ld (R_SRAM),a
++unmapped:
++        ld hl,t_sram
++        ld bc,POS_SRAM
++        ld a,(R_SRAM)
++        call result
++        ld hl,t_page
++        ld bc,POS_PAGE
++        ld a,(R_PAGE)
++        call result
++        ld hl,t_boot
++        ld bc,POS_BOOT
++        call text
++        ld a,(R_BOOT)
++        call hex
++
++; ---- FM unit (Master System only) ----------------------------------------
++        ld a,'N'
++        ld (R_FM),a
++        if_sms_start
++        ld a,1             ; the unit's control port gives back what is
++        out ($f2),a        ; written; without the unit a controller port
++        in a,($f2)         ; answers instead
++        and 3
++        cp 1
++        jr nz,nofm
++        xor a
++        out ($f2),a
++        in a,($f2)
++        and 3
++        jr nz,nofm
++        ld a,'Y'
++        ld (R_FM),a
++nofm:
++        ld a,3             ; PSG and FM both heard
++        out ($f2),a
++        if_sms_end
++        ld hl,t_fm
++        ld bc,POS_FM
++        call text
++        ld a,(R_FM)
++        call putc
++
++        ld hl,t_pad1
++        ld bc,POS_PAD1
++        call text
++        ld hl,t_pad2
++        ld bc,POS_PAD2
++        call text
++        ld hl,t_pause
++        ld bc,POS_PAUSE
++        call text
++        ld hl,t_frame
++        ld bc,POS_FRAME
++        call text
++        ld hl,t_help
++        ld bc,POS_HELP
++        call text
++        call bars
++        call writeresults
++        ld a,$a5
++        ld (DONE),a
++
++        ld a,$e0           ; display on, frame interrupt on
++        ld b,1
++        call setreg
++        ei
++        if_full_start
++        call jingle
++        if_full_end
++
++; ---- every frame ---------------------------------------------------------
++main:
++        xor a
++        ld (VBL),a
++wait:
++        halt
++        ld a,(VBL)
++        or a
++        jr z,wait
++        ld hl,(FRAMES)
++        inc hl
++        ld (FRAMES),hl
++
++        call sprite
++        call readpads
++        ld bc,POS_PAD1+10
++        call setpos
++        ld a,(PAD1)
++        call showpad
++        ld bc,POS_PAD2+10
++        call setpos
++        ld a,(PAD2)
++        call showpad
++        ld bc,POS_PAUSE+10
++        call setpos
++        ld a,(PAUSES)
++        call hex
++        ld bc,POS_FRAME+10
++        call setpos
++        ld a,(FRAMES+1)
++        call hex
++        ld a,(FRAMES)
++        call hex
++
++        call movesprite
++        call sound
++        call remember
++        jp main
++
++; remember in save RAM every button ever pressed and the pause count
++remember:
++        ld a,(PAD1)
++        ld hl,SEEN1
++        or (hl)
++        ld (hl),a
++        ld a,(PAD2)
++        ld hl,SEEN2
++        or (hl)
++        ld (hl),a
++        ld a,$08
++        ld ($fffc),a
++        ld a,(SEEN1)
++        ld hl,$8010
++        cp (hl)
++        jr z,same1
++        ld (hl),a
++same1:
++        ld a,(SEEN2)
++        ld hl,$8011
++        cp (hl)
++        jr z,same2
++        ld (hl),a
++same2:
++        ld a,(PAUSES)
++        ld hl,$8012
++        cp (hl)
++        jr z,same3
++        ld (hl),a
++same3:
++        xor a
++        ld ($fffc),a
++        ret
++
++writeresults:
++        ld a,$08
++        ld ($fffc),a
++        ld hl,R_RAM
++        ld de,$8009
++        ld bc,5
++        ldir
++        xor a
++        ld ($fffc),a
++        ret
++
++; PAD bits: 0 up, 1 down, 2 left, 3 right, 4 button 1, 5 button 2, 6 start
++readpads:
++        in a,($dc)
++        cpl
++        ld c,a
++        and $3f
++        ld b,a
++        if_gg_start
++        in a,($00)
++        bit 7,a
++        jr nz,nostart
++        set 6,b
++nostart:
++        if_gg_end
++        ld a,b
++        ld (PAD1),a
++        ld a,c             ; P2 up and down are bits 6 and 7 of $DC
++        rlca
++        rlca
++        and 3
++        ld b,a
++        in a,($dd)
++        cpl
++        and $0f            ; left, right, 1, 2
++        add a,a
++        add a,a
++        or b
++        ld (PAD2),a
++        ret
++
++showpad:                   ; A = PAD bits, prints "UDLR12S" or dots
++        ld c,a
++        ld hl,padnames
++        ld b,7
++sp1:
++        rr c
++        ld a,(hl)
++        jr c,sp2
++        ld a,'.'
++sp2:
++        push bc
++        call putc
++        pop bc
++        inc hl
++        djnz sp1
++        ret
++
++movesprite:
++        ld a,(PAD1)
++        ld hl,SPRY
++        bit 0,a
++        jr z,ms1
++        dec (hl)
++ms1:
++        bit 1,a
++        jr z,ms2
++        inc (hl)
++ms2:
++        ld hl,SPRX
++        bit 2,a
++        jr z,ms3
++        dec (hl)
++ms3:
++        bit 3,a
++        ret z
++        inc (hl)
++        ret
++
++sprite:
++        ld hl,$3f00
++        call vaddr
++        ld a,(SPRY)
++        out (VDPD),a
++        ld a,$d0
++        out (VDPD),a
++        ld hl,$3f80
++        call vaddr
++        ld a,(SPRX)
++        out (VDPD),a
++        ld a,'*'
++        out (VDPD),a
++        ret
++
++; button 1: square wave from the PSG; button 2: a note on the FM unit.
++; Game Gear: button 1 left speaker, button 2 right speaker.
++sound:
++        ld a,(PAD1)
++        ld hl,LAST1
++        cp (hl)
++        ret z
++        ld (hl),a
++        bit 4,a
++        jr nz,tone_on
++        bit 5,a
++        jr nz,tone2
++        call psgoff
++        jr fmpart
++tone_on:
++        if_gg_start
++        ld a,$f0           ; left only
++        bit 5,(hl)
++        jr z,stereo
++        ld a,$ff
++stereo:
++        out ($06),a
++        if_gg_end
++        call psgon
++        jr fmpart
++tone2:
++        if_gg_start
++        ld a,$0f           ; right only
++        out ($06),a
++        call psgon
++        if_gg_end
++        if_sms_start
++        call psgoff
++        if_sms_end
++fmpart:
++        if_sms_start
++        ld a,(PAD1)
++        bit 5,a
++        jr z,fmoff
++        ld a,$30           ; instrument 3, loudest
++        ld b,$30
++        call fmw
++        ld a,$10
++        ld b,$22
++        call fmw
++        ld a,$20
++        ld b,$19           ; key on, block 4, A 440 Hz
++        call fmw
++        ret
++fmoff:
++        ld a,$20
++        ld b,$09
++        call fmw
++        if_sms_end
++        ret
++
++fmw:                       ; register A, value B
++        out ($f0),a
++        call delay
++        ld a,b
++        out ($f1),a
++        call delay
++        ret
++
++delay:
++        push bc
++        ld b,20
++d1:
++        djnz d1
++        pop bc
++        ret
++
++psgon:
++        ld a,$8e           ; channel 0, 440 Hz: period $0FE
++        out (PSG),a
++        ld a,$0f
++        out (PSG),a
++        ld a,$90
++        out (PSG),a
++        ret
++
++psgoff:
++        ld a,$9f
++        out (PSG),a
++        ld a,$bf
++        out (PSG),a
++        ld a,$df
++        out (PSG),a
++        ld a,$ff
++        out (PSG),a
++        ret
++
++jingle:                    ; three rising notes at the start
++        ld hl,notes
++        ld b,3
++jn1:
++        ld a,(hl)
++        out (PSG),a
++        inc hl
++        ld a,(hl)
++        out (PSG),a
++        inc hl
++        ld a,$92
++        out (PSG),a
++        push bc
++        ld b,8
++jn2:
++        xor a
++        ld (VBL),a
++jn3:
++        halt
++        ld a,(VBL)
++        or a
++        jr z,jn3
++        djnz jn2
++        pop bc
++        djnz jn1
++        call psgoff
++        ret
++
++ramtest:                   ; RAMLEN bytes from $c400 with pattern C
++        ld hl,$c400
++        ld de,RAMLEN
++rt1:
++        ld a,l
++        xor h
++        xor c
++        ld (hl),a
++        inc hl
++        dec de
++        ld a,d
++        or e
++        jr nz,rt1
++        ld hl,$c400
++        ld de,RAMLEN
++rt2:
++        ld a,l
++        xor h
++        xor c
++        cp (hl)
++        jr z,rt3
++        ld a,'F'
++        ld (R_RAM),a
++rt3:
++        inc hl
++        dec de
++        ld a,d
++        or e
++        jr nz,rt2
++        ret
++
++checksig:                  ; "BK", bank B, B xor $ff at HL
++        ld a,(hl)
++        cp 'B'
++        jr nz,badsig
++        inc hl
++        ld a,(hl)
++        cp 'K'
++        jr nz,badsig
++        inc hl
++        ld a,(hl)
++        cp b
++        jr nz,badsig
++        inc hl
++        ld a,b
++        cpl
++        cp (hl)
++        ret z
++badsig:
++        ld a,'F'
++        ld (R_MAP),a
++        ret
++
++; ---- screen ----------------------------------------------------------
++setreg:                    ; register B = A
++        out (VDPC),a
++        ld a,b
++        or $80
++        out (VDPC),a
++        ret
++
++vaddr:                     ; VRAM write address HL
++        ld a,l
++        out (VDPC),a
++        ld a,h
++        or $40
++        out (VDPC),a
++        ret
++
++vdpinit:
++        in a,(VDPC)
++        ld hl,regs
++        ld b,0
++vi1:
++        ld a,(hl)
++        call setreg
++        inc hl
++        inc b
++        ld a,b
++        cp 11
++        jr nz,vi1
++        if_full_start
++        ld hl,0            ; clear VRAM
++        ld bc,$4000
++        call clear
++        if_full_end
++        if_quick_start
++        ld hl,0            ; clear the blank tiles and the name table only
++        ld bc,$0400
++        call clear
++        ld hl,$3800
++        ld bc,$0800
++        call clear
++        if_quick_end
++        xor a              ; colours
++        out (VDPC),a
++        ld a,$c0
++        out (VDPC),a
++        ld hl,palette
++        ld bc,PALBYTES
++vi3:
++        ld a,(hl)
++        out (VDPD),a
++        inc hl
++        dec bc
++        ld a,b
++        or c
++        jr nz,vi3
++        ld hl,32           ; tiles 1..15: solid colour 1..15
++        call vaddr
++        ld d,1
++vi4:
++        ld b,8
++vi5:
++        ld e,4
++        ld c,d
++vi6:
++        ld a,c
++        rra
++        ld c,a
++        ld a,0
++        jr nc,vi7
++        ld a,$ff
++vi7:
++        out (VDPD),a
++        dec e
++        jr nz,vi6
++        djnz vi5
++        inc d
++        ld a,d
++        cp 16
++        jr nz,vi4
++        ld hl,32*32        ; the font in colour 1 at tiles 32..95
++        ld c,1
++        call loadfont
++        if_full_start
++        ld hl,160*32       ; in colour 2 at tiles 160..223
++        ld c,2
++        call loadfont
++        ld hl,288*32       ; in colour 3 at tiles 288..351
++        ld c,3
++        call loadfont
++        if_full_end
++        ret
++
++clear:                     ; BC bytes of VRAM from HL
++        call vaddr
++cl1:
++        xor a
++        out (VDPD),a
++        dec bc
++        ld a,b
++        or c
++        jr nz,cl1
++        ret
++
++loadfont:                  ; to VRAM HL in colour C (1..3)
++        call vaddr
++        ld hl,font
++        ld de,512
++lf1:
++        ld b,(hl)
++        xor a
++        bit 0,c
++        jr z,lf2
++        ld a,b
++lf2:
++        out (VDPD),a
++        xor a
++        bit 1,c
++        jr z,lf3
++        ld a,b
++lf3:
++        out (VDPD),a
++        xor a
++        out (VDPD),a
++        nop
++        out (VDPD),a
++        inc hl
++        dec de
++        ld a,d
++        or e
++        jr nz,lf1
++        ret
++
++setpos:                    ; name table position BC = row*64 + col*2
++        ld hl,$3800
++        add hl,bc
++        ld (CUR),hl
++        xor a
++        ld (HIGH),a
++        ld (OFFSET),a
++        ret
++
++putc:                      ; character A at the cursor
++        push hl
++        push bc
++        ld c,a
++        ld hl,(CUR)
++        call vaddr
++        ld a,(OFFSET)
++        add a,c
++        out (VDPD),a
++        ld a,(HIGH)
++        out (VDPD),a
++        ld hl,(CUR)
++        inc hl
++        inc hl
++        ld (CUR),hl
++        pop bc
++        pop hl
++        ret
++
++text:                      ; zero terminated HL at position BC
++        push hl
++        call setpos
++        pop hl
++tx1:
++        ld a,(hl)
++        or a
++        ret z
++        call putc
++        inc hl
++        jr tx1
++
++result:                    ; label HL at BC, then PASS or FAIL from A
++        push af
++        call text
++        pop af
++        cp 'P'
++        jr nz,rfail
++        if_full_start
++        ld a,128           ; green
++        ld (OFFSET),a
++        if_full_end
++        ld hl,t_pass
++        jr rprint
++rfail:
++        if_full_start
++        ld a,32            ; red: tiles 288 on
++        ld (OFFSET),a
++        ld a,1
++        ld (HIGH),a
++        if_full_end
++        ld hl,t_fail
++rprint:
++        call tx1
++        xor a
++        ld (OFFSET),a
++        ld (HIGH),a
++        ret
++
++hex:                       ; A as two hex digits
++        push af
++        rrca
++        rrca
++        rrca
++        rrca
++        call nibble
++        pop af
++nibble:
++        and $0f
++        add a,'0'
++        cp '9'+1
++        jr c,putc
++        add a,'A'-'9'-1
++        jp putc
++
++bars:                      ; colours 1..15, one column each
++        ld bc,POS_BARS
++        call bar
++        ld bc,POS_BARS+64
++bar:
++        call setpos
++        ld a,1
++b1:
++        push af
++        call putc
++        pop af
++        inc a
++        cp 16
++        jr nz,b1
++        ret
++
++magic:      db "SMSDSAVE"
++t_ram:      db "RAM       ",0
++t_map:      db "MAPPER    ",0
++t_sram:     db "SAVE RAM  ",0
++t_page:     db "SAVE PAGE ",0
++t_boot:     db "BOOTS     ",0
++t_fm:       db "FM UNIT   ",0
++t_pad1:     db "PAD 1     ",0
++t_pad2:     db "PAD 2     ",0
++t_frame:    db "FRAME     ",0
++t_pass:     db "PASS",0
++t_fail:     db "FAIL",0
++padnames:   db "UDLR12S"
++notes:      db $8c,$1a, $8a,$15, $8f,$11
++
++regs:       db $04,$80,$ff,$ff,$ff,$ff,$fb,$00,$00,$00,$ff
++"""
++
++SMS_TAIL = r"""
++title:      db "SMS DIAG 1",0
++t_pause:    db "PAUSE     ",0
++t_help:     db "1 PSG   2 FM",0
++; --BBGGRR; background then sprite palette
++palette:
++        db $10,$3f,$0c,$03,$0f,$30,$33,$3c,$15,$2a,$01,$04,$05,$20,$11,$14
++        db $00,$0f,$0c,$03,$0f,$30,$33,$3c,$15,$2a,$01,$04,$05,$20,$11,$14
++PALBYTES equ 32
++"""
++
++GG_TAIL = r"""
++title:      db "GG DIAG 1",0
++t_pause:    db "PAUSE     ",0
++t_help:     db "1 LEFT 2 RIGHT",0
++; two bytes a colour: GGGGRRRR, 0000BBBB
++palette:
++        dw $0400,$0fff,$00f0,$000f,$00ff,$0f00,$0f0f,$0ff0
++        dw $0555,$0aaa,$0007,$0070,$0077,$0700,$0707,$0770
++        dw $0000,$00ff,$00f0,$000f,$00ff,$0f00,$0f0f,$0ff0
++        dw $0555,$0aaa,$0007,$0070,$0077,$0700,$0707,$0770
++PALBYTES equ 64
++"""
++
++
++def conditional(source, gg, quick):
++    """blocks between if_NAME_start and if_NAME_end (not nested)"""
++    wanted = {"gg": gg, "sms": not gg, "quick": quick, "full": not quick}
++    out, skipping = [], False
++    for line in source.splitlines():
++        word = line.strip()
++        mark = re.match(r"^if_(\w+?)_(start|end)$", word)
++        if mark:
++            skipping = mark.group(2) == "start" and not wanted[mark.group(1)]
++        elif not skipping:
++            out.append(line)
++    return "\n".join(out) + "\n"
++
++
++def positions():
++    """name table offsets: 20 x 18 characters inside the Game Gear window"""
++    col, row = 6, 3
++    place = lambda r, c=0: ((row + r) * 64) + (col + c) * 2
++    return {
++        "POS_TITLE": place(0), "POS_RAM": place(2), "POS_MAP": place(3),
++        "POS_SRAM": place(4), "POS_PAGE": place(5), "POS_BOOT": place(6),
++        "POS_FM": place(7), "POS_PAD1": place(9), "POS_PAD2": place(10),
++        "POS_PAUSE": place(11), "POS_FRAME": place(12), "POS_HELP": place(14),
++        "POS_BARS": place(16, 2),
++    }
++
++
++def header(rom, region, size_code):
++    rom[0x7FF0:0x7FF8] = b"TMR SEGA"
++    rom[0x7FF8:0x7FFA] = b"  "
++    rom[0x7FFA:0x7FFF] = bytes(5)
++    rom[0x7FFF] = region << 4 | size_code      # 0: 256 KB, E: 64 KB
++    total = sum(rom[:0x7FF0]) + sum(rom[0x8000:])
++    rom[0x7FFA:0x7FFC] = bytes([total & 0xFF, total >> 8 & 0xFF])
++
++
++def signatures(rom, bank_size, count):
++    for b in range(count):
++        at = b * bank_size + bank_size - 0x20
++        rom[at:at + 4] = bytes([ord("B"), ord("K"), b, b ^ 0xFF])
++
++
++def place(rom, image, limit):
++    for address, value in image.items():
++        if not 0 <= address < limit:
++            raise SystemExit(f"code at {address:#x} beyond {limit:#x}")
++        rom[address] = value
++
++
++def diag(gg, quick=False):
++    """quick: the shorter variant the full-machine simulation runs (4 banks,
++    small RAM test, one font, no jingle)"""
++    banks = 4 if quick else BANKS
++    source = conditional(DIAG, gg, quick) + (GG_TAIL if gg else SMS_TAIL)
++    source += "font:\n" + db_lines(font_data()) + "\n"
++    symbols = dict(positions(), BANKS=banks,
++                   RAMLEN=0x100 if quick else 0x1B00)
++    image, found = assemble(source, symbols)
++    # nothing may run into the first signature
++    rom = bytearray([0xFF]) * (banks * BANK)
++    place(rom, image, BANK - 0x20)
++    signatures(rom, BANK, banks)
++    header(rom, 0x7 if gg else 0x4, 0x0 if banks == 16 else 0xE)
++    return bytes(rom), found
++
++
++# ------------------------------------------------------------- mappers -----
++MAPPER = r"""
++VDPC    equ $bf
++VDPD    equ $be
++RES     equ $c100          ; done, result
++
++        org 0
++        PREFIX
++        di
++        im 1
++        ld sp,$dff0
++        jp start
++
++        org $38
++        reti
++        org $66
++        retn
++
++        org $100
++start:
++        ld a,'P'
++        ld (RES+1),a
++        ld b,FIRSTBANK
++next:
++        ld a,b
++        ld (SELECT),a
++        ld hl,SIGNATURE
++        ld a,(hl)
++        cp 'B'
++        jr nz,bad
++        inc hl
++        ld a,(hl)
++        cp 'K'
++        jr nz,bad
++        inc hl
++        ld a,(hl)
++        cp b
++        jr nz,bad
++        jr good
++bad:
++        ld a,'F'
++        ld (RES+1),a
++good:
++        inc b
++        ld a,b
++        cp COUNT
++        jr nz,next
++
++        ld hl,regs         ; show PASS or FAIL
++        ld b,0
++vi1:
++        ld a,(hl)
++        out (VDPC),a
++        ld a,b
++        or $80
++        out (VDPC),a
++        inc hl
++        inc b
++        ld a,b
++        cp 11
++        jr nz,vi1
++        xor a
++        out (VDPC),a
++        ld a,$40
++        out (VDPC),a
++        ld bc,$4000
++vi2:
++        xor a
++        out (VDPD),a
++        dec bc
++        ld a,b
++        or c
++        jr nz,vi2
++        xor a
++        out (VDPC),a
++        ld a,$c0
++        out (VDPC),a
++        ld a,$10
++        out (VDPD),a
++        ld a,$3f
++        out (VDPD),a
++        xor a              ; font at tile 32
++        out (VDPC),a
++        ld a,$44
++        out (VDPC),a
++        ld hl,font
++        ld de,512
++lf1:
++        ld a,(hl)
++        out (VDPD),a
++        xor a
++        out (VDPD),a
++        out (VDPD),a
++        out (VDPD),a
++        inc hl
++        dec de
++        ld a,d
++        or e
++        jr nz,lf1
++        ld hl,$3800+10*64+12
++        ld de,name
++        call text
++        ld hl,$3800+12*64+24
++        ld a,(RES+1)
++        cp 'P'
++        ld de,t_pass
++        jr z,show
++        ld de,t_fail
++show:
++        call text
++        ld a,$c0
++        out (VDPC),a
++        ld a,$81
++        out (VDPC),a
++        ld a,$a5
++        ld (RES),a
++stop:
++        jr stop
++
++text:
++        ld a,l
++        out (VDPC),a
++        ld a,h
++        or $40
++        out (VDPC),a
++tx1:
++        ld a,(de)
++        or a
++        ret z
++        out (VDPD),a
++        xor a
++        nop
++        out (VDPD),a
++        inc de
++        jr tx1
++
++t_pass: db "PASS",0
++t_fail: db "FAIL",0
++regs:   db $04,$80,$ff,$ff,$ff,$ff,$fb,$00,$00,$00,$ff
++"""
++
++
++def mapper_rom(title, select, signature, bank_size, count, first, prefix=""):
++    source = MAPPER.replace("PREFIX", prefix)
++    source += f'name:   db "{title}",0\nfont:\n' + db_lines(font_data()) + "\n"
++    image, found = assemble(source, {
++        "SELECT": select, "SIGNATURE": signature,
++        "COUNT": count, "FIRSTBANK": first})
++    rom = bytearray([0xFF]) * (128 * 1024)
++    place(rom, image, bank_size - 0x20)
++    signatures(rom, bank_size, count)
++    return bytes(rom), found
++
++
++# -------------------------------------------------------------- sound ------
++SOUND = r"""
++RES     equ $c100          ; 1: PSG tone, 2: FM note, 3: silence, finished
++
++        org 0
++        di
++        ld sp,$dff0
++        ld a,$9f           ; PSG silent
++        out ($7f),a
++        ld a,$bf
++        out ($7f),a
++        ld a,$df
++        out ($7f),a
++        ld a,$ff
++        out ($7f),a
++        ld a,3             ; FM unit and PSG both on
++        out ($f2),a
++        ld a,$8e           ; channel 0: period $0fe, 440 Hz
++        out ($7f),a
++        ld a,$0f
++        out ($7f),a
++        ld a,$90
++        out ($7f),a
++        ld a,1
++        ld (RES),a
++        call wait
++        ld a,$9f
++        out ($7f),a
++        ld a,$30           ; instrument 3 (a plain sustained voice), loudest
++        ld b,$30
++        call fmw
++        ld a,$10
++        ld b,$22           ; F number $122, block 4: 440 Hz
++        call fmw
++        ld a,$20
++        ld b,$19
++        call fmw
++        ld a,2
++        ld (RES),a
++        call wait
++        ld a,$20
++        ld b,$09
++        call fmw
++        ld a,3
++        ld (RES),a
++stop:
++        jr stop
++
++fmw:
++        out ($f0),a
++        call delay
++        ld a,b
++        out ($f1),a
++        call delay
++        ret
++delay:
++        push bc
++        ld b,20
++d1:
++        djnz d1
++        pop bc
++        ret
++wait:                      ; about 6 frames
++        ld bc,$3800
++w1:
++        dec bc
++        ld a,b
++        or c
++        jr nz,w1
++        ret
++"""
++
++
++def sound_rom():
++    image, found = assemble(SOUND)
++    rom = bytearray([0xFF]) * 32768
++    place(rom, image, 32768)
++    return bytes(rom), found
++
++
++def build():
++    return {
++        "smsdiag.sms": diag(False)[0],
++        "ggdiag.gg": diag(True)[0],
++        "smsquick.sms": diag(False, True)[0],
++        "ggquick.gg": diag(True, True)[0],
++        "sound.sms": sound_rom()[0],
++        # Codemasters: a write to $8000 selects the 16 KB bank seen there
++        "codemasters.sms": mapper_rom("CODEMASTERS MAPPER", 0x8000, 0xBFE0,
++                                      BANK, 8, 0)[0],
++        # Korean: $A000 selects the 16 KB bank at $8000
++        "korean.sms": mapper_rom("KOREAN A000 MAPPER", 0xA000, 0xBFE0,
++                                 BANK, 8, 0)[0],
++        # MSX style: the cartridge starts "AB"; $0000 selects the 8 KB bank
++        # at $8000. ($41 $42 are harmless instructions.)
++        "msx.sms": mapper_rom("KOREAN MSX MAPPER", 0x0000, 0x9FE0,
++                              0x2000, 16, 0, prefix="db $41,$42")[0],
++    }
++
++
++if __name__ == "__main__":
++    if len(sys.argv) != 2:
++        sys.exit(__doc__)
++    out = pathlib.Path(sys.argv[1])
++    out.mkdir(parents=True, exist_ok=True)
++    for name, data in build().items():
++        (out / name).write_bytes(data)
++        print(f"{out / name}: {len(data)} bytes")
+diff --git a/port/tools/ppm2png.py b/port/tools/ppm2png.py
+new file mode 100644
+index 0000000..8004460
+--- /dev/null
++++ b/port/tools/ppm2png.py
+@@ -0,0 +1,20 @@
++#!/usr/bin/env python3
++"""in.ppm out.png, for looking at simulated pictures."""
++import struct
++import sys
++import zlib
++
++data = open(sys.argv[1], "rb").read().split(b"\n", 3)
++width, height = map(int, data[1].split())
++pixels = data[3]
++raw = b"".join(b"\0" + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
++
++
++def chunk(kind, body):
++    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++
++
++open(sys.argv[2], "wb").write(
++    b"\x89PNG\r\n\x1a\n"
++    + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
++    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+diff --git a/port/tools/sheet.py b/port/tools/sheet.py
+new file mode 100644
+index 0000000..5e9acd2
+--- /dev/null
++++ b/port/tools/sheet.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++"""sheet.py out.png columns in1.ppm in2.ppm ... : puts simulated pictures side
++by side (left to right, top to bottom) for looking at."""
++import struct
++import sys
++import zlib
++
++
++def read(path):
++    data = open(path, "rb").read().split(b"\n", 3)
++    width, height = map(int, data[1].split())
++    return width, height, data[3]
++
++
++out, columns = sys.argv[1], int(sys.argv[2])
++shots = [read(p) for p in sys.argv[3:]]
++cell_w = max(s[0] for s in shots)
++cell_h = max(s[1] for s in shots)
++gap = 4
++rows = (len(shots) + columns - 1) // columns
++width = columns * (cell_w + gap) - gap
++height = rows * (cell_h + gap) - gap
++canvas = bytearray([128]) * (width * height * 3)
++for n, (w, h, pixels) in enumerate(shots):
++    left = (n % columns) * (cell_w + gap)
++    top = (n // columns) * (cell_h + gap)
++    for y in range(h):
++        at = ((top + y) * width + left) * 3
++        canvas[at:at + w * 3] = pixels[y * w * 3:(y + 1) * w * 3]
++raw = b"".join(b"\0" + bytes(canvas[y * width * 3:(y + 1) * width * 3])
++               for y in range(height))
++
++
++def chunk(kind, body):
++    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++
++
++open(out, "wb").write(
++    b"\x89PNG\r\n\x1a\n"
++    + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
++    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
++print(f"{out}: {width}x{height}")
+diff --git a/port/tools/sound_clips.sh b/port/tools/sound_clips.sh
+new file mode 100755
+index 0000000..eb01494
+--- /dev/null
++++ b/port/tools/sound_clips.sh
+@@ -0,0 +1,28 @@
++#!/bin/sh
++# Stage 1's WAV files to choose from, in deploy/sound_clips/ (written, never
++# played; the floating point model).  First the captures (sim/sound/
++# capture_all.sh, MAME); the two FM clips use the game bench's own sound
++# (sim/out/fm/, made by sim/fmrun.sh: the real FM netlist).
++#   tools/sound_clips.sh [work folder]
++# Note: tools/make_deploy.sh empties deploy/; run this again after it.
++set -e
++cd "$(dirname "$0")/.."
++W=${1:-sim/sound/out_capture}; OUT=deploy/sound_clips
++mkdir -p "$W" "$OUT"
++c++ -O2 -std=c++17 -Wall -o "$W/sound_model" tools/sound_model.cpp
++clip() {            # name capture start seconds
++    nice -n 15 "$W/sound_model" psg "sim/sound/captures/$2.txt" "$3" "$4" "$OUT" "$1"
++}
++fmclip() {          # name bench-run start seconds
++    nice -n 15 "$W/sound_model" fm "sim/out/fm/$2/sound.wav" "sim/out/fm/$2/fm.log" "$3" "$4" "$OUT" "$1"
++}
++clip   gg_sonic_title          gg_sonic_title    6.5 19
++clip   gg_sonic_green_hill     gg_sonic_play    32   20
++clip   gg_sonic2_title         gg_sonic2        39   18
++clip   gg_sonic2_stereo_demo   gg_sonic2        58   12
++clip   gg_streets_of_rage      gg_streets       38   20
++clip   sms_sonic_title         sms_sonic_title   0   18
++clip   sms_alex_kidd           sms_alexkidd     24   20
++clip   sms_shinobi_fm_off      sms_shinobi_psg  20   22
++fmclip sms_shinobi_fm          shinobi_export   12   20
++fmclip sms_kenseiden_fm        kenseiden_jp      7   20
+diff --git a/port/tools/sound_model.cpp b/port/tools/sound_model.cpp
+new file mode 100644
+index 0000000..4aa7c21
+--- /dev/null
++++ b/port/tools/sound_model.cpp
+@@ -0,0 +1,476 @@
++// Stage 1 model of switchable better sound for the Master System / Game Gear
++// core: WAV files to choose by ear.  Floating point; no Verilog exists yet.
++// The effects are those of the BBC core as built (bbc/tools/sound_model.cpp and
++// sound_ucode.py: channels left, middle, right, noise through the effects),
++// the chip is this core's (upstream/engine/jt89, 3.579545 MHz / 16, Game Gear
++// stereo).  It writes files and plays nothing.
++//
++//   c++ -O2 -std=c++17 -o MODEL tools/sound_model.cpp
++//   MODEL psg WRITES.txt start seconds OUTDIR NAME
++//   MODEL fm  CORE.wav FM.log start seconds OUTDIR NAME
++//
++// psg: WRITES.txt is "seconds port value" (sim/sound/capture.sh).  Original is
++// the core's output: the chip's value at each 48 kHz instant, unfiltered.
++// fm: CORE.wav is the console's sound from the game bench with the real FM
++// netlist and the game having switched the tone chip off (sim/out/fm/*); it is
++// Original and the effects' input.  FM.log is the bench's --fmlog (the bass
++// takes its note from the FM registers).
++//
++// Writes OUTDIR/NAME_{1_original,2_echo,3_bass}.wav and, in OUTDIR/extras/,
++// NAME_{clean,wide,hollow}.wav (psg) or NAME_echo_soft.wav (fm).  All files
++// are brought to the same loudness (-17 dBFS) so that they can be compared.
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <string>
++#include <vector>
++#include <sys/stat.h>
++
++using std::vector;
++static const double FS = 48000.0, PI = 3.14159265358979323846;
++static const double CLOCK = 3579545.0, TICK = CLOCK / 16;   // 223.7 kHz
++
++// ------------------------------------------------ the chip, as jt89 in the core
++static const int DAC[16] = {255, 203, 161, 128, 102, 81, 64, 51, 40, 32, 26, 20, 16, 13, 10, 0};
++struct Chip {
++    int period[3] = {0, 0, 0}, att[4] = {15, 15, 15, 15}, ctrl = 4, reg = 0, mux = 0xFF;
++    int cnt[3] = {0, 0, 0}, out[3] = {0, 0, 0}, ncnt = 0, lfsr = 0x8000;
++    void write(int b) {
++        if (b & 0x80) reg = (b >> 4) & 7;
++        if (reg & 1) att[reg >> 1] = b & 15;
++        else if (reg == 6) ctrl = b & 7;
++        else if (b & 0x80) period[reg >> 1] = (period[reg >> 1] & 0x3F0) | (b & 15);
++        else period[reg >> 1] = (period[reg >> 1] & 15) | ((b & 0x3F) << 4);
++        if ((b >> 4) == 14) lfsr = 0x8000;
++    }
++    bool flat(int c) const { return period[c] < 6; }      // held level: sample playback
++    void tick() {
++        for (int c = 0; c < 3; c++) {
++            if (flat(c)) out[c] = 1;
++            else if (cnt[c] == 1) { cnt[c] = period[c]; out[c] ^= 1; }
++            else cnt[c] = (cnt[c] - 1) & 1023;
++        }
++        if (ncnt == 1) {
++            static const int RATE[3] = {0x20, 0x40, 0x80};
++            ncnt = (ctrl & 3) < 3 ? RATE[ctrl & 3] : period[2] ? period[2] * 2 : 2;
++            int fb = (ctrl & 4) ? ((lfsr ^ (lfsr >> 3)) & 1) : (lfsr & 1);
++            lfsr = lfsr ? (lfsr >> 1) | (fb << 15) : 0x8000;
++        } else ncnt = (ncnt - 1) & 2047;
++    }
++    // a channel's amplitude in output units (the core: chip value x 16)
++    double level(int c) const { return DAC[att[c]] * 16.0; }
++    double value(int c) const {
++        return c < 3 ? (out[c] ? level(c) : -level(c)) : (lfsr & 1) ? level(3) : -level(3);
++    }
++    bool left(int c) const { return mux >> (4 + c) & 1; }
++    bool right(int c) const { return mux >> c & 1; }
++};
++
++// ------------------------------------------------ filters and tables (as BBC)
++struct Biquad {
++    double b0, b1, b2, a1, a2, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
++    Biquad(double f, bool hp, double q = 0.7071) {
++        double w = 2 * PI * f / FS, c = cos(w), al = sin(w) / (2 * q), a0 = 1 + al;
++        b0 = (hp ? (1 + c) / 2 : (1 - c) / 2) / a0;
++        b1 = (hp ? -(1 + c) : (1 - c)) / a0;
++        b2 = b0; a1 = -2 * c / a0; a2 = (1 - al) / a0;
++    }
++    double operator()(double v) {
++        double o = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
++        x2 = x1; x1 = v; y2 = y1; y1 = o;
++        return o;
++    }
++};
++struct Soft {                       // 110 Hz high pass, fourth order 2.4 kHz low pass
++    Biquad h{110, true}, a{2400, false, 0.54}, b{2400, false, 1.3};
++    double operator()(double v) { return b(a(h(v))); }
++};
++struct Band {                       // what goes round the effects: 30 Hz to hi
++    Biquad h{30, true}, l;
++    Band(double hi) : l(hi, false) {}
++    double operator()(double v) { return l(h(v)); }
++};
++static vector<double> table(const vector<double>& harm) {   // 1024 points, RMS 1
++    double p = 0;
++    for (double a : harm) p += a * a / 2;
++    vector<double> t(1024);
++    for (int i = 0; i < 1024; i++) {
++        double v = 0;
++        for (size_t k = 0; k < harm.size(); k++) v += harm[k] * sin(2 * PI * (k + 1) * (i + 0.5) / 1024);
++        t[i] = v / sqrt(p);
++    }
++    return t;
++}
++static double look(const vector<double>& t, double phase) {
++    double x = phase * 1024 - 0.5;
++    int i = int(floor(x));
++    double f = x - i;
++    return t[i & 1023] * (1 - f) + t[(i + 1) & 1023] * f;
++}
++static const vector<double> RICH = table({1, .42, .28, .14, .09, .05, .03, .02}),
++    RICH_HI = table({1, .25, .08}), HOLLOW = table({1, 0, .45, 0, .22, 0, .12, 0}),
++    HOLLOW_HI = table({1, 0, .2}), SINE = table({1});
++static vector<vector<double>> squares() {      // band limited, for "Clean"
++    vector<vector<double>> r;
++    for (int top : {63, 31, 15, 7, 3}) {
++        vector<double> h(top, 0);
++        for (int k = 1; k <= top; k += 2) h[k - 1] = 1.0 / k;
++        r.push_back(table(h));
++    }
++    r.push_back(SINE);
++    return r;
++}
++static const vector<vector<double>> SQUARE = squares();
++static double voice(int kind, double f, double ph) {
++    if (kind == 0) {
++        int k = f < 190 ? 0 : f < 380 ? 1 : f < 760 ? 2 : f < 1500 ? 3 : f < 4000 ? 4 : 5;
++        return look(SQUARE[k], ph);
++    }
++    if (f >= 6000) return look(SINE, ph);
++    if (kind == 1) return look(f < 2000 ? RICH : RICH_HI, ph);
++    return look(f < 2000 ? HOLLOW : HOLLOW_HI, ph);
++}
++
++// ------------------------------------------------ effects (as BBC)
++struct Chorus {
++    vector<double> buf = vector<double>(1024, 0);
++    int w = 0; long n = 0; double phase;
++    Chorus(double p) : phase(p) {}
++    double operator()(double v) {
++        buf[w] = v;
++        double d = (0.014 + 0.003 * sin(2 * PI * 0.55 * n++ / FS + phase)) * FS;
++        double x = w - d;
++        int i = int(floor(x));
++        double f = x - i, o = buf[i & 1023] * (1 - f) + buf[(i + 1) & 1023] * f;
++        w = (w + 1) & 1023;
++        return v * 0.7 + o * 0.45;
++    }
++};
++struct Echo {                      // ping pong, two 0.19 s lines at 24 kHz
++    static const int N = 4560;
++    vector<double> a = vector<double>(N, 0), b = vector<double>(N, 0);
++    int w = 0; bool half = false; double acc = 0, l = 0, r = 0, pl = 0, pr = 0;
++    void run(double in, double& outl, double& outr) {
++        acc += in;
++        if (half) {
++            double m = acc / 2, da = a[w], db = b[w];
++            acc = 0;
++            a[w] = 0.42 * m + 0.571 * db;
++            b[w] = 0.571 * da;
++            pl = l; pr = r; l = da; r = db;
++            w = (w + 1) % N;
++        }
++        outl = half ? pl : (pl + l) / 2;
++        outr = half ? pr : (pr + r) / 2;
++        half = !half;
++    }
++};
++// the plucked voice: an octave under the lowest steady note, 220 Hz or less
++struct Pluck {
++    double ph = 0, amp = 0, hz = 0, peak = 0, cur = 0; long age = 1 << 30;
++    double operator()(double f, double level, bool struck, bool silent) {
++        double want = 0;
++        if (f > 0) {
++            if (struck || fabs(f - cur) > 0.04 * cur) age = 0;
++            cur = f;
++            double h = f / 2;
++            while (h > 220) h /= 2;
++            hz = h; peak = level;
++            want = peak * (0.35 + 0.65 * exp(-age / (0.18 * FS)));
++        } else if (silent) cur = 0;
++        amp += (want - amp) * (want > amp ? 0.02 : 0.0025);
++        ph += hz / FS; ph -= floor(ph);
++        age++;
++        double v = sin(2 * PI * ph) + .45 * sin(4 * PI * ph) + .22 * sin(6 * PI * ph);
++        return amp * tanh(1.5 * v) / 1.2 * 1.25;
++    }
++};
++struct PsgBass {
++    double f_last[3] = {0, 0, 0}, steady[3] = {0, 0, 0};
++    int att_last[3] = {15, 15, 15};
++    bool struck[3] = {false, false, false};
++    Pluck p;
++    double operator()(const Chip& c) {
++        int best = -1; double bf = 1e9; bool now[3] = {false, false, false};
++        for (int k = 0; k < 3; k++) {
++            double f = c.flat(k) ? 0 : TICK / 2 / c.period[k];
++            bool on = c.att[k] <= 12 && !c.flat(k) && f < 2000 && (c.left(k) || c.right(k));
++            if (!on || fabs(f - f_last[k]) > 0.04 * f_last[k]) { steady[k] = 0; struck[k] = true; f_last[k] = on ? f : 0; }
++            else steady[k] += 1;
++            if (att_last[k] - c.att[k] >= 3) struck[k] = true;
++            att_last[k] = c.att[k];
++            if (on && steady[k] >= 0.025 * FS) {
++                now[k] = struck[k]; struck[k] = false;
++                if (f < bf) { best = k; bf = f; }
++            }
++        }
++        bool silent = c.att[0] > 12 && c.att[1] > 12 && c.att[2] > 12;
++        return p(best >= 0 ? bf : 0, best >= 0 ? c.level(best) : 0, best >= 0 && now[best], silent);
++    }
++};
++
++// ------------------------------------------------ files
++static void wav(const std::string& p, const vector<double>& l, const vector<double>& r) {
++    FILE* f = fopen(p.c_str(), "wb");
++    if (!f) { perror(p.c_str()); exit(1); }
++    uint32_t n = uint32_t(l.size()) * 4, v;
++    auto u32 = [&](uint32_t x) { fwrite(&x, 4, 1, f); };
++    auto u16 = [&](uint16_t x) { fwrite(&x, 2, 1, f); };
++    fputs("RIFF", f); u32(36 + n); fputs("WAVEfmt ", f); u32(16); u16(1); u16(2);
++    u32(48000); u32(192000); u16(4); u16(16); fputs("data", f); v = n; u32(v);
++    for (size_t i = 0; i < l.size(); i++)
++        for (double s : {l[i], r[i]}) u16(uint16_t(int16_t(lrint(std::max(-1.0, std::min(1.0, s)) * 32767))));
++    fclose(f);
++}
++struct Out { std::string name; vector<double> l, r; };
++// one loudness for all: -17 dBFS RMS over the 20 ms pieces in which Original
++// sounds, after a soft limiter (as the BBC and Spectrum samples)
++static void finish(vector<Out>& o, const std::string& dir, const std::string& base) {
++    if (getenv("MODEL_CHECK")) { wav(dir + "/" + base + "_check.wav", o[0].l, o[0].r); return; }
++    for (auto* ch : {&o[0].l, &o[0].r}) { Biquad dc{25, true}; for (double& v : *ch) v = dc(v); }
++    size_t len = o[0].l.size();
++    vector<char> on(len / 960 + 1, 0);
++    long nact = 0;
++    for (size_t p = 0; p * 960 < len; p++) {
++        double lo = 1, hi = -1;
++        for (size_t i = p * 960; i < std::min(len, (p + 1) * 960); i++)
++            for (double v : {o[0].l[i], o[0].r[i]}) { lo = std::min(lo, v); hi = std::max(hi, v); }
++        on[p] = hi - lo > 0.004; nact += on[p];
++    }
++    printf("%s: %.1f s, Original sounding %.0f %%\n", base.c_str(), len / FS, 100.0 * nact / (len / 960.0));
++    mkdir(dir.c_str(), 0755);
++    mkdir((dir + "/extras").c_str(), 0755);
++    auto lim = [](double v) {
++        double a = fabs(v);
++        return a <= 0.67 ? v : copysign(0.67 + 0.285 * tanh((a - 0.67) / 0.285), v);
++    };
++    for (auto& k : o) {
++        double e = 0, raw = 0; long m = 0;
++        for (size_t i = 0; i < len; i++)
++            if (on[i / 960]) { e += (k.l[i] * k.l[i] + k.r[i] * k.r[i]) / 2; m++; }
++        double r0 = sqrt(e / std::max(1L, m)), g = 0.14 / std::max(r0, 1e-9), rms = 0;
++        long over = 0;
++        for (int it = 0; it < 8; it++) {
++            double q = 0; over = 0;
++            for (size_t i = 0; i < len; i++) {
++                if (!on[i / 960]) continue;
++                double a = lim(k.l[i] * g), b = lim(k.r[i] * g);
++                q += (a * a + b * b) / 2;
++                over += (fabs(k.l[i] * g) > 0.67) + (fabs(k.r[i] * g) > 0.67);
++            }
++            rms = sqrt(q / std::max(1L, m));
++            if (it < 7) g *= std::min(1.4, 0.14 / std::max(rms, 1e-9));
++        }
++        double pk = 0, diff = 0;
++        for (size_t i = 0; i < len; i++) {
++            double fade = std::min(1.0, std::min(i, len - 1 - i) / 480.0);
++            k.l[i] = lim(k.l[i] * g) * fade; k.r[i] = lim(k.r[i] * g) * fade;
++            pk = std::max(pk, std::max(fabs(k.l[i]), fabs(k.r[i])));
++            diff += (k.l[i] - k.r[i]) * (k.l[i] - k.r[i]);
++        }
++        raw = 20 * log10(std::max(r0, 1e-9));
++        bool main_one = k.name[0] >= '0' && k.name[0] <= '9';
++        printf("  %-11s before %6.1f dBFS  gain %+5.1f dB  RMS %6.1f  peak %5.1f  limited %5.2f %%  L-R %6.1f\n",
++               k.name.c_str(), raw, 20 * log10(g), 20 * log10(rms), 20 * log10(pk),
++               50.0 * over / std::max(1L, m), 10 * log10(diff / len + 1e-12));
++        wav(dir + (main_one ? "/" : "/extras/") + base + "_" + k.name + ".wav", k.l, k.r);
++    }
++}
++
++// ------------------------------------------------ tone chip games
++static int psg(char** a) {
++    double start = atof(a[1]), secs = atof(a[2]);
++    struct W { long tick; int port, val; };
++    vector<W> wr;
++    {
++        std::ifstream f(a[0]);
++        std::string t, p, v;
++        while (f >> t >> p >> v)
++            wr.push_back({long(atof(t.c_str()) * TICK), int(strtol(p.c_str(), 0, 16)), int(strtol(v.c_str(), 0, 16))});
++        if (wr.empty()) { fprintf(stderr, "no writes\n"); return 1; }
++    }
++    long first = long(start * FS), count = long(secs * FS), warm = std::min(first, long(1.5 * FS));
++    vector<Out> o = {{"1_original"}, {"2_echo"}, {"3_bass"}, {"clean"}, {"wide"}, {"hollow"}};
++    Chip chip;
++    size_t wi = 0;
++    long tick = 0, stereo = 0, bass_on = 0, mixed_fm = 0;
++    Band qel{7000}, qer{7000}, qbl{7000}, qbr{7000};   // dry sample playback, echo settings
++    Band cl{6000}, cr{6000};                           // Clean
++    Band dl{7000}, dr{7000};                           // dry noise, Wide and Hollow
++    Soft el[2], bs[2], wi_[2], ho[2];
++    Chorus ec[2] = {{0}, {PI}}, bc[2] = {{0}, {PI}}, wc[2] = {{0}, {PI}}, hc[2] = {{0}, {PI}};
++    Echo echo, becho;
++    PsgBass bass;
++    double ph[3] = {0, 0, 0}, amp[3] = {0, 0, 0}, nz[2] = {0, 0}, fl[2] = {0, 0};
++    const double PAN[3] = {1.35, 1.0, 0.65};
++    for (long n = 0; n < first + count; n++) {
++        long upto = long(n * TICK / FS);
++        double sn[2] = {0, 0}, sf[2] = {0, 0};
++        int nt = 0;
++        for (; tick <= upto; tick++) {
++            while (wi < wr.size() && wr[wi].tick <= tick) {
++                if (wr[wi].port == 0x7F) chip.write(wr[wi].val);
++                else if (wr[wi].port == 0x06) chip.mux = wr[wi].val;
++                else if (wr[wi].port == 0xF2) mixed_fm = wr[wi].val;
++                wi++;
++            }
++            chip.tick();
++            for (int s = 0; s < 2; s++) {
++                auto on = [&](int c) { return s ? chip.right(c) : chip.left(c); };
++                if (on(3)) sn[s] += chip.value(3);
++                for (int c = 0; c < 3; c++)
++                    if (chip.flat(c) && on(c)) sf[s] += chip.value(c);
++            }
++            nt++;
++        }
++        if (nt) for (int s = 0; s < 2; s++) { nz[s] = sn[s] / nt; fl[s] = sf[s] / nt; }
++        if (n < first - warm) continue;
++        double orig[2] = {0, 0};
++        for (int c = 0; c < 4; c++) {
++            if (chip.left(c)) orig[0] += chip.value(c);
++            if (chip.right(c)) orig[1] += chip.value(c);
++        }
++        double sq[2] = {0, 0}, soft[2] = {0, 0}, bright[2] = {0, 0}, rich[2] = {0, 0}, holl[2] = {0, 0};
++        double brich[2] = {0, 0}, bholl[2] = {0, 0};
++        for (int c = 0; c < 3; c++) {
++            double f = TICK / 2 / (chip.period[c] ? chip.period[c] : 1);
++            double want = chip.flat(c) ? 0 : chip.level(c);
++            amp[c] += (want - amp[c]) / 32;
++            if (chip.flat(c)) continue;
++            ph[c] += f / FS; ph[c] -= floor(ph[c]);
++            double s = amp[c] * voice(0, f, ph[c]), r = amp[c] * voice(1, f, ph[c]),
++                   h = amp[c] * voice(2, f, ph[c]);
++            bool hi = f >= 3000;       // goes round the soft filter at half strength
++            for (int d = 0; d < 2; d++) {
++                bool on = d ? chip.right(c) : chip.left(c), both = chip.left(c) && chip.right(c);
++                if (!on) continue;
++                // spread left, middle, right; a channel the game has put on one
++                // side stays there
++                double pan = both ? (d ? 2 - PAN[c] : PAN[c]) : 1.35;
++                sq[d] += s;
++                (hi ? bright[d] : soft[d]) += pan * r;
++                (hi ? brich[d] : rich[d]) += r;
++                (hi ? bholl[d] : holl[d]) += h;
++            }
++        }
++        double bv = bass(chip), v[6][2];
++        v[0][0] = orig[0]; v[0][1] = orig[1];
++        double eo[2], bo[2], l, r;
++        for (int d = 0; d < 2; d++) {
++            eo[d] = ec[d](el[d](soft[d] + nz[d]) + 0.5 * bright[d]);
++            bo[d] = bc[d](bs[d](soft[d] + nz[d]) + 0.5 * bright[d]) + bv;
++        }
++        double qe[2] = {qel(fl[0]), qer(fl[1])}, qb[2] = {qbl(fl[0]), qbr(fl[1])};
++        echo.run((eo[0] + eo[1]) / 2, l, r);
++        v[1][0] = eo[0] + l + qe[0]; v[1][1] = eo[1] + r + qe[1];
++        becho.run((bo[0] + bo[1]) / 2, l, r);
++        v[2][0] = bo[0] + l + qb[0]; v[2][1] = bo[1] + r + qb[1];
++        v[3][0] = cl(sq[0] + nz[0] + fl[0]); v[3][1] = cr(sq[1] + nz[1] + fl[1]);
++        double dry2[2] = {dl(nz[0] + fl[0]), dr(nz[1] + fl[1])};
++        for (int d = 0; d < 2; d++) {
++            double dry = dry2[d];           // Wide and Hollow: noise and samples dry
++            v[4][d] = wc[d](wi_[d](rich[d]) + 0.5 * brich[d]) + dry;
++            v[5][d] = hc[d](ho[d](holl[d]) + 0.5 * bholl[d]) + dry;
++        }
++        if (chip.mux != 0xFF) stereo += n >= first;
++        bass_on += n >= first && bass.p.amp > 640;
++        if (n >= first)
++            for (int k = 0; k < 6; k++) { o[k].l.push_back(v[k][0] / 32768); o[k].r.push_back(v[k][1] / 32768); }
++    }
++    printf("bass voice heard %.0f %%, Game Gear stereo in use %.0f %%%s\n", 100.0 * bass_on / count,
++           100.0 * stereo / count, (mixed_fm & 3) == 1 ? " (NOTE: FM selected)" : "");
++    finish(o, a[3], a[4]);
++    return 0;
++}
++
++// ------------------------------------------------ FM games
++static vector<double> read_wav(const char* p) {          // left channel, 48 kHz 16 bit
++    std::ifstream f(p, std::ios::binary);
++    vector<char> d((std::istreambuf_iterator<char>(f)), {});
++    if (d.size() < 44) { fprintf(stderr, "bad wav %s\n", p); exit(1); }
++    vector<double> r;
++    for (size_t i = 44; i + 3 < d.size(); i += 4) { int16_t v; memcpy(&v, &d[i], 2); r.push_back(v); }
++    return r;
++}
++static int fm(char** a) {
++    vector<double> in = read_wav(a[0]);
++    double start = atof(a[2]), secs = atof(a[3]);
++    const double FRAME = 59.9228;                      // the bench's frames
++    struct W { double t; int port, val; };
++    vector<W> wr;
++    {
++        std::ifstream f(a[1]);
++        long fr; std::string p, v;
++        while (f >> fr >> p >> v)
++            wr.push_back({fr / FRAME, int(strtol(p.c_str() + 1, 0, 16)), int(strtol(v.c_str(), 0, 16))});
++    }
++    long first = long(start * FS), count = long(secs * FS), warm = std::min(first, long(1.5 * FS));
++    count = std::min(count, long(in.size()) - first);
++    double e = 0; long m = 0;
++    for (long i = first; i < first + count; i++) if (fabs(in[i]) > 100) { e += in[i] * in[i]; m++; }
++    double ref = sqrt(e / std::max(1L, m));
++    vector<Out> o = {{"1_original"}, {"2_echo"}, {"3_bass"}, {"echo_soft"}};
++    Band qe{7000}, qb{7000};
++    Soft se;
++    Chorus ec[2] = {{0}, {PI}}, bc[2] = {{0}, {PI}}, sc[2] = {{0}, {PI}};
++    Echo echo, becho, secho;
++    Pluck pluck;
++    int reg[64] = {0}, addr = 0;
++    bool struck[9] = {false};
++    double age[9] = {0};
++    size_t wi = 0;
++    long bass_on = 0;
++    for (long n = 0; n < first + count; n++) {
++        while (wi < wr.size() && wr[wi].t * FS <= n) {
++            if (wr[wi].port == 0) addr = wr[wi].val & 63;
++            else if (wr[wi].port == 1) {
++                int c = addr - 0x20;
++                if (c >= 0 && c < 9 && (wr[wi].val & 16) && !(reg[addr] & 16)) { struck[c] = true; age[c] = 0; }
++                reg[addr] = wr[wi].val;
++            }
++            wi++;
++        }
++        // the lowest keyed melody note (YM2413: f = fnum x 2^block x clock / 72 / 2^19)
++        int best = -1; double bf = 1e9;
++        int channels = (reg[0x0E] & 0x20) ? 6 : 9;
++        for (int c = 0; c < channels; c++) {
++            int fnum = reg[0x10 + c] | (reg[0x20 + c] & 1) << 8, block = reg[0x20 + c] >> 1 & 7;
++            double f = fnum * double(1 << block) * (CLOCK / 72) / (1 << 19);
++            bool on = (reg[0x20 + c] & 16) && (reg[0x30 + c] & 15) <= 12 && f > 20 && f < 2000;
++            if (on) age[c] += 1;
++            if (on && age[c] >= 0.025 * FS && f < bf) { best = c; bf = f; }
++        }
++        if (n < first - warm) continue;
++        double x = in[n], v[4][2], l, r;
++        double lvl = best >= 0 ? 1.2 * ref * pow(10, -(reg[0x30 + best] & 15) * 3 / 20.0) : 0;
++        double bv = pluck(best >= 0 ? bf : 0, lvl, best >= 0 && struck[best], best < 0);
++        if (best >= 0) struck[best] = false;
++        v[0][0] = v[0][1] = x;
++        double eq = qe(x), bq = qb(x), s = se(x), eo[2], bo[2], so[2];
++        for (int d = 0; d < 2; d++) { eo[d] = ec[d](eq); bo[d] = bc[d](bq) + bv; so[d] = sc[d](s); }
++        echo.run((eo[0] + eo[1]) / 2, l, r);
++        v[1][0] = eo[0] + l; v[1][1] = eo[1] + r;
++        becho.run((bo[0] + bo[1]) / 2, l, r);
++        v[2][0] = bo[0] + l; v[2][1] = bo[1] + r;
++        secho.run((so[0] + so[1]) / 2, l, r);
++        v[3][0] = so[0] + l; v[3][1] = so[1] + r;
++        bass_on += n >= first && pluck.amp > 0.1 * ref;
++        if (n >= first)
++            for (int k = 0; k < 4; k++) { o[k].l.push_back(v[k][0] / 32768); o[k].r.push_back(v[k][1] / 32768); }
++    }
++    printf("bass voice heard %.0f %%\n", 100.0 * bass_on / count);
++    finish(o, a[4], a[5]);
++    return 0;
++}
++
++int main(int argc, char** argv) {
++    if (argc == 7 && !strcmp(argv[1], "psg")) return psg(argv + 2);
++    if (argc == 8 && !strcmp(argv[1], "fm")) return fm(argv + 2);
++    fprintf(stderr, "usage: %s psg writes start seconds outdir name\n"
++                    "       %s fm core.wav fm.log start seconds outdir name\n", argv[0], argv[0]);
++    return 1;
++}
+diff --git a/port/tools/timing_paths.py b/port/tools/timing_paths.py
+new file mode 100755
+index 0000000..e66f0dc
+--- /dev/null
++++ b/port/tools/timing_paths.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++"""Lists violated timing paths of a Gowin report, grouped:
++timing_paths.py impl/pnr/sms_tr_content.html [count]"""
++import collections
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", c))).strip()
++         for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)]
++        for r in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
++bad = [r for r in rows if len(r) >= 8 and r[0].isdigit()
++       and re.match(r"^-\d+\.\d+$", r[1])]
++show = int(sys.argv[2]) if len(sys.argv) > 2 else 30
++for r in bad[:show]:
++    print(f"{r[1]} {r[2]} -> {r[3]}  delay {r[-1]}")
++groups = collections.Counter(
++    ("/".join(r[2].split("/")[:4]), "/".join(r[3].split("/")[:4])) for r in bad)
++print(len(bad), "listed violated paths")
++for key, n in groups.most_common():
++    print(n, key)
+diff --git a/port/tools/try_pnr.sh b/port/tools/try_pnr.sh
+new file mode 100755
+index 0000000..7b147a9
+--- /dev/null
++++ b/port/tools/try_pnr.sh
+@@ -0,0 +1,41 @@
++#!/bin/sh
++# Builds the core with other Gowin placement options in a scratch copy
++# (tmp/pnr/NAME) and prints one result line. out/ and impl/ are not touched.
++#   tools/try_pnr.sh NAME PLACE_OPTION ROUTE_OPTION [more tcl lines ...]
++# EXTRA_SDC="..." appends constraint lines to the copy's sms.sdc.
++# Takes a shared build slot (SLOT_DIR) through ../spectrum/tools/gowin_slot.sh.
++set -u
++cd "$(dirname "$0")/.."
++name=$1 place=$2 route=$3
++shift 3
++dir=tmp/pnr/$name
++rm -rf "$dir"
++mkdir -p "$dir/gen"
++cp -R rtl upstream sms.cst sms.sdc "$dir/"
++cp gen/config.hex "$dir/gen/"
++[ -z "${EXTRA_SDC:-}" ] || printf '%s\n' "$EXTRA_SDC" >> "$dir/sms.sdc"
++{
++    sed -e "s/^set_option -place_option .*/set_option -place_option $place/" \
++        -e "s/^set_option -route_option .*/set_option -route_option $route/" \
++        -e '/^run all/d' build.tcl
++    for l in "$@"; do echo "$l"; done
++    echo "run all"
++} > "$dir/build.tcl"
++sh ../spectrum/tools/gowin_slot.sh sh -c "cd '$dir' && nice -n 15 ../../../../../shared/tang/tools/gw_sh.sh build.tcl -NSAppSleepDisabled YES < /dev/null > build.log 2>&1"
++[ -f "$dir/impl/pnr/sms.bin" ] || { echo "$name place $place route $route: BUILD FAILED"; exit 1; }
++python3 - "$dir" "$name" "$place" "$route" <<'P'
++import hashlib, html, re, sys
++d, name, place, route = sys.argv[1:]
++page = open(d + "/impl/pnr/sms_tr_content.html", errors="replace").read()
++rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", c))).strip()
++         for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)]
++        for r in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
++f = {r[1]: r[3] for r in rows if len(r) > 3 and r[1].startswith("clk_") and "MHz" in r[3]}
++bad = sum(1 for r in rows if len(r) >= 8 and r[0].isdigit() and re.match(r"^-\d+\.\d+$", r[1]))
++log = open(d + "/build.log", errors="replace").read()
++jtag = "set JTAG regular_io = false" in open(d + "/impl/pnr/device.cfg").read()
++h = hashlib.sha256(open(d + "/impl/pnr/sms.bin", "rb").read()).hexdigest()
++print("%s place %s route %s: sys %s, pixel %s, violated paths %d, EX3638 %d, JTAG ok %s, %s"
++      % (name, place, route, f.get("clk_sys"), f.get("clk_pixel"), bad,
++         log.count("EX3638"), jtag, h[:16]))
++P
+diff --git a/port/tools/upstream.sha256 b/port/tools/upstream.sha256
+new file mode 100644
+index 0000000..478ffdd
+--- /dev/null
++++ b/port/tools/upstream.sha256
+@@ -0,0 +1,45 @@
++c53a65c2fd561c87eaabf1072ef5dcab8653042bc15308465f52413585eb6271  ./LICENSE.GPL3
++d77a472306822ae70eda964dea0cf727c3bbefd01d30a50305b07ba6b02d359c  ./README.fork.md
++7229952284145d65e8be14eeafa9684aef42fe3c722883cc5ca700a0eb0f3b33  ./THIRD_PARTY_NOTICES.md
++8bfbd78701d6059606126000279e22181fc40f4b0f3a78895809c49ab6e2734f  ./engine/audiomix.v
++ce8ebde860f64a9e8d8bbf0017f88aaa84922bd03002d39479ac5b5b519027df  ./engine/dpram.v
++8590d9db29569f771a1fabcaa9daa2a7bb01e41c60eba70bb0208dd86c071848  ./engine/io.v
++3b02642694ba7e7e7d700b2ba40196c0bbb6a2331dc75ca491a523b42518dc4a  ./engine/jt89/jt89.v
++fa1f72245effeadb00384a5f14a11baf34ffa3961e5e1c30388b66d9fe559cd4  ./engine/jt89/jt89_mixer.v
++d69d53a2cfdef6f8d96a024295daabe53ee45b60e7ee30ed7c6ba30f2bf59679  ./engine/jt89/jt89_noise.v
++d4010a0356a92cf336e6c7cf5dcb05153c6a6c2f95a1527fcfee164dce8ec299  ./engine/jt89/jt89_tone.v
++8cd408247294b4e0d58898e4185f96ca4367dc15273504831cbb1c447aabb0ca  ./engine/jt89/jt89_vol.v
++ac68931dec36ef06a11eb818c61f083cd29e9be7ef090a3b9d36adb2447c9e02  ./engine/opll.v
++bea5b07290e0d99e98521aa40c06a36cfaa8408b9899c343d081b4243aee9618  ./engine/spram.v
++41aa5e2db00d284c7d31040b61df7d1de34258f4bdc5b2b068dd21946044ff0e  ./engine/system.v
++d5bf43811048f70d0c21fdad6df4d9fd820e71fc5e86d0073ebe49b9d898cd4d  ./engine/t80/t80.v
++d65eef7de6888354ddfb67ad9dafbf69a36f227e143481cb9e75548ce5de90a1  ./engine/t80/t80_alu.v
++c89fbf00f299448de531db6c773c4b02c12e733b555786ea57594970727adb82  ./engine/t80/t80_mcode.v
++ebec85d1536e0c97f41d434f77dc8be3713b6a6774e29802f27178ffd622e40b  ./engine/t80/t80_reg.v
++8d38fb559d5a50680b2e6bb66bd336504065fe05de4379cf87b58ed62fa85d9c  ./engine/t80/t80pa.v
++fcd8d546985738a1be2a85d4fdaeea28282e7d54fb210456cc1751b9292eb446  ./engine/t80/t80s.v
++e8638f96734d2830c3067de380386c7d46d3fb0ef6b85517976a1d36cf71298d  ./engine/vdp.v
++7aba3d5510495bfe2f79bbb76ab8509515142e2ead119a2847b069f8c1ce0444  ./engine/vdp_background.v
++d1351ab307176cf8ddb00768d8a7bb9774136d3f2b20cc503dd0cf19ffbbd69a  ./engine/vdp_cram.v
++ba5a7b0b7025e2d893292408a1e186d48aec793edd07c0ab1caa7c032ada9e7a  ./engine/vdp_main.v
++49ba6d1faff034ff9bf081ee9c1c7bdf4233efa837f7295b022cb16c3faaf467  ./engine/vdp_sprite_shifter.v
++afb88b36634b2f684d6fda6b0e2451cbc1258bb962ab796359772f75a0ad82b4  ./engine/vdp_sprites.v
++729df6b9ca9d018ed0fdfae98aa2b3455131de04b7257afc97383a0036e03881  ./hdmi2/audio_clock_regeneration_packet.sv
++dedd552fa988d9e2875bdadc54f3c08d5041d54637da1ff565d46078eeb2ea89  ./hdmi2/audio_info_frame.sv
++0e3a35ccb3e934eecfcd3916c5dac9ef269abea21472d66ebd2660a9d25e6a13  ./hdmi2/audio_sample_packet.sv
++c151e2675ad97ef36254044e42657f2d758512d305040137859f9b8806135f64  ./hdmi2/auxiliary_video_information_info_frame.sv
++29c303e9c106e810fcbdc2c577faf0efc6c3193d7ab54420b9e305c385803c4d  ./hdmi2/hdmi.sv
++00d143e3b4226cb8ac7418bab35b9ea6f3a963e81fd0f2f7f3109844f4bde2c6  ./hdmi2/packet_assembler.sv
++6d6bfd834d689b7a0b043a25ef264675066ebc3a6fa55bd0c8ac49a0b4fde3c6  ./hdmi2/packet_picker.sv
++02e26b9dd11aca44f4dc9498321115b66f927580a7b87ffe9bdc96bd62f620b0  ./hdmi2/serializer.sv
++893269fdccd2dc147e8570519f35308ac5e5460ad7f54bf673b3c31e9a8259de  ./hdmi2/source_product_description_info_frame.sv
++6f08a9fd1ed88c6e375c676176415c85fd3b6b248a4ac13804a2f796193c49d5  ./hdmi2/tmds_channel.sv
++dc7e62ce77e05e0985f18782398be2cadbbc570271e81e3ba3e96e8f9b8b2e44  ./mistle/mcu_spi.v
++dae9677d4100c561028dbb68e08367a0a9771a636eaa0dcf8782cb88cb6770be  ./mistle/osd_u8g2.v
++9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  ./mistle/sd_card.v
++a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  ./mistle/sd_rw.v
++326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  ./mistle/sdcmd_ctrl.v
++58ed34a114e8736041a01491b1bd4042a7ab9c4eb31f073c848b09e78336d4c7  ./shared/cdc_mailbox.sv
++521c2ee73dc38c9a991775272bacd57ecd4912902e023c946f3d12250bfc3391  ./shared/reset_release.sv
++27f2dea3cce6ff9e970fb99d70156490265010065b281e93d9511cf28e413211  ./shared/sms_nano_raster.v
++c84b75bb5f1ef0def20a5d3758cf6fdb06a4ac39e5a522d48d8365fe74e53246  ./shared/sms_nano_sdram.sv
+diff --git a/port/tools/z80asm.py b/port/tools/z80asm.py
+new file mode 100644
+index 0000000..e302060
+--- /dev/null
++++ b/port/tools/z80asm.py
+@@ -0,0 +1,287 @@
++#!/usr/bin/env python3
++"""A small Z80 assembler, enough for the test ROMs of this project (no
++assembler was installed). Written for this project.
++
++    assemble(source, symbols={...}) -> (dict address->byte, symbol table)
++
++Syntax: "label:", "name equ expr", "org expr", "db a, b, \"text\"", "dw a",
++"ds count[, fill]", ";" comments, numbers as 123, $7f, %1010, 'c';
++expressions use Python operators (+ - * / % & | ^ << >> ~ and parentheses),
++"low x" and "high x" are written lo(x) and hi(x).
++"""
++import re
++
++R8 = {"b": 0, "c": 1, "d": 2, "e": 3, "h": 4, "l": 5, "(hl)": 6, "a": 7}
++RP = {"bc": 0, "de": 1, "hl": 2, "sp": 3}
++RP2 = {"bc": 0, "de": 1, "hl": 2, "af": 3}
++CC = {"nz": 0, "z": 1, "nc": 2, "c": 3, "po": 4, "pe": 5, "p": 6, "m": 7}
++ALU = {"add": 0, "adc": 1, "sub": 2, "sbc": 3, "and": 4, "xor": 5, "or": 6, "cp": 7}
++ROT = {"rlc": 0, "rrc": 1, "rl": 2, "rr": 3, "sla": 4, "sra": 5, "srl": 7}
++IMPLIED = {
++    "nop": [0x00], "rlca": [0x07], "rrca": [0x0F], "rla": [0x17], "rra": [0x1F],
++    "daa": [0x27], "cpl": [0x2F], "scf": [0x37], "ccf": [0x3F], "halt": [0x76],
++    "di": [0xF3], "ei": [0xFB], "exx": [0xD9], "neg": [0xED, 0x44],
++    "retn": [0xED, 0x45], "reti": [0xED, 0x4D], "ldi": [0xED, 0xA0],
++    "ldir": [0xED, 0xB0], "lddr": [0xED, 0xB8], "cpir": [0xED, 0xB1],
++    "outi": [0xED, 0xA3], "otir": [0xED, 0xB3], "ini": [0xED, 0xA2],
++    "inir": [0xED, 0xB2], "rrd": [0xED, 0x67], "rld": [0xED, 0x6F],
++}
++
++
++class AsmError(Exception):
++    pass
++
++
++def split_operands(text):
++    out, depth, current, quote = [], 0, "", None
++    for ch in text:
++        if quote:
++            current += ch
++            if ch == quote:
++                quote = None
++            continue
++        if ch in "\"'":
++            quote = ch
++        elif ch == "(":
++            depth += 1
++        elif ch == ")":
++            depth -= 1
++        elif ch == "," and depth == 0:
++            out.append(current.strip())
++            current = ""
++            continue
++        current += ch
++    if current.strip():
++        out.append(current.strip())
++    return out
++
++
++def strip_comment(line):
++    quote = None
++    for i, ch in enumerate(line):
++        if quote:
++            if ch == quote:
++                quote = None
++        elif ch in "\"'":
++            # af' is not used, so a quote always opens a literal
++            quote = ch
++        elif ch == ";":
++            return line[:i]
++    return line
++
++
++class Assembler:
++    def __init__(self, symbols=None):
++        self.symbols = dict(symbols or {})
++        self.final = False
++        self.pc = 0
++
++    def value(self, expr):
++        text = re.sub(r"'(.)'", lambda m: str(ord(m.group(1))), expr)
++        text = re.sub(r"\$([0-9a-fA-F]+)", r"0x\1", text)
++        text = re.sub(r"(?<![\w)])%([01]+)", r"0b\1", text)
++        text = text.replace("$", str(self.pc)).replace("/", "//")
++        names = {"lo": lambda v: v & 0xFF, "hi": lambda v: (v >> 8) & 0xFF}
++        for word in set(re.findall(r"(?<![0-9])\b[A-Za-z_]\w*", text)):
++            if word in names:
++                continue
++            if word in self.symbols:
++                names[word] = self.symbols[word]
++            elif not self.final:
++                names[word] = 0
++            else:
++                raise AsmError(f"unknown symbol {word!r}")
++        try:
++            return int(eval(text, {"__builtins__": {}}, names))
++        except AsmError:
++            raise
++        except Exception as exc:
++            raise AsmError(f"bad expression {expr!r}: {exc}")
++
++    def byte(self, expr):
++        v = self.value(expr)
++        if self.final and not -128 <= v <= 255:
++            raise AsmError(f"byte out of range: {expr} = {v}")
++        return v & 0xFF
++
++    def word(self, expr):
++        v = self.value(expr)
++        return [v & 0xFF, (v >> 8) & 0xFF]
++
++    def relative(self, expr):
++        d = self.value(expr) - (self.pc + 2)
++        if self.final and not -128 <= d <= 127:
++            raise AsmError(f"relative jump too far: {expr} ({d})")
++        return d & 0xFF
++
++    @staticmethod
++    def indirect(op):
++        """the inside of "(...)" if the whole operand is bracketed"""
++        if not (op.startswith("(") and op.endswith(")")):
++            return None
++        depth = 0
++        for i, ch in enumerate(op):
++            depth += ch == "("
++            depth -= ch == ")"
++            if depth == 0 and i != len(op) - 1:
++                return None
++        return op[1:-1].strip()
++
++    def encode(self, op, args):
++        low = [a.lower() for a in args]
++        n = len(args)
++        if op in IMPLIED and n == 0:
++            return IMPLIED[op]
++        if op == "im":
++            return [0xED, [0x46, 0x56, 0x5E][self.value(args[0])]]
++        if op == "ret":
++            return [0xC9] if n == 0 else [0xC0 | CC[low[0]] << 3]
++        if op == "rst":
++            return [0xC7 | (self.value(args[0]) & 0x38)]
++        if op == "ld":
++            return self.load(args, low)
++        if op in ("push", "pop"):
++            base = 0xC5 if op == "push" else 0xC1
++            if low[0] in ("ix", "iy"):
++                return [0xDD if low[0] == "ix" else 0xFD, base | 0x20]
++            return [base | RP2[low[0]] << 4]
++        if op in ("inc", "dec"):
++            if low[0] in R8:
++                return [(0x04 if op == "inc" else 0x05) | R8[low[0]] << 3]
++            if low[0] in RP:
++                return [(0x03 if op == "inc" else 0x0B) | RP[low[0]] << 4]
++        if op in ALU:
++            if n == 2 and low[0] == "hl":
++                code = {"add": [0x09], "adc": [0xED, 0x4A], "sbc": [0xED, 0x42]}[op]
++                code[-1] |= RP[low[1]] << 4
++                return code
++            arg, a = (args[1], low[1]) if n == 2 else (args[0], low[0])
++            if a in R8:
++                return [0x80 | ALU[op] << 3 | R8[a]]
++            return [0xC6 | ALU[op] << 3, self.byte(arg)]
++        if op in ROT:
++            return [0xCB, ROT[op] << 3 | R8[low[0]]]
++        if op in ("bit", "res", "set"):
++            base = {"bit": 0x40, "res": 0x80, "set": 0xC0}[op]
++            return [0xCB, base | (self.value(args[0]) & 7) << 3 | R8[low[1]]]
++        if op == "jp":
++            if n == 1 and low[0] == "(hl)":
++                return [0xE9]
++            if n == 1:
++                return [0xC3] + self.word(args[0])
++            return [0xC2 | CC[low[0]] << 3] + self.word(args[1])
++        if op == "jr":
++            if n == 1:
++                return [0x18, self.relative(args[0])]
++            return [0x20 | CC[low[0]] << 3, self.relative(args[1])]
++        if op == "djnz":
++            return [0x10, self.relative(args[0])]
++        if op == "call":
++            if n == 1:
++                return [0xCD] + self.word(args[0])
++            return [0xC4 | CC[low[0]] << 3] + self.word(args[1])
++        if op == "ex" and low == ["de", "hl"]:
++            return [0xEB]
++        if op == "out":
++            if low[0] == "(c)":
++                return [0xED, 0x41 | R8[low[1]] << 3]
++            return [0xD3, self.byte(self.indirect(args[0]))]
++        if op == "in":
++            if low[1] == "(c)":
++                return [0xED, 0x40 | R8[low[0]] << 3]
++            return [0xDB, self.byte(self.indirect(args[1]))]
++        raise AsmError(f"unknown instruction {op} {', '.join(args)}")
++
++    def load(self, args, low):
++        d, s = low
++        if d in R8 and s in R8:
++            if d == s == "(hl)":
++                raise AsmError("ld (hl),(hl)")
++            return [0x40 | R8[d] << 3 | R8[s]]
++        di, si = self.indirect(args[0]), self.indirect(args[1])
++        if d == "a" and si is not None:
++            if si.lower() == "bc":
++                return [0x0A]
++            if si.lower() == "de":
++                return [0x1A]
++            return [0x3A] + self.word(si)
++        if s == "a" and di is not None:
++            if di.lower() == "bc":
++                return [0x02]
++            if di.lower() == "de":
++                return [0x12]
++            return [0x32] + self.word(di)
++        if d == "i" and s == "a":
++            return [0xED, 0x47]
++        if d == "a" and s == "r":
++            return [0xED, 0x5F]
++        if d in R8:
++            return [0x06 | R8[d] << 3, self.byte(args[1])]
++        if d == "sp" and s == "hl":
++            return [0xF9]
++        if d in RP:
++            if si is not None:
++                if d == "hl":
++                    return [0x2A] + self.word(si)
++                return [0xED, 0x4B | RP[d] << 4] + self.word(si)
++            return [0x01 | RP[d] << 4] + self.word(args[1])
++        if di is not None and s in RP:
++            if s == "hl":
++                return [0x22] + self.word(di)
++            return [0xED, 0x43 | RP[s] << 4] + self.word(di)
++        raise AsmError(f"unknown load {args}")
++
++    def run(self, source):
++        image = {}
++        for final in (False, True):
++            self.final = final
++            self.pc = 0
++            image = {}
++            for number, raw in enumerate(source.splitlines(), 1):
++                try:
++                    self.line(strip_comment(raw).strip(), image)
++                except (AsmError, KeyError, IndexError, TypeError) as exc:
++                    raise AsmError(f"line {number}: {raw.strip()}: {exc!r}")
++        return image, self.symbols
++
++    def line(self, text, image):
++        m = re.match(r"^([A-Za-z_]\w*):\s*(.*)$", text)
++        if m:
++            self.symbols[m.group(1)] = self.pc
++            text = m.group(2)
++        if not text:
++            return
++        m = re.match(r"^([A-Za-z_]\w*)\s+equ\s+(.*)$", text, re.I)
++        if m:
++            self.symbols[m.group(1)] = self.value(m.group(2))
++            return
++        parts = text.split(None, 1)
++        op = parts[0].lower()
++        args = split_operands(parts[1]) if len(parts) > 1 else []
++        if op == "org":
++            self.pc = self.value(args[0])
++            return
++        if op == "db":
++            code = []
++            for a in args:
++                if len(a) > 1 and a[0] == a[-1] == '"':
++                    code += list(a[1:-1].encode("ascii"))
++                else:
++                    code.append(self.byte(a))
++        elif op == "dw":
++            code = [b for a in args for b in self.word(a)]
++        elif op == "ds":
++            fill = self.byte(args[1]) if len(args) > 1 else 0
++            code = [fill] * self.value(args[0])
++        else:
++            code = self.encode(op, args)
++        for b in code:
++            if self.final:
++                if self.pc in image:
++                    raise AsmError(f"two bytes at {self.pc:#x}")
++                image[self.pc] = b
++            self.pc += 1
++
++
++def assemble(source, symbols=None):
++    return Assembler(symbols).run(source)

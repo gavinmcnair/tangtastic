@@ -1,0 +1,10 @@
+@ 106 107 1
+) /* synthesis syn_romstyle = "logic" */; // tang-sms: no block ROM, so that sms.sdc covers every Z80 path
+@ 954 958 0
+@ 959 959 6
+               // tang-sms: the NMI edge is looked for on enabled clocks only
+               // (it was every clock), so that every register of the Z80
+               // changes on CEN and its paths may be given two clocks (sms.sdc)
+               if (NMI_n == 1'b0 & OldNMI_n)
+                  NMI_s <= 1'b1;
+               OldNMI_n = NMI_n;

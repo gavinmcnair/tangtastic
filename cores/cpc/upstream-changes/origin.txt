@@ -1,0 +1,26 @@
+cpc - origin
+
+Repository : https://github.com/jb6128/TangCPCnano   (a fork of Jefffr/CPCTang; release v1.2 plus one documentation commit)
+Commit     : 6743f2c9a78443f7300a3a5b3c4dc81acf12a048  (committer date 2026-11-15)
+How known  : cores/cpc/README.md "Where it comes from" (6743f2c9a784); full hash in shared/fetch.py (CLONES['cpc']) and in the name
+             of patches/tangcpc-6743f2c.patch. The full hash was fetched afresh and rev-parse HEAD matched. As a further check,
+             applying our cores/cpc/patches/tangcpc-6743f2c.patch to the origin gives, for all ten files it changes, exactly the
+             files of our working clone of the origin.
+Licence    : the origin has NO licence file. Its README says the CPC RTL originates from Amstrad_MiSTer (GPL-2.0) and the video/HDMI
+             pipeline from MiSTeryNano (GPL-3.0), but several files state no terms. Therefore the patch is ADDITIONS-ONLY.
+
+Patch: cpc-since-6743f2c9a784.patch  (+ apply_delta.py)
+  - Format "delta-v1": only our own lines with the positions they replace in the origin file; none of the origin's lines. Read the
+    header of the patch file; apply with
+        python3 -I apply_delta.py cpc-since-6743f2c9a784.patch <origin checkout> <new empty output folder>
+  - Origin files changed (11): TangCPC/constraint/TangCPC.cst, TangCPC/constraint/TangCPC.sdc (replaced by our cpc.sdc),
+    TangCPC/src/core/cpc_core.sv, TangCPC/src/flash/cpc_flash.v, TangCPC/src/mcu/cpc.xml, cpc_xml.hex, sd_card.v, sysctrl.v,
+    TangCPC/src/top/top.sv, TangCPC/src/video/audio_clock_regeneration_packet.sv, packet_picker.sv.
+    New: TangCPC/src/core/cpc_amsdos.v; and, in a new folder port/ (they assume our folder layout, so not put over the origin's
+    TangCPC/build.tcl): port/build.sh, port/build.tcl (a "=== derive" record against TangCPC/build.tcl: only our lines), port/tools/{cpc_start,check_bitstream,check_menu_hex,check_timing}.py.
+  - Not in the patch, on purpose: README.md, LICENSE, LICENCES.md, .gitignore (overlay); integration/* (changes to our Pico firmware,
+    not to this project); companion-irq-pin51.patch (an earlier, partial form of the pin 51 change, already contained in the main patch).
+  - Third-party files our build.tcl swaps in, which are not in this patch: mcu_spi.v, sd_rw.v and sdcmd_ctrl.v from MiSTle-Dev/NanoMig
+    (fetched by shared/fetch.py). Binary files: none.
+  - Verification: apply_delta.py run on a fresh checkout of the origin at 6743f2c9a784 gives a tree in which all 91 text files of the
+    target tree are byte for byte identical (0 mismatches). (git apply is not applicable to this format.)

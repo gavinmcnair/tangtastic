@@ -1,0 +1,31 @@
+msx - origin
+
+Repository : https://github.com/RetroSilicon/MSXnano   (branch "standalone"; a fork of jabadiagm/MSXgoauldSD_tn20k)
+Commit     : 38eb7cdce4a27387c4eb1190798a28662579380d
+How known  : cores/msx/README.md "Where it comes from" (38eb7cdce4a2) and the full hash in shared/fetch.py
+             (CLONES['msx']), also named in the header of tools/make_rtl.py and build.sh. The full hash was fetched afresh
+             and rev-parse HEAD matched. (The branch name is from the README; a shallow fetch by hash cannot show it.)
+Licence    : GPL-3.0 (LICENSE at the repository root: GNU GPL version 3). The repository also carries Panasonic FS-A1WX BIOS/sub-ROM
+             contents and Microsoft ROMs (fpga/src/*.hex, Nextor) that the GPL cannot cover; the diff touches none of those
+             ROM/hex files. A normal diff is therefore used.
+
+Other origin, used but not in the patch: MiSTle-Dev/NanoMig (src/misc/{mcu_spi,sd_card,sd_rw,sdcmd_ctrl}.v) and
+MiSTle-Dev/MiSTeryNano (sector_dpram.v); they state no licence, are fetched by shared/fetch.py from cores/msx/mistle.sha256, and our
+only change to one of them is the additions-only port/sd_card.v.delta (a 6-line file, included in the patch as a new file).
+osd_u8g2.v is also taken from the MiSTle files; it is not in this patch.
+
+Patch: msx-since-38eb7cdce4a2.patch  (normal unified diff, paths relative to the repository root)
+  - The target tree puts our patched copies of origin files back at their origin paths:
+      rtl/v9958_top.v -> fpga/tn_vdp_v3_v9958/src/v9958_top.v    rtl/clockdiv.v -> fpga/tn_vdp_v3_v9958/src/clockdiv.v
+      rtl/YM2149.vhdl -> fpga/PSG_YM2149/YM2149.vhdl             rtl/memory.v -> fpga/src/memory.v
+      rtl/megaram.v   -> fpga/src/megaram.v                      rtl/msx_top.v -> fpga/top.v
+      rtl/usb_keyboard_msx.vhd -> fpga/src/usb/usb_keyboard_msx.vhd
+      msx.cst -> fpga/tang20k.cst   msx.sdc -> fpga/tang20k.sdc    (replace the origin's files of those names)
+    Each of the seven HDL files was checked: cores/msx/patches/<name>.diff applied to the origin file gives exactly the shipped rtl file.
+    New HDL (fpga/src/): companion_msx.v, sysctrl_msx.v, cart_loader.v.
+    Our build layout is put in a new folder port/ (it assumes our folder layout, so it is not placed over the origin's fpga/build.tcl):
+    port/build.sh, port/build.tcl, port/config.xml, port/mistle.sha256, port/sd_card.v.delta, port/tools/*.
+  - Left out on purpose: README.md, LICENSE, LICENCES.md, .gitignore (overlay files); patches/*.diff (they are the same changes,
+    already applied); vendor/mistle/* (third-party MiSTle files, fetched, not ours). Binary files: none.
+  - Verification: git apply --check on a clean copy of the origin at 38eb7cdce4a2: OK; after applying, all 260 text files of the
+    target tree are byte for byte identical (0 mismatches).

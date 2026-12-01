@@ -1,0 +1,11 @@
+Commodore 64 core (c64)
+
+ORIGIN
+  Repository : https://github.com/MiSTle-Dev/C64Nano
+  Release    : v2.9.13   (file c64nano.bin)
+  Commit     : b911b628aaaf405e440f0ac36a70ee3b76ab22c2   (what the tag v2.9.13 resolves to; git ls-remote --tags, checked fresh)
+  Licence    : GPL-3.0 (LICENSE at the commit)
+  How known  : Our notes name MiSTle C64Nano (docs/PLAN_tang_loader_core.md) but not a release. The public tree pins release v2.9.13 (server/make_folder.py). Checked here: that release asset downloaded afresh has exactly the pinned SHA-256, equal to our served boot.core. Tag v2.9.13 resolves to the commit above (dated 2026-08-17). That the binary was built from exactly that commit is not proven.
+  Release file SHA-256 (as downloaded): a11db9a9212ec2ae4c21183b820837dab83b1a6cd11dddeee2b543aaf41c9b33
+
+OUR CHANGE TO THE SOURCE: none. The served core is the origin's released file, not rebuilt and not edited. There is no source of ours to diff, so NO PATCH was produced.

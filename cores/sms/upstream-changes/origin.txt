@@ -1,0 +1,44 @@
+Master System / Game Gear core: origin
+======================================
+Main origin       : https://github.com/Schmiddty/SMSTangNano20k  (the Nano 20K SMSTang fork; ancestors nand2mario/smstang and MiSTer-devel/SMS_MiSTer)
+Commit we started from : 5684d309f91f5a518b2cd6becfa6e327d35c135a
+Licence           : the fork's LICENSE is GPL-3.0 (verified in the fetched tree). Its THIRD_PARTY_NOTICES.md says source headers govern; the
+                    project notes record that the fork also contains video files without a licence and an FM sound core (fpga/opll.v)
+                    that forbids commercial use. Several of the files we change (engine/system.v, engine/vdp_sprites.v) carry no header
+                    of their own; jt89.v is GPL-3.0 (header), t80 is BSD-style (headers), audiomix.v has only a copyright line.
+How the commit is known : cores/sms/README.md "Where it comes from" (5684d309f91f); cores/sms/tools/fetch_upstream.sh
+                    (FORK_REV=5684d309f91f5a518b2cd6becfa6e327d35c135a); cores/sms/tools/upstream.sha256 (hashes of the files taken).
+                    Fetched with `git fetch --depth 1`; full hash matches.
+
+Other origins used (in the same build)
+  MiSTle-Dev/NanoMig  55628ba7a0ad6c30bd726a732319fb60f2f774ea   sd_card.v, sd_rw.v, sdcmd_ctrl.v. No LICENSE file at the root, no notice in sd_card.v.
+  MiSTle-Dev/C64Nano  defe30e634d8afa1cecca1f45f4359f0a9cb8fc9   mcu_spi.v, osd_u8g2.v. Repository LICENSE is GPL-3.0 (verified); the file has no header.
+  Source: cores/sms/tools/fetch_upstream.sh.
+
+LICENCE RULE APPLIED: additions only
+------------------------------------
+Because the origin is a mixed-licence fork (unlicensed and non-commercial parts, files without headers) and two of the other origins have no licence
+text, none of the origin's text is reproduced here.
+ 1. sms-since-5684d309f91f.patch contains ONLY files that are ours alone, added under port/ (mirror of cores/sms/): port/rtl/*, port/config.xml,
+    port/sms.cst, port/sms.sdc, port/build.sh, port/build.tcl, port/tools/*, port/firmware/sms-system-per-launch.patch (a patch to this
+    project's Pico firmware, not to the origin). It has no "-" lines. Not included: README.md, LICENSE, LICENCES.md, .gitignore, and patches/ (replaced by 2).
+    Some of our files say they were derived from fork files and follow their design (e.g. rtl/sms_video.sv from fpga/rtl/sms_nano_hdmi.sv,
+    rtl/sms_ce.sv, sms_core.sv, sms_memory.sv); the code in them is ours, no fork file is copied.
+ 2. Our changes to the origin's own files are in delta/ as the repository's *.delta format ("@ first end count" blocks, 0-based; lines first..end-1 of
+    the origin's file are replaced by the count lines that follow; count 0 means lines are deleted). Only our new lines appear. File names give the path in the
+    origin (/ replaced by __):
+      fpga__engine__system.v.delta        fpga/engine/system.v       (Schmiddty fork)
+      fpga__engine__vdp_sprites.v.delta   fpga/engine/vdp_sprites.v
+      fpga__engine__jt89__jt89.v.delta    fpga/engine/jt89/jt89.v
+      fpga__engine__t80__t80.v.delta      fpga/engine/t80/t80.v
+      fpga__engine__t80__t80_mcode.v.delta fpga/engine/t80/t80_mcode.v
+      fpga__engine__audiomix.v.delta      fpga/engine/audiomix.v
+      C64Nano__src__misc__mcu_spi.v.delta src/misc/mcu_spi.v         (C64Nano at its commit)
+      NanoMig__src__misc__sd_card.v.delta src/misc/sd_card.v         (NanoMig at its commit)
+    Each was computed from the origin file and our patched file (cores/sms/patches/0001..0005) and checked by re-applying: it reproduces our file exactly.
+ Not changed by us and so not mentioned: fpga/opll.v (the FM core), shared/hdmi2, the SDRAM controller and raster counter, sd_rw.v, sdcmd_ctrl.v, osd_u8g2.v.
+
+Verification
+------------
+ - The patch: `git apply --check -p1` and `git apply` on a copy of the origin tree at the commit succeed (34 new files).
+ - Deltas: each re-applied to the origin file gives our file byte for byte (script check at generation).

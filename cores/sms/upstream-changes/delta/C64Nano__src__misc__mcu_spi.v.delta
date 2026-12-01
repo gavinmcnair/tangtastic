@@ -1,0 +1,7 @@
+@ 39 40 1
+reg spi_data_in_ready = 1'b0;   // as the chip powers up (simulators start it unknown)
+@ 68 68 3
+// declared before first use (strict Verilog tools)
+reg [7:0] spi_target;
+reg [3:0] spi_in_cnt;
+@ 72 74 0

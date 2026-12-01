@@ -1,0 +1,11 @@
+VIC-20 core (vic20)
+
+ORIGIN
+  Repository : https://github.com/MiSTle-Dev/VIC20Nano
+  Release    : v2.5.0   (file vic20nano_tn20k.bin)
+  Commit     : 9089828d8a21ea3075c0df9c87418b42766ab289   (what the tag v2.5.0 resolves to; git ls-remote --tags, checked fresh)
+  Licence    : GPL-3.0 (LICENSE at the commit)
+  How known  : Our notes name MiSTle VIC20Nano (docs/PLAN_tang_loader_core.md) but not a release. The public tree pins release v2.5.0 (server/make_folder.py). Checked here: that release asset downloaded afresh has exactly the pinned SHA-256, equal to our served boot.core. Tag v2.5.0 resolves to the commit above (dated 2026-03-21). That the binary was built from exactly that commit is not proven.
+  Release file SHA-256 (as downloaded): 85336aeb5f2b2cb675d73368414178489d8d2e2307f846c7a3d78ddb34f41085
+
+OUR CHANGE TO THE SOURCE: none. The served core is the origin's released file, not rebuilt and not edited. There is no source of ours to diff, so NO PATCH was produced.

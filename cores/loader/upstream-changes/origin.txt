@@ -1,0 +1,25 @@
+Core: loader (the menu)
+
+The menu is written for this project; there is no single origin. It is built from third-party modules plus our own RTL and a RISC-V program. Origins, each with its own commit:
+
+1. MiSTle-Dev/MiSTeryNano  https://github.com/MiSTle-Dev/MiSTeryNano
+   Commit 6c641e48691e21371f2e514087345b56ba7c8ce4 (2026-11-10).
+   Licence: none (no licence file in the repository).
+   Modified module: src/misc/mcu_spi.v -> our rtl/mcu_spi_audio.v (SPI target 4 for sound added).
+   Used unchanged from the same commit: src/misc/osd_u8g2.v, src/tang/nano20k/gowin_dpb/sector_dpram.v (per build.tcl).
+   Delta (additions only, licence rule): loader-misterynano-since-6c641e48691e.delta
+2. MiSTle-Dev/NanoMig  https://github.com/MiSTle-Dev/NanoMig
+   Commit 55628ba7a0ad6c30bd726a732319fb60f2f774ea (2026-11-22).
+   Licence: none (no licence file). sd_rw.v descends from WangXuan95's GPL-3.0 code, but the file carries no licence text, so the additions-only form is used for it too.
+   Modified modules: src/misc/sd_card.v -> rtl/sd_card_audio.v (a second card user, the music player, reading absolute sector numbers; arbitration with the Companion; about 90 lines); src/misc/sd_rw.v -> rtl/sd_rw.v (multi-block write CMD25 for runs of sectors).
+   Used unchanged: src/misc/sdcmd_ctrl.v.
+   Delta: loader-nanomig-since-55628ba7a0ad.delta
+3. YosysHQ/picorv32  https://github.com/YosysHQ/picorv32, ISC licence. Used UNCHANGED (picorv32.v as the CPU core, wrapped by our rtl/cpu_system.v). Commit: the development tree builds with ef203c2b0a3fb793280f5114941416c425c5b461 (v1.0-74-gef203c2, 2026-09-07). The this repository's deps/picorv32 gitlink was not readable to me (no git metadata in the export); I assume it is the same commit but have not confirmed it. No patch.
+4. hdl-util/hdmi (HDMI encoder, MIT or Apache-2.0), copied into hdmi/. Exact upstream commit is not recorded in either tree; 3 of its files (audio_info_frame.sv, audio_sample_packet.sv, source_product_description_info_frame.sv) are byte-identical to NanoMig's copy at the commit above. Unchanged here, no patch.
+5. Own work, GPL-3.0-or-later or 0BSD per file header: all other rtl/, fw/, tools/. sdram_slow.v is written after this project's zx81/rtl/sdram32.v (GPL-2.0-or-later). The QOA decoder follows the QOA 1.1 specification (CC0).
+
+How the commits are known: the development tree pins these submodules at those commits (git submodule status); I fetched each commit and applied the shipped mcu_spi_audio.v.delta and sd_card_audio.v.delta with the same apply_delta rule as shared/fetch.py: the results have exactly the SHA-256 in mistle.sha256 (4b5f659b... and 7f2b8543...). That confirms the content, not that no other commit has the same file.
+
+Deltas are additions-only per the licence rule (origin text is not reproduced; lines removed appear only as positions). Format and applier: see arcade/origin.txt; apply_delta.py is in this folder: python3 -I apply_delta.py ORIGIN_CHECKOUT DELTA. Paths in the deltas are origin paths (src/misc/...); the built files are copies renamed (mcu_spi_audio.v, sd_card_audio.v) with module names changed inside the delta.
+Verification: applying each delta to a fresh checkout of its commit gives files byte-identical to the shipped rtl/sd_rw.v and to the build outputs rtl/sd_card_audio.v and rtl/mcu_spi_audio.v (diff -r, OK). `git apply --check` is not applicable to a delta.
+There is no patch for the rest of the core because it is not a modification of any one project; see changes.md for what we added.

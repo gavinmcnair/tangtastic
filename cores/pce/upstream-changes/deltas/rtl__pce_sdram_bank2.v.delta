@@ -1,0 +1,173 @@
+@ 7 9 3
+//   bank 1  the ROM above 2 MB, reached through bank 0's slot (ROM and sdcw
+//           addresses have a 20th bit). The second client port, wram, still
+//           refreshes it; in this project's top it makes no accesses.
+@ 21 21 17
+// Pin timing, after MiSTer's TurboGrafx16 sdram.v (the method, not its
+// numbers: its memory is another chip):
+//   * the chip's clock is made by the top with an output DDR cell as clk
+//     inverted, so the chip's edge is in the middle of the cycle in which
+//     address, command, mask and write data are valid, and clock and data leave
+//     the FPGA through the same kind of cell;
+//   * every register that drives or samples an SDRAM pin is a plain flip-flop
+//     that Gowin places in the pin's I/O cell (command, address, bank, mask,
+//     data out, data output enable, data in);
+//   * read data is sampled on every rising edge of clk and taken RD_EDGE edges
+//     after the edge that launched READ;
+//   * burst length 1. A ROM read is two READ commands two cycles apart (the
+//     second precharges), so after each word the chip lets go of the bus and
+//     nothing else drives it until after the sample. With a burst of 2, as
+//     before, the second word replaced the first just as it was sampled if the
+//     real delays are shorter than Gowin's.
+//
+@ 27 28 2
+// A ROM read returns two words: rom_dout2 is the other word of the pair
+// (address bit 0 inverted), two cycles after rom_dout.
+@ 40 41 5
+    parameter RAM_CLOCK_SPEED = 78_000_000,
+    // Edges of clk from the one that launches READ to the one whose sample is
+    // its word: 3 with the chip clock inverted. 2 and 4 exist for
+    // other chip clock phases and so that the simulation can show them fail.
+    parameter integer RD_EDGE = 3
+@ 46 48 2
+    // ROM client: banks 0 and 1 (address bit 19).
+    input  wire [19:0] rom_addr,
+@ 50 51 1
+    output wire [31:0] rom_dout2,  // second word of the pair
+@ 56 57 1
+    // SD write client: banks 0 and 1, always a write. Arbitrated here inside the
+@ 59 60 1
+    input  wire [19:0] sdcw_addr,
+@ 123 124 1
+localparam BURST_LENGTH   = 3'b000;  // burst of 1
+@ 138 139 2
+                 PORT_REFRESH = 3'd3, PORT_ROMW = 3'd4,
+                 PORT_ROM2 = 3'd5;  // the second word of a ROM read
+@ 191 191 4
+// The CAS stage, declared here because the refresh schedulers watch it.
+reg [2:0]            cas1_port, cas2_port;
+reg [1:0]            cas_ba, cas2_ba;
+
+@ 206 207 1
+    .allow(1'b1),   // no client here: refresh as soon as it is due
+@ 217 217 1
+reg                 bank_hi0;     // this slot 0 access is in bank 1
+@ 230 230 1
+        bank_hi0    <= rom_addr[19];
+@ 239 239 1
+        bank_hi0    <= sdcw_addr[19];
+@ 244 244 1
+        bank_hi0    <= 1'b0;
+@ 268 273 8
+// Write-after-read spacing, so that the chip and the FPGA never drive DQ at
+// the same time. A read launched on edge R (3 edges after its ACTIVE) has the
+// bus until the chip edge R+3.5 plus tHZ. A write may not be activated until
+// WR_AFTER_RD + 1 edges after the read's ACTIVE, so its data is driven on edge
+// R + WR_AFTER_RD + 1 at the earliest: more than a whole cycle of margin.
+localparam [2:0] WR_AFTER_RD = 3'd5;
+reg [2:0] rd_block;
+wire      writeblocked = |rd_block;
+@ 282 284 0
+@ 301 304 20
+// Data pins: output, output enable and input register of each pin belong in its
+// I/O cell. Neither has a reset or a clock enable (the three share the cell's
+// control signals), and each pin has its own output enable register
+// (syn_preserve keeps the 32 from being merged into one in the fabric).
+// dq_oen is the cell's OEN itself (1 = not driving), so nothing sits between
+// register and pad. It has no initial value: with one, Gowin 1.9.11 leaves
+// the registers in the fabric. They are all 1 from the first clock edge on.
+wire       write_now = !init && (cas1_port != PORT_NONE) && cas_wr;
+reg [31:0] dq_out /* synthesis syn_preserve = 1 */;
+reg [31:0] dq_oen /* synthesis syn_preserve = 1 */;
+always @(posedge clk) begin
+    dq_out <= cas_wdata;
+    dq_oen <= {32{~write_now}};
+end
+genvar dqi;
+generate
+    for (dqi = 0; dqi < 32; dqi = dqi + 1) begin : dq_pin
+        assign sd_data[dqi] = dq_oen[dqi] ? 1'bz : dq_out[dqi];
+    end
+endgenerate
+@ 305 306 1
+// keeps DQM low one cycle after a READ
+@ 307 307 9
+
+// The second READ of a ROM read, two cycles after the first, to the same row.
+// Two things are kept off the command bus for it: an ACTIVE whose own CAS
+// command would fall on the same edge (rd2_first: the first READ is one edge
+// away), and an ACTIVE on the edge of the second READ itself (rd2_s2).
+reg       rd2_s1, rd2_s2;
+reg [7:0] rd2_col;
+reg [1:0] rd2_ba;
+wire      rd2_first = (ras2_port == PORT_ROM) && !ras_wr;
+@ 325 327 1
+        rd_block        <= 3'd0;
+@ 332 332 1
+        rd2_s1 <= 1'b0; rd2_s2 <= 1'b0;
+@ 334 335 1
+        if (rd_block != 3'd0) rd_block <= rd_block - 3'd1;
+@ 375 380 5
+            if (ras1_port == PORT_NONE && cas1_port == PORT_NONE &&
+                !rd2_first && !rd2_s2) begin
+                if (bank_req0 && bankready0 && (!bank_hi0 || bankready1) &&
+                    !(writeblocked && bank_we0)) begin
+                    if (!bank_we0) rd_block <= WR_AFTER_RD;
+@ 385 386 2
+                    if (bank_hi0) bankbusy1 <= BANK_DELAY[4:0];
+                    ras_ba    <= {1'b0, bank_hi0};
+@ 395 396 1
+                    sd_ba     <= {1'b0, bank_hi0};
+@ 397 398 1
+                    if (!bank_we1) rd_block <= WR_AFTER_RD;
+@ 413 414 2
+            // Prepare CAS: column with A10 set = auto-precharge, except for
+            // the first of a ROM read's two READs.
+@ 415 416 1
+                cas_addr <= {~rd2_first, {(RAS_WIDTH-CAS_WIDTH-1){1'b0}}, ras_col};
+@ 429 430 3
+                    // a write from slot 0 keeps that slot busy, whichever
+                    // bank it went to
+                    bankbusy0 <= (cas1_port != PORT_WRAM) ? BANK_WRITE_DELAY[4:0] : bankbusy0;
+@ 431 433 0
+@ 448 448 16
+            rd2_s1 <= (cas1_port == PORT_ROM) && !cas_wr;
+            rd2_s2 <= rd2_s1;
+            if (cas1_port == PORT_ROM && !cas_wr) begin
+                rd2_col <= {cas_addr[CAS_WIDTH-1:1], ~cas_addr[0]};
+                rd2_ba  <= cas_ba;
+            end
+            if (rd2_s2) begin
+                sd_cmd       <= CMD_READ;
+                sd_addr      <= {1'b1, {(RAS_WIDTH-CAS_WIDTH-1){1'b0}}, rd2_col};
+                sd_ba        <= rd2_ba;
+                sd_dqm       <= 4'h0;
+                dqm_extend_r <= 1'b1;
+                cas2_port    <= PORT_ROM2;
+                cas2_ba      <= rd2_ba;
+            end
+
+@ 459 459 8
+// Which access sd_data_q holds the first word of. cas2_port is loaded on the
+// edge that launches the command, so mask2_port, latch1_port, latch2_port and
+// latch3_port are loaded 1, 2, 3 and 4 edges after it. rd_pre is the stage one
+// edge before the sample (the acknowledge leaves with the sample), rd_cur the
+// stage of the sample itself.
+wire [2:0] rd_pre = (RD_EDGE == 2) ? mask2_port  : (RD_EDGE == 4) ? latch2_port : latch1_port;
+wire [2:0] rd_cur = (RD_EDGE == 2) ? latch1_port : (RD_EDGE == 4) ? latch3_port : latch2_port;
+
+@ 461 463 2
+assign rom_dout  = (rd_cur == PORT_ROM)  ? sd_data_q : rom_dout_r;
+assign wram_dout = (rd_cur == PORT_WRAM) ? sd_data_q : wram_dout_r;
+@ 493 494 1
+        case (rd_pre)
+@ 500 501 1
+        case (rd_cur)
+@ 506 508 2
+        // the ROM read's second word, two cycles after the first
+        if (rd_cur == PORT_ROM2) rom_dout2_r <= sd_data_q;
+@ 564 565 4
+// Early enough that a forced refresh has completed before the next one falls
+// due. (Upstream used 4: the completion then cleared the new request, and with
+// no opportunity in between only every second refresh happened.)
+localparam integer FORCE_TIME = TICKS_PER_REFRESH - 32;

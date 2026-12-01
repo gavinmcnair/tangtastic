@@ -1,0 +1,40 @@
+Game Boy / Game Boy Color core: origin
+======================================
+Main origin       : https://github.com/LakoMoor/open-pocket-gbc  (the MiSTer Game Boy core adapted to Gowin;
+                    itself derived from https://github.com/MiSTer-devel/Gameboy_MiSTer)
+Commit we started from : 865574cf0c5d9c5dfb2b850a8019dd04cab8979f
+Licence           : GPL-3.0 (LICENSE at the origin's root, verified in the fetched tree).
+                    Parts inside it: SameBoy boot ROMs (MIT), hdl-util/hdmi (MIT / Apache-2.0).
+How the commit is known : cores/gb/README.md "Where it comes from" (865574cf0c5d); cores/gb/tools/fetch_upstream.sh
+                    (OPGBC_REV=865574cf0c5d9c5dfb2b850a8019dd04cab8979f); cores/gb/vendor/files.txt + MANIFEST.sha256 (file hashes
+                    of what was taken). Fetched with `git fetch --depth 1`; full hash matches.
+
+Second and third origins (NOT in the main patch)
+  MiSTle-Dev/MiSTeryNano  6c641e48691e21371f2e514087345b56ba7c8ce4   sector_dpram.v, used unchanged
+  MiSTle-Dev/NanoMig      55628ba7a0ad6c30bd726a732319fb60f2f774ea   mcu_spi.v, sd_card.v, sd_rw.v, sdcmd_ctrl.v;
+                          sd_card.v is changed by us (two added lines)
+  Source: cores/gb/tools/fetch_upstream.sh. Both repositories have no LICENSE file at their root, and sd_card.v carries
+  no licence notice (checked in the fetched NanoMig tree: only a README, no LICENSE). So for sd_card.v only our own new
+  lines are given, in the repository's delta format: sd_card.v.delta (0-based "@ first end count" blocks; lines first..end-1
+  of NanoMig's file are replaced by the count lines that follow). Checked: applying it to NanoMig's file at that commit
+  gives the same file that our patches/sd_card.patch gives.
+
+Main patch layout
+-----------------
+gb-since-865574cf0c5d.patch is a normal unified diff (git diff, a/ b/ prefixes, -U3, paths relative to the open-pocket-gbc root).
+ - Our changes to open-pocket-gbc files stay at their own paths: rtl/gb/{cart,gb,timer,video}.v, rtl/gb/mappers/{mappers,mbc1,mbc2,mbc3,mbc5}.v,
+   rtl/gb/mappers/rocket.sv, rtl/sys/memsys.sv, rtl/gb_port/gb_rams.sv  (the content of cores/gb/patches/{zz_declaration_order,rocket,gb_rams}.patch).
+ - Replacements: rtl/hdmi/tmds_channel.sv is rewritten by our rtl/tmds_channel.sv; rtl/gb/sprites_extra.v is replaced by our
+   rtl/sprites_extra_off.v (stub), and rtl/gb/sprites_extra_store.v is deleted (our core does not use it).
+ - Files that are ours alone are added under port/ (mirror of cores/gb/): port/rtl/*, port/config.xml, port/gb.cst, port/gb.sdc,
+   port/gb480.sdc, port/build.sh, port/build.tcl, port/tools/*, port/vendor/files.txt, port/vendor/MANIFEST.sha256.
+ - Left out: README.md, LICENSE, LICENCES.md, .gitignore; licences/ (copies of other people's licence texts); vendor/opgbc/LICENSE
+   (the origin's own file); the simulation benches (sim/) which the this repositorysitory does not ship; patches/ itself.
+ - Binary files: none in the shipped core.
+ - The build also runs tools/fix_netlist.py over the origin's generated rtl/gen/GBse.v and rtl/gen/gbc_snd.v; the outputs are
+   build products and are not in the patch.
+
+Verification
+------------
+`git apply --check -p1` on a copy of the origin tree at the commit: OK; `git apply` then succeeds (41 files: 14 modified,
+1 deleted, 26 new). git reported one trailing-whitespace warning (a line in our added code), no error.

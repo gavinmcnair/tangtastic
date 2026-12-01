@@ -1,0 +1,2 @@
+@ 130 131 1
+) /* synthesis syn_romstyle = "logic" */; // tang-sms: no block ROM, so that sms.sdc covers every Z80 path

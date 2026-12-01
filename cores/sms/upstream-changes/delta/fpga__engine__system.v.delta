@@ -1,0 +1,20 @@
+@ 234 244 4
+   // tang-sms: Game Genie removed
+   assign GENIE = 1'b0;
+   assign GENIE_DO = 8'h00;
+   assign GG_AVAIL = 1'b0;
+@ 300 327 5
+   // tang-sms: second VDP (System E arcade) removed
+   assign vdp2_D_out = 8'h00;
+   assign vdp2_IRQ_n = 1'b1;
+   assign vdp2_color = 12'h000;
+   assign vdp2_y1 = 1'b0;
+@ 339 349 3
+   // tang-sms: second PSG (System E arcade) removed
+   assign PSG2_outL = 11'd0;
+   assign PSG2_outR = 11'd0;
+@ 437 447 2
+   // tang-sms: boot ROM and arcade decryption removed (no BIOS is used)
+   assign key_a = 13'd0;
+@ 484 488 1
+   assign irom_D_out = rom_do;

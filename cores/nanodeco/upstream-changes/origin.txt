@@ -1,0 +1,17 @@
+Core: nanodeco
+
+Origin 1 (main): https://github.com/danboid/nanodeco
+  Commit: 7610d3471939fc5fb78e21a01dbd6e9b787941b9
+  Licence: GPL-3.0 (LICENSE at the repository root). Normal diff supplied: nanodeco-since-7610d3471939.patch
+  How known: pinned in the public shared/fetch.py (CLONES['nanodeco']) and cores/nanodeco/README.md; the development LICENCES.md names the same full hash (commit dated 2026-11-28). Fetched exactly that commit.
+
+Origin 2: https://github.com/jotego/jtcores
+  Commit: 3d9e0db6ea7dfbd69b46976a2321387ba4b2cda7 (full hash from the development LICENCES.md; fetched and checked)
+  Licence: GPL-3.0 (LICENSE at root; file headers GPL-3.0-or-later). Normal diff supplied: nanodeco-jtcores-since-3d9e0db6ea7d.patch (three small files).
+  Submodule content used from jtcores' own submodules (not in a plain clone), pinned in the development LICENCES.md: jt12 efa4068a12c9771643fb98bcaaea58c860f5b000, jt49 6f1247fe0282a70c86ea2b4d8aa901f5332c94db, jtopl ff18c4718487fa35889d870b8e3bbaa7dc2ff46f, fx68k (jtfpga) 1217ab8dc600de070c6adb71ea6fe69de8855362. These are shipped unchanged (not patched) and are not in any patch.
+
+Patch contents:
+ - nanodeco-since-7610d3471939.patch (paths relative to the danboid/nanodeco root): modifies gen/fx68kAlu.sv, gen/jt8051_dict.vh, src/nd_rom9.v (the shipped patches/ files applied with patch --binary; fx68kAlu.sv has mixed CRLF); adds our files under cores/nanodeco/: rtl/*, tools/*, config/nanodeco.xml, nanodeco.cst/.sdc, build.sh, mistle.sha256, vendor/porting/companion_rom_loader.v.
+ - Not in the patches: vendor/jtcores/* (verbatim jtcores/submodule copies), vendor/mistle/* (MiSTle-Dev SD-card/SPI files, no licence text; fetched by hash), generated gen/ files (made by tools/pack_ucode.py and make_config.py), README.md/LICENSE/LICENCES.md. No binary files.
+ - Caveat: pack_ucode.py produces replacements for upstream gen/*.uc and *.vh files at build time (see changes.md); jt8051_dict.vh.patch applies cleanly to upstream's file, but the build applies it after our generated files overlay upstream's, so the shipped build's final jt8051_dict.vh may differ from "upstream + patch". I did not run the build.
+Verification: git apply --check on fresh copies of both origin trees at those commits (jtcores checked against a copy holding the three files): OK for both.

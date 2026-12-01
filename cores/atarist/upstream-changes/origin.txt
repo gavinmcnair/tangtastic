@@ -1,0 +1,8 @@
+Core: atarist
+Origin: https://github.com/MiSTle-Dev/MiSTeryNano
+Release used: v1.2.10 (asset atarist.bin, SHA-256 2e066676093078fa5ad857bfa2b485c0b22fdb3ddda4a7154b4d292cd9af509f)
+Tag commit (lightweight tag, from git ls-remote): 9acd83ed9a590cd4fa1945d253d844aa9e61dc7e
+Licence: none (the repository has no licence file).
+How known: public server/make_folder.py pins release v1.2.10 and the SHA-256. The development note says "the release it came from is not recorded here" and the file predates 2026-11-25, so the match of binary to tag rests on the pinned hash only; I did not download or hash the asset.
+A source checkout (submodule, not shipped) sits at 6c641e48691e21371f2e514087345b56ba7c8ce4 (2026-11-10), used only for shared SD-card/SPI source files by other cores.
+No patch: we do not modify this core.

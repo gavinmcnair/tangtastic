@@ -1,0 +1,11 @@
+Macintosh Plus core (mac)
+
+ORIGIN
+  Repository : https://github.com/MiSTle-Dev/NanoMac
+  Release    : v1.3   (file nanomac.fs)
+  Commit     : ca607b651141ee866be39f2900051fbad618847f   (what the tag v1.3 resolves to; git ls-remote --tags, checked fresh)
+  Licence    : NONE: the repository has no licence file at that commit (checked: no LICENSE in the tree). All rights stay with the authors; nothing of the origin is copied into our deliverables.
+  How known  : Our notes do not record the release (src core README); they record that the kept mac.fs header says Gowin V1.9.10.03, 18 Aug 2025. The public tree names NanoMac v1.3 (cores/mac/README.md, server/make_folder.py, pinned SHA-256 of the .fs). Checked here: the v1.3 release .fs downloaded afresh has the pinned SHA-256 and equals our kept mac.fs; converting it with shared/tang/tools/fs_to_bin.py gives SHA-256 8df3fe3394476f9dda11f41f3c9f3c577eb1a95375dc443e59e7f4416466880e, identical to our served boot.core. Tag v1.3 resolves to the commit above, whose date is 2025-08-18, the same day as the .fs header. That the .fs was built from exactly that commit is therefore likely, not proven.
+  Release file SHA-256 (as downloaded): 9ac23b9fc07bbd5cbb498d509606962114b877bf4cf83f799cff1a8ed66695e6
+
+OUR CHANGE TO THE SOURCE: none. The served core is the origin's released file, not rebuilt and not edited. There is no source of ours to diff, so NO PATCH was produced.

@@ -1,0 +1,58 @@
+PC Engine / TurboGrafx-16 core (pce)
+
+PRIMARY ORIGIN
+  Repository : https://github.com/terracide303/PCEHeroTN-Beta
+  Commit     : ac9872436a795dc20c84cc8b15bdc27450543e31  (2026-11-25, "README: Discord invite and Ko-fi link")
+  What we use: PCEHeroTN_RC3_source.zip in that commit (the RC3 source). The
+               patch and deltas are relative to the unpacked zip.
+  Licence    : the repository has no licence file. The zip's own LICENCES.md
+               lists only "the parts of PCEHeroTN that come with a stated
+               licence" (e.g. rtl/pce_sdram_bank2.v GPL-3.0-or-later as a port of
+               Alastair M. Robinson's controller; hdl-util hdmi MIT/Apache-2.0;
+               FPGA-Companion interface files GPL-3.0). Many of the files we
+               changed (rtl/joypad.v, rtl/pce_sdram_bank2_client.v,
+               rtl/pcehero_nano_top.v, build/constraint files) carry no licence
+               statement. Several console VHDL files are also without one.
+  How known  : our fetch script pins this commit (tools/fetch_upstream.sh) and
+               our notes name it (README.md "Choosing the base", project notes
+               2026-11-26 21:50). Checked here: the commit was fetched afresh,
+               the zip unpacked, and all 69 files listed in our
+               upstream/upstream.sha256 under pcehero/ matched byte for byte.
+
+LICENCE RULE APPLIED
+  Because the origin has no licence for the files we changed, the origin's text
+  is NOT in anything delivered. Delivered:
+    pce-since-ac9872436a79.patch   unified diff, a/ b/, -U3: ONLY new files that
+                                   were written for this project (no origin text).
+    deltas/*.delta (+ MANIFEST.txt) additions-only deltas for every file derived
+                                   from or edited in an origin file.
+  Verification: `git apply --check` of the patch on a scratch copy of the
+  unpacked zip: OK (applies cleanly; 11 new files, 1012 lines). Each delta
+  applied to its origin file reproduces our file byte for byte.
+  Note: rtl/pce_sdram_bank2.v is listed GPL-3.0-or-later in the origin's own
+  LICENCES.md, so a normal diff of it would be allowed; the file itself carries
+  no licence header, so it was handled as a delta to be safe.
+
+OTHER INPUTS OF THE BUILD (third party, used UNCHANGED, not in the patch)
+  MiSTle-Dev/NanoMig  commit 55628ba7a0ad6c30bd726a732319fb60f2f774ea
+      src/misc/mcu_spi.v, sd_card.v   (no licence file, no header)
+      src/misc/sd_rw.v, sdcmd_ctrl.v  (GPL-3.0 by origin: WangXuan95/FPGA-SDcard-Reader)
+  MiSTle-Dev/MiSTeryNano commit 6c641e48691e21371f2e514087345b56ba7c8ce4
+      src/tang/nano20k/gowin_dpb/sector_dpram.v (Gowin IP generator output)
+  Checksums are in mistle.sha256 of our public tree (5 files).
+  Also used from the origin zip unchanged: HuC6280 CPU, HuC6260/6202, PSG, HDMI
+  and the other files named by tools/prepare.sh.
+
+NEW FILE FROM OUR OWN PROJECT (in the patch, rtl/companion_rom_loader.v)
+  A module from our own porting guide (GPL-3.0-only header, "written for this
+  project"), with one declaration changed (its sector buffer in LUT RAM). It is
+  not derived from PCEHeroTN.
+
+NOT IN THE PATCH
+  Files the origin zip holds that our build does not use (its own SD stack,
+  first SDRAM controller, JTAG capture, flash reader, DB9/BL616 links) are left
+  alone, not deleted. Our shell scripts (build.sh, tools/prepare.sh,
+  fetch_upstream.sh, gowin_slot.sh, make_deploy.sh) and tools/ppm2png.py are
+  tied to this project's folder layout or to simulation and are not included;
+  our existing patches/*.patch (same changes in patch form) are superseded by
+  this patch and the deltas. Binary files: none.

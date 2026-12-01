@@ -1,0 +1,32 @@
+bbc - origin
+
+Repository : https://github.com/hoglet67/BeebFpga   (branch "dev", 2026-11-11)
+Commit     : 9b73fea2c7b29c65ee727af795095e0a6cdfedfd
+How known  : cores/bbc/README.md "Where it comes from" (9b73fea2c7b2) and the full hash, with the comment "branch dev, 2026-11-11: the
+             commit the Tang Nano 20K multiboot release builds (49c63cc) plus a fix to the real time clock's RAM", in cores/bbc/setup.sh
+             (COMMIT=...). The full hash was fetched afresh and rev-parse HEAD matched.
+Licence    : mixed. The repository has no licence file at its root (only AtomBusMon/LICENSE.txt for that sub-project). Several files allow
+             non-commercial use only, others state nothing; the ROMs (roms/) are Acorn's and others'. Therefore the patch is ADDITIONS-ONLY.
+
+Patch: bbc-since-9b73fea2c7b2.patch  (+ apply_delta.py)
+  - Format "delta-v1": only our own lines, with the positions they replace in the origin file; none of the origin's own lines. Read the
+    header of the patch file; apply with
+        python3 -I apply_delta.py bbc-since-9b73fea2c7b2.patch <origin checkout> <new empty output folder>
+  - Origin files changed in place (3, the patches of tools/patch_upstream.sh, applied here with the same `patch -F0`):
+      src/common/TMS5220.vhd (patches/tms5220-full-fifo.patch), src/common/sn76489.vhd (sn76489-better-sound.patch),
+      src/common/bbc_micro_core.vhd (bbc_micro_core-better-sound.patch). The origin itself stays unchanged in our build; the build takes
+      patched copies from gen/.
+  - Derived from origin files (records "=== derive"; only our lines are in the patch):
+      port/rtl/bbc_tang_top.vhd  from src/gowin/tang20k/src/bbc_micro_tang20k.vhd
+      port/rtl/bbc_mem.vhd       from src/gowin/tang20k/src/mem_tang_20k.vhd
+      port/bbc.sdc               from src/gowin/tang20k/tang20k_nodebugger_pitube/src/board_timings.sdc
+      port/bbc.cst               from src/gowin/tang20k/tang20klcd/src/bbc_micro_tang20k.cst
+    (CRLF in the origin is read as LF.)
+  - New, in a folder port/ that holds our folder layout: port/rtl/* (14 Verilog/VHDL files and the sound tables sound_*.hex/.mem),
+    port/build.sh, build.tcl, setup.sh, config.xml, port/tools/*.
+  - Not in the patch, on purpose: README.md, LICENSE, LICENCES.md, .gitignore (overlay); patches/*.patch (same changes, already applied);
+    the generated gen/ files (beeb_roms.bin from the origin's own ROM script). Binary files: none.
+  - Third-party files our build.tcl uses and that are not in this patch: mcu_spi.v, sd_card.v, sd_rw.v, sdcmd_ctrl.v, sector_dpram.v
+    (MiSTle-Dev MiSTeryNano/NanoMig; fetched by shared/fetch.py).
+  - Verification: apply_delta.py run on a fresh checkout of the origin at 9b73fea2c7b2 gives a tree in which all 778 text files of the target
+    tree (origin files included) are byte for byte identical (0 mismatches). (git apply is not applicable to this format.)

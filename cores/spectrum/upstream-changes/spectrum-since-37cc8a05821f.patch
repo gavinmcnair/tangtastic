@@ -1,0 +1,6835 @@
+# tangtastic additions-only patch, format "delta-v1". It holds none of the origin's own
+# lines. Apply with apply_delta.py (same folder). For each file:
+#   "=== modify PATH": blocks "@ FIRST END COUNT" then COUNT lines that replace lines
+#     FIRST..END-1 (0-based) of the origin file; FIRST==END is a pure insertion
+#   "=== new PATH COUNT": our whole new file, COUNT lines follow
+#   "=== derive PATH FROM": a new file made from the origin file FROM (CRLF read as LF) with the
+#     same blocks, ending with "=== end"
+# (the same block form shared/fetch.py apply_delta uses)
+=== modify build.sh
+@ 0 8 29
+#!/bin/sh
+# Builds the core with Gowin, checks it and fills deploy/ (a .candidate).
+# Touches no hardware.
+# The simulations are separate: sim/run.sh (tapes), sim/sound_test.sh (sound).
+set -eu
+cd "$(dirname "$0")"
+tools/gowin_build.sh
+if grep -E "^ERROR|Cannot open file|can.t open file" out/build.log; then exit 1; fi
+if grep EX3638 out/build.log | grep -E "'(fl_|trap|sdram_dout|osd_sound|snd_|audio)"; then
+    echo "FAIL: a new signal is used before it is declared" >&2; exit 1; fi
+grep -q "^set JTAG regular_io = false" impl/pnr/device.cfg ||
+    { echo "FAIL: the JTAG pins are not left as JTAG" >&2; exit 1; }
+python3 -I ../../shared/tang/tools/fs_to_bin.py impl/pnr/zxspectrum_nano20k.fs out/spectrum.unchecked.bin
+cmp out/spectrum.unchecked.bin impl/pnr/zxspectrum_nano20k.bin ||
+    { echo "FAIL: fs_to_bin.py differs from Gowin's .bin" >&2; exit 1; }
+size=$(wc -c < out/spectrum.unchecked.bin | tr -d ' ')
+[ "$size" -le 913408 ] || { echo "FAIL: $size bytes" >&2; exit 1; }
+cp impl/pnr/zxspectrum_nano20k.rpt.txt out/resources.rpt.txt
+cp impl/pnr/zxspectrum_nano20k_tr_content.html out/timing.html
+cp impl/pnr/device.cfg out/device.cfg
+python3 -I tools/check_timing.py out/timing.html
+cp out/spectrum.unchecked.bin out/spectrum.bin
+mkdir -p "deploy/ZX Spectrum"
+# a candidate: boot.core beside it stays the published core until somebody
+# publishes this one
+cp out/spectrum.bin "deploy/ZX Spectrum/boot.core.candidate"
+cp LICENCES.md "deploy/ZX Spectrum/LICENCES.txt"
+echo "deploy/ZX Spectrum/boot.core.candidate: $size bytes"
+shasum -a 256 "deploy/ZX Spectrum/boot.core.candidate"
+=== end
+=== modify build.tcl
+@ 0 0 1
+# upstream's build.tcl (MiSTle zx-spectrum v1.1.1) with this folder's sources
+@ 7 7 2
+# the patched copy of upstream/src (tools/prepare.sh)
+set src gen/src
+@ 11 15 4
+    add_file "$src/nano20k/config.vh"
+    add_file -type verilog "$src/zxspectrum.sv"
+    add_file -type cst "$src/nano20k/zxspectrum.cst"
+    add_file -type sdc "spectrum.sdc"
+@ 21 27 6
+add_file -type vhdl "$src/T80/T80pa.vhd"
+add_file -type vhdl "$src/T80/T80.vhd"
+add_file -type vhdl "$src/T80/T80_MCode.vhd"
+add_file -type vhdl "$src/T80/T80_Reg.vhd"
+add_file -type vhdl "$src/T80/T80_ALU.vhd"
+add_file -type vhdl "$src/T80/T80_Pack.vhd"
+@ 28 33 8
+add_file -type verilog "$src/sdram.sv"
+add_file -type verilog "$src/ula.sv"
+add_file -type verilog "$src/fast_load.v"
+add_file -type verilog "$src/sound.v"
+add_file -type verilog "$src/sound_fx.v"
+add_file -type verilog "$src/keyboard.sv"
+add_file -type verilog "$src/scandoubler.v"
+add_file -type verilog "$src/video_analyzer.v"
+@ 34 43 9
+add_file -type verilog "$src/mistle/companion.v"
+add_file -type verilog "$src/mistle/mcu_spi.v"
+add_file -type verilog "$src/mistle/hid.v"
+add_file -type verilog "$src/mistle/sysctrl.v"
+add_file -type verilog "$src/mistle/osd_u8g2.v"
+add_file -type verilog "$src/mistle/sd_card.v"
+add_file -type verilog "$src/mistle/sd_rw.v"
+add_file -type verilog "$src/mistle/sdcmd_ctrl.v"
+add_file -type verilog "$src/mistle/ws2812.v"
+@ 44 54 10
+add_file -type verilog "$src/hdmi/audio_clock_regeneration_packet.sv"
+add_file -type verilog "$src/hdmi/audio_info_frame.sv"
+add_file -type verilog "$src/hdmi/audio_sample_packet.sv"
+add_file -type verilog "$src/hdmi/auxiliary_video_information_info_frame.sv"
+add_file -type verilog "$src/hdmi/hdmi.sv"
+add_file -type verilog "$src/hdmi/packet_assembler.sv"
+add_file -type verilog "$src/hdmi/packet_picker.sv"
+add_file -type verilog "$src/hdmi/serializer.sv"
+add_file -type verilog "$src/hdmi/source_product_description_info_frame.sv"
+add_file -type verilog "$src/hdmi/tmds_channel.sv"
+=== end
+=== modify src/keyboard.sv
+@ 60 60 9
+// see "PC keys" below
+reg       pc_shift = 0;          // left Shift: a PC-style shifted character
+reg       sym_held = 0;          // Right Shift or Ctrl held: SYMBOL SHIFT stays down
+reg       combo = 0;
+reg       combo_caps = 0;
+reg [6:0] combo_code = 0;
+reg [5:0] combo_at = 0;
+reg [3:0] arrows = 0;       // left, down, up, right held: each its own key, so diagonals work
+
+@ 76 76 31
+reg [3:0] arrows_n;
+always @* begin
+	arrows_n = arrows;
+	case(code)
+		7'h50: arrows_n[0] = ~release_btn;
+		7'h51: arrows_n[1] = ~release_btn;
+		7'h52: arrows_n[2] = ~release_btn;
+		7'h4f: arrows_n[3] = ~release_btn;
+		default: ;
+	endcase
+end
+
+reg       pc_hit, pc_caps;
+reg [5:0] pc_at;        // {row, bit}
+always @* begin
+	pc_hit = 1'b1; pc_caps = 1'b0; pc_at = 6'd0;
+	case(code)
+		7'h2a: begin pc_caps = 1'b1; pc_at = {3'd4,3'd0}; end       // Backspace: DELETE
+		7'h29: begin pc_caps = 1'b1; pc_at = {3'd7,3'd0}; end       // Escape: BREAK
+		7'h1f: begin pc_hit = pc_shift; pc_at = {3'd5,3'd0}; end    // Shift 2: "
+		7'h34: pc_at = pc_shift ? {3'd3,3'd1} : {3'd4,3'd3};        // ' and @
+		7'h33: pc_at = pc_shift ? {3'd0,3'd1} : {3'd5,3'd1};        // ; and :
+		7'h36: pc_at = pc_shift ? {3'd2,3'd3} : {3'd7,3'd3};        // , and <
+		7'h37: pc_at = pc_shift ? {3'd2,3'd4} : {3'd7,3'd2};        // . and >
+		7'h38: pc_at = pc_shift ? {3'd0,3'd3} : {3'd0,3'd4};        // / and ?
+		7'h2d: pc_at = pc_shift ? {3'd4,3'd0} : {3'd6,3'd3};        // - and _
+		7'h2e: pc_at = pc_shift ? {3'd6,3'd2} : {3'd6,3'd1};        // = and +
+		default: pc_hit = 1'b0;
+	endcase
+end
+
+@ 113 114 1
+			7'h6d : keys[7][1] <= release_btn; // Right shift (SYMBOL SHIFT; the left one is CAPS SHIFT)
+@ 249 249 36
+
+		// PC keys with no key of their own on the machine (US/UK keyboard
+		// codes). Backspace and Escape press Caps Shift with a key,
+		// punctuation presses Symbol Shift with one. One at a time; Caps
+		// Shift is lifted while Symbol Shift is used for a shifted character.
+		if(code == 7'h69) pc_shift <= ~release_btn;
+		if(code == 7'h68 || code == 7'h6d) sym_held <= ~release_btn;
+		if(!release_btn && pc_hit) begin
+			combo <= 1'b1; combo_code <= code; combo_at <= pc_at; combo_caps <= pc_caps;
+			keys[0][0] <= ~pc_caps;
+			if(!pc_caps) keys[7][1] <= 1'b0;
+			if(code == 7'h1f) keys[3][1] <= 1'b1;
+			keys[pc_at[5:3]][pc_at[2:0]] <= 1'b0;
+		end
+		if(release_btn && combo && code == combo_code) begin
+			combo <= 1'b0;
+			keys[combo_at[5:3]][combo_at[2:0]] <= 1'b1;
+			if(!combo_caps) keys[7][1] <= ~sym_held;
+			keys[0][0] <= ~pc_shift;
+		end
+
+		// Cursor keys: CAPS SHIFT with 5 (left), 6 (down), 7 (up), 8 (right),
+		// each held on its own. CAPS SHIFT stays down while any arrow, the left
+		// Shift key or a CAPS combination is held.
+		if(code == 7'h50 || code == 7'h51 || code == 7'h52 || code == 7'h4f || arrows != 4'd0) begin
+			arrows <= arrows_n;
+			case(code)
+				7'h50: keys[3][4] <= release_btn;
+				7'h51: keys[4][4] <= release_btn;
+				7'h52: keys[4][3] <= release_btn;
+				7'h4f: keys[4][2] <= release_btn;
+				default: ;
+			endcase
+			keys[0][0] <= ~(((code == 7'h69) ? ~release_btn : pc_shift)
+					| (arrows_n != 4'd0) | (combo & combo_caps));
+		end
+=== end
+=== modify src/mistle/companion.v
+@ 23 23 11
+
+    // "Loading: Fast" (rtl/fast_load.v)
+    output	 osd_fast_load,
+    // "Sound: Original | Clean | Rich" (rtl/sound.v)
+    output [2:0] osd_sound,
+    input	 trap,           // the ROM's block loader is being stood in for
+    input	 trap_pop,       // it has read a byte
+    output	 tape_armed,     // a block can be taken
+    output	 trap_valid,
+    output	 trap_end,
+    output reg [7:0] trap_byte,
+@ 143 143 2
+  .system_fast_load(osd_fast_load),
+  .system_sound(osd_sound),
+@ 228 228 11
+
+// "Loading: Fast": the block goes straight to memory. All of it is idle while
+// the setting is Slow; the tape itself plays as upstream plays it.
+reg	   trap_old = 1'b0;
+reg	   trap_taken = 1'b0;    // the routine has been given a block
+reg	   trap_done = 1'b0;     // the player has passed that block's last byte
+reg	   trap_ready = 1'b0;    // trap_byte is the next one
+reg	   trap_drain = 1'b0;    // the routine left early: pass over the rest
+wire	   trap_grab;            // take the block that is about to play
+wire	   trap_want;            // fetch another byte from the file
+wire	   tape_dry;             // nothing left to fetch
+@ 361 361 4
+   end else if(trap_grab) begin
+      // the block goes straight to memory instead
+      pulse_type <= PULSE_TYPE_NONE;
+      tap_request_next_data_byte <= 1'b0;
+@ 541 542 2
+	       (tap_fifo_rd_state == 3 &&
+		(tap_request_next_data_byte || trap_want))) begin
+@ 551 551 9
+
+      // a block taken by the routine that has no more bytes to give, or whose
+      // file ends in the middle
+      if((trap_taken || trap_drain) && tap_fifo_rd_state == 3 &&
+	 !tap_fifo_out_strobe && (tap_chunk_len == 16'd0 || tape_dry))
+	tap_fifo_rd_state <= 4;
+      if(osd_fast_load && tape_dry && !tap_fifo_out_strobe &&
+	 (tap_fifo_rd_state == 1 || tap_fifo_rd_state == 2))
+	tap_fifo_rd_state <= 0;	   // a cut-off block header
+@ 701 701 63
+// ------------------- the block loader's view of the tape ---------------------
+assign tape_dry = tap_fifo_wr_state == 8'd0 && !tap_fifo_data_available;
+
+// a block can be taken if none of its data has been played yet
+assign tape_armed = trap_drain ||
+	((tap_fifo_wr_state != 8'd0 || tap_fifo_data_available ||
+	  pulse_type == PULSE_TYPE_PILOT) &&
+	 (pulse_type == PULSE_TYPE_NONE || pulse_type == PULSE_TYPE_PILOT));
+assign trap_grab = trap && !trap_taken && !trap_drain &&
+	tap_fifo_rd_state == 8'd3 && pulse_type == PULSE_TYPE_PILOT;
+assign trap_want = ((trap_taken && !trap_done && !trap_ready) ||
+		    (trap_drain && !trap_done)) && tap_chunk_len != 16'd0;
+assign trap_valid = trap_taken && trap_ready;
+assign trap_end = trap && !trap_ready &&
+	((trap_taken && (trap_done || (tape_dry && !tap_fifo_out_strobe))) ||
+	 (!trap_taken && !trap_drain && tape_dry && !tap_fifo_out_strobe &&
+	  pulse_type == PULSE_TYPE_NONE && tap_fifo_rd_state != 8'd3));
+
+always @(posedge clk) begin
+   trap_old <= trap;
+   if(reset || (image_mounted && image_size == 24'd0)) begin
+      trap_taken <= 1'b0;
+      trap_done <= 1'b0;
+      trap_ready <= 1'b0;
+      trap_drain <= 1'b0;
+   end else begin
+      if(trap_pop)
+	trap_ready <= 1'b0;
+
+      // the player's read engine has handed over a byte of the block
+      if(tap_fifo_out_strobe && tap_fifo_rd_state == 8'd3 &&
+	 (trap_taken || trap_drain)) begin
+	 if(tap_chunk_len == 16'd1) trap_done <= 1'b1;
+	 if(trap_taken) begin
+	    trap_byte <= tap_fifo_out_data;
+	    trap_ready <= 1'b1;
+	 end
+      end
+
+      // a block with nothing after its flag byte
+      if(trap_taken && tap_fifo_rd_state == 8'd3 && tap_chunk_len == 16'd0 &&
+	 !tap_fifo_out_strobe)
+	trap_done <= 1'b1;
+
+      if(trap_grab) begin
+	 trap_taken <= 1'b1;
+	 trap_done <= 1'b0;
+	 trap_ready <= 1'b1;
+	 trap_byte <= tap_chunk_pre_buffer[2];     // the flag byte
+      end
+
+      // the routine has returned
+      if(trap_old && !trap && trap_taken) begin
+	 trap_taken <= 1'b0;
+	 trap_ready <= 1'b0;
+	 trap_drain <= !trap_done && tap_fifo_rd_state == 8'd3;
+      end
+
+      if(trap_drain && (trap_done || tap_fifo_rd_state != 8'd3))
+	trap_drain <= 1'b0;
+   end
+end
+
+=== end
+=== modify src/mistle/sysctrl.v
+@ 23 23 2
+  output reg	    system_fast_load,
+  output reg [2:0]  system_sound,
+@ 72 72 2
+      system_fast_load <= 1'b1;      // default tape loading fast
+      system_sound <= 3'd0;          // default sound original
+@ 144 144 5
+                   // Value "L": Tape loading Slow(0) or Fast(1)
+                   if(id == "L") system_fast_load <= data_in[0];
+                   // Value "S": Sound Original(0), Clean(1), Wide(2),
+                   // Hollow(3), Echo(4) or Bass(5)
+                   if(id == "S") system_sound <= data_in[2:0];
+=== end
+=== modify src/mistle/zxspectrum.xml
+@ 45 45 4
+    <list label="Loading:" id="L" default="1">
+      <listentry label="Fast" value="1"/>
+      <listentry label="Slow" value="0"/>
+    </list>
+@ 49 49 8
+    <list label="Sound:" id="S" default="0">
+      <listentry label="Original" value="0"/>
+      <listentry label="Clean" value="1"/>
+      <listentry label="Wide" value="2"/>
+      <listentry label="Hollow" value="3"/>
+      <listentry label="Echo" value="4"/>
+      <listentry label="Bass" value="5"/>
+    </list>
+=== end
+=== modify src/mistle/zxspectrum_xml.hex
+@ 4 8 0
+@ 9 10 5
+00
+00
+00
+02
+ff
+@ 25 26 1
+95
+@ 27 29 2
+c9
+6e
+@ 32 32 213
+bd
+fb
+2b
+a6
+3c
+b5
+07
+47
+76
+17
+a0
+28
+64
+07
+e9
+86
+3a
+0d
+10
+20
+2e
+d0
+20
+97
+80
+96
+46
+36
+61
+8a
+34
+48
+2a
+b5
+f3
+f5
+1d
+4a
+94
+14
+d5
+8a
+e2
+de
+b8
+bc
+99
+79
+f3
+66
+89
+cf
+f7
+b9
+84
+07
+34
+56
+68
+35
+63
+d3
+b3
+09
+03
+54
+89
+4e
+85
+5a
+cf
+58
+e1
+b2
+f1
+47
+76
+3e
+1f
+c5
+af
+c6
+63
+b8
+bb
+85
+e5
+0e
+13
+67
+8a
+1c
+12
+ad
+32
+b1
+2e
+0c
+77
+64
+07
+e3
+31
+41
+aa
+27
+50
+3c
+c7
+19
+bb
+bb
+ad
+a1
+ac
+f5
+3e
+61
+f3
+11
+40
+cc
+13
+6f
+64
+fd
+b9
+b9
+05
+33
+a1
+84
+63
+d5
+07
+7d
+f9
+a0
+af
+9d
+39
+80
+d3
+6f
+40
+6a
+9e
+86
+b0
+90
+19
+9d
+83
+a5
+2b
+37
+69
+19
+3c
+18
+94
+98
+4c
+48
+f2
+f4
+b8
+b7
+81
+c0
+19
+39
+65
+51
+83
+b1
+e8
+40
+a4
+33
+76
+43
+c4
+b8
+2c
+08
+3a
+a5
+df
+10
+6d
+8b
+b8
+83
+9c
+27
+1b
+a1
+10
+84
+02
+83
+1e
+5e
+47
+88
+a3
+8a
+6c
+75
+1b
+35
+1c
+@ 33 34 28
+06
+09
+c9
+d3
+03
+84
+64
+84
+85
+15
+92
+82
+80
+7b
+4c
+0a
+87
+29
+68
+95
+20
+70
+29
+5b
+5f
+de
+d0
+a7
+@ 35 37 22
+b8
+14
+8f
+95
+8c
+1b
+ee
+ed
+50
+41
+aa
+29
+7c
+83
+ec
+28
+54
+c6
+61
+03
+d9
+4c
+@ 38 465 0
+@ 467 468 21
+4a
+e4
+16
+07
+b3
+a8
+f3
+e8
+04
+b1
+fc
+01
+bb
+65
+f0
+2f
+b5
+fa
+4e
+f7
+69
+@ 469 488 12
+22
+86
+b4
+6f
+e3
+f6
+a6
+45
+14
+bb
+21
+9d
+@ 489 503 1
+eb
+@ 504 515 3
+1a
+e0
+60
+@ 517 517 61
+61
+fe
+4f
+1a
+cf
+96
+b2
+fe
+4d
+51
+f2
+03
+e4
+96
+5e
+27
+83
+f5
+af
+14
+6b
+a5
+78
+91
+e7
+fd
+46
+a4
+78
+12
+59
+ae
+52
+f0
+60
+b8
+5e
+7e
+ed
+34
+aa
+50
+db
+d0
+2c
+75
+ee
+2d
+43
+6f
+d0
+cf
+28
+bc
+f5
+f0
+ea
+32
+7a
+d1
+43
+@ 518 518 106
+52
+8e
+a1
+bf
+e7
+a8
+0a
+90
+7c
+85
+d2
+4f
+6f
+33
+e9
+c1
+69
+ec
+2b
+6b
+a9
+9f
+12
+a7
+4d
+0d
+fb
+c5
+77
+48
+eb
+62
+ef
+66
+cc
+f1
+1d
+a3
+76
+4e
+71
+ef
+f5
+6c
+52
+2b
+69
+d5
+f5
+97
+c2
+ba
+da
+f4
+a2
+70
+da
+4f
+eb
+27
+56
+16
+e3
+82
+41
+8a
+19
+2f
+a4
+ab
+b7
+44
+63
+81
+ca
+6f
+80
+60
+76
+9d
+65
+9d
+b2
+3d
+0f
+54
+c7
+3d
+11
+47
+1e
+36
+87
+63
+36
+57
+c4
+84
+c6
+35
+90
+b9
+7a
+42
+66
+3a
+@ 519 521 118
+e6
+3b
+b7
+ae
+b7
+f3
+8e
+90
+4b
+a9
+ff
+1c
+f3
+0e
+7c
+8e
+e9
+5c
+6a
+ea
+21
+91
+6c
+03
+9f
+cb
+13
+c5
+59
+28
+87
+26
+e3
+b4
+68
+16
+8b
+d3
+54
+fa
+89
+f9
+ce
+3a
+fd
+5f
+5a
+2d
+75
+a1
+ea
+b2
+2d
+4f
+2d
+1b
+4d
+87
+50
+5c
+9e
+c6
+ea
+0b
+6d
+2d
+75
+9a
+b0
+bf
+7d
+7f
+d5
+c8
+b7
+43
+c8
+1f
+5a
+3e
+2d
+c2
+bb
+21
+ec
+b7
+64
+a3
+1b
+e4
+fb
+21
+e4
+67
+6e
+6d
+83
+fc
+d0
+5b
+d8
+55
+e1
+48
+e1
+46
+3d
+bf
+25
+69
+dc
+1d
+b5
+9b
+6d
+e7
+a4
+5c
+@ 522 560 6
+51
+af
+c5
+4d
+b9
+1d
+@ 561 572 25
+cb
+e2
+be
+9d
+ab
+38
+f2
+83
+5b
+ce
+f5
+28
+8e
+aa
+0d
+3d
+1f
+fd
+05
+2c
+bb
+58
+91
+d7
+07
+=== end
+=== modify src/zxspectrum.sv
+@ 323 324 16
+// Memory (status[12:10]) = 3: Standard 48K. The Companion has no menu entry for
+// it, and 0 would be "Standard 128K": the 7FFD paging port would then be live and a
+// 48K game that writes there by accident (Atic Atac's key scan does OUT (0xFD),0x7E,
+// address 0x7EFD) loses its memory at 0xC000-0xFFFF to an empty bank. 48K also
+// selects the 48K ROM at start.
+wire [31:0] status = 32'h0000_0C00;
+
+// declared here, above their first use: Gowin silently disconnects them otherwise
+reg  NMI;
+reg  reset;
+reg   [7:0] sdram_din;
+wire        sdram_ack;
+reg         sdram_req;
+reg         sdram_we;
+wire  [7:0] vram_dout;
+
+@ 363 363 8
+// "Loading: Fast" (rtl/fast_load.v). Declared here, ahead of every use.
+wire [2:0]  osd_sound;   // "Sound" (rtl/sound.v)
+wire	    fl_fast, fl_tape_armed, fl_trap_valid, fl_trap_end;
+wire [7:0]  fl_trap_byte;
+wire	    fl_trap, fl_trap_pop;
+wire	    fl_rom_sel, fl_port_sel;
+wire [7:0]  fl_rom_data, fl_port_data;
+
+@ 443 445 2
+	.INT_n(nINT | fl_trap),
+	.NMI_n(~NMI | fl_trap),
+@ 467 468 2
+	if(fl_port_sel) cpu_din = fl_port_data;
+	else casex({nMREQ, ~nM1 | nIORQ | nRD, fdd_sel | fdd_sel2 | plus3_fdd, mf3_port, addr[7:0]==8'h1F, portBF, gs_sel, psg_enable, ulap_sel, addr[0]})
+@ 490 492 0
+@ 563 563 2
+wire [15:0] sdram_dout;
+wire [7:0]  rom_byte = fl_rom_sel ? fl_rom_data : bsrom_dout;
+@ 564 565 1
+		    { rom_byte, rom_byte }:
+@ 615 620 0
+@ 937 938 0
+@ 1013 1013 19
+fast_load fast_load (
+    .clk(clk_sys),
+    .reset(reset),
+    .fast(fl_fast),
+    .addr(addr),
+    .m1(m1),
+    .io_rd(io_rd),
+    .tape_armed(fl_tape_armed),
+    .trap_valid(fl_trap_valid),
+    .trap_end(fl_trap_end),
+    .trap_byte(fl_trap_byte),
+    .trap(fl_trap),
+    .trap_pop(fl_trap_pop),
+    .rom_sel(fl_rom_sel),
+    .rom_data(fl_rom_data),
+    .port_sel(fl_port_sel),
+    .port_data(fl_port_data)
+);
+
+@ 1034 1034 9
+
+    .osd_fast_load(fl_fast),
+    .osd_sound(osd_sound),
+    .trap(fl_trap),
+    .trap_pop(fl_trap_pop),
+    .tape_armed(fl_tape_armed),
+    .trap_valid(fl_trap_valid),
+    .trap_end(fl_trap_end),
+    .trap_byte(fl_trap_byte),
+@ 1063 1064 0
+@ 1069 1070 1
+reg clk_audio /* verilator public */;
+@ 1071 1071 3
+// one clock long, as clk_audio falls: the improved sound's output changes then,
+// half a sample before the HDMI side takes it
+reg audio_tick /* verilator public */;
+@ 1072 1072 1
+    audio_tick <= 1'b0;
+@ 1077 1077 1
+        audio_tick <= clk_audio;
+@ 1080 1080 22
+// F12 "Sound": 0 Original (the three bits as they are, as before), 1 Clean,
+// 2 Wide, 3 Hollow, 4 Echo, 5 Bass (rtl/sound.v, rtl/sound_fx.v; 2 to 5 stereo)
+wire [15:0] snd_clean, snd_left, snd_right;
+sound sound (
+    .clk(clk_sys),
+    .tick(audio_tick),
+    .ear(ear_out),
+    .mic(mic_out),
+    .tape(tape_in),
+    .mode(osd_sound),
+    .clean(snd_clean),
+    .left(snd_left),
+    .right(snd_right)
+);
+wire snd_stereo = osd_sound >= 3'd2 && osd_sound <= 3'd5;
+wire [15:0] snd_original = { 5'd0, ear_out, mic_out, tape_in, 8'd0 };
+wire [15:0] audio_left /* verilator public */ =
+    osd_sound == 3'd1 ? snd_clean : snd_stereo ? snd_left : snd_original;
+wire [15:0] audio_right /* verilator public */ =
+    osd_sound == 3'd1 ? snd_clean : snd_stereo ? snd_right : snd_original;
+
+`ifndef VERILATOR
+@ 1082 1084 0
+@ 1086 1086 4
+wire [15:0] audio_word [1:0];       // 0 left, 1 right
+assign audio_word[0] = audio_left;
+assign audio_word[1] = audio_right;
+
+@ 1094 1095 1
+  .audio_sample_word( audio_word ),
+=== end
+=== derive spectrum.sdc src/nano20k/zxspectrum.sdc
+@ 0 5 1
+// upstream's one constraint
+@ 6 7 15
+// added here, so that the report is about real paths. Upstream leaves these to
+// the tool's 100 MHz default and reports 72 violations, all between clocks
+// that are not related:
+// the machine's clock, a fifth of the HDMI bit clock (28.35 MHz)
+create_generated_clock -name clk_sys -source [get_nets {clk_pixel_x5}] -divide_by 5 [get_pins {clkdiv_inst/CLKOUT}]
+// the SPI clock from the Pico (20 MHz); mcu_spi.v hands its bytes across
+create_clock -name clk_spi -period 50 -waveform {0 25} [get_ports {mcu_clk}]
+// the 48 kHz audio clock, made by a flip-flop and sampled as data
+create_clock -name clk_audio -period 20833 -waveform {0 10416} [get_nets {clk_audio}]
+set_clock_groups -asynchronous -group [get_clocks {clk_sys clk_hdmi}] -group [get_clocks {clk_spi}] -group [get_clocks {clk_audio}]
+// TIMING EXCEPTION (the only one): the HDMI serialisers' RESET, driven by
+// video_analyzer's vreset. Upstream's own path (its release build misses it by
+// about 0.5 ns too): the pulse comes only when the analyser first locks to, or
+// sees a change in, the machine's video timing, never during steady display.
+set_false_path -to [get_pins {hdmi/serializer/gwSer*/RESET}]
+=== end
+=== derive tools/t80_netlist.tcl build.tcl
+@ 0 55 13
+# Turns the upstream T80 (VHDL) into Gowin's Verilog simulation netlist, so
+# that Verilator can run the very processor that is built. Run from build/t80
+# (tools/netlist.sh; after zx81/tools/t80_netlist.tcl):
+#   gw_sh ../../tools/t80_netlist.tcl
+set root ../..
+set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C
+add_file $root/upstream/src/T80/T80_Pack.vhd
+add_file $root/upstream/src/T80/T80_ALU.vhd
+add_file $root/upstream/src/T80/T80_MCode.vhd
+add_file $root/upstream/src/T80/T80_Reg.vhd
+add_file $root/upstream/src/T80/T80.vhd
+add_file $root/upstream/src/T80/T80pa.vhd
+add_file $root/sim/t80_wrap.v
+@ 56 57 2
+set_option -output_base_name t80
+set_option -vhdl_std vhd2008
+@ 58 60 2
+set_option -top_module t80_wrap
+set_option -use_sspi_as_gpio 1
+@ 61 68 1
+set_option -gen_verilog_sim_netlist 1
+=== end
+=== new src/fast_load.v 78
+// "Loading: Fast" for the 48K machine. GPL-3.0-or-later, like the core.
+// Idle while the setting is Slow.
+//
+// The ROM's block loader (LD-BYTES) is stood in for: when the processor
+// fetches an instruction at its entry (0x0556, or 0x0562 for programs that do
+// the first instructions themselves) and the tape player has a block that has
+// not started to play, it is sent into a short routine (tools/trap_rom.py)
+// that exists only while it runs. The routine reads the block from two ports
+// and puts it into memory, at the machine's normal speed. Interrupts are held
+// off meanwhile. Programs with their own tape routines get the tape's pulses,
+// which play as in Slow. No clock, clock enable or memory timing is changed.
+module fast_load (
+   input	 clk,
+   input	 reset,		// machine reset
+
+   input	 fast,		// the setting
+
+   // processor bus
+   input [15:0]	 addr,
+   input	 m1,		// opcode fetch
+   input	 io_rd,
+
+   // tape player
+   input	 tape_armed,	// a block can be taken now
+   input	 trap_valid,
+   input	 trap_end,
+   input [7:0]	 trap_byte,
+   output reg	 trap = 1'b0,	// the routine is running
+   output	 trap_pop,	// the byte has been read
+
+   // ROM and port overrides
+   output	 rom_sel,
+   output [7:0]	 rom_data,
+   output	 port_sel,
+   output [7:0]	 port_data
+);
+
+`include "trap_rom.vh"
+
+localparam [15:0] LD_BYTES = 16'h0556;	// the loader's entry
+localparam [15:0] LD_FLAG = 16'h0562;	// past its first instructions
+localparam [8:0]  TRAP_PAGE = 9'h072;	// 0x3900-0x397f
+
+wire in_page = addr[15:7] == TRAP_PAGE;
+wire at_entry = addr == LD_BYTES || addr == LD_FLAG;
+
+// ------------------------------- the trap ----------------------------------
+reg old_m1;
+always @(posedge clk) begin
+   old_m1 <= m1;
+   if(reset)
+     trap <= 1'b0;
+   else if(m1 && !old_m1)
+     trap <= (at_entry && fast && tape_armed) || (trap && in_page);
+end
+
+// a JP into the routine at either entry, then the routine itself
+wire [15:0] from_0 = addr - LD_BYTES;
+wire [15:0] from_1 = addr - LD_FLAG;
+wire	    jp_0 = from_0 < 16'd3;
+wire	    jp_1 = from_1 < 16'd3;
+wire [1:0]  jp_byte = jp_0 ? from_0[1:0] : from_1[1:0];
+assign rom_sel = trap && (in_page || jp_0 || jp_1);
+assign rom_data = in_page ? trap_rom(addr[6:0]) :
+		  (jp_byte == 2'd0) ? 8'hc3 :
+		  (jp_byte == 2'd1) ? (jp_0 ? 8'h00 : TRAP_FLAG) : 8'h39;
+
+wire data_port = addr[7:0] == 8'hf5;
+wire stat_port = addr[7:0] == 8'hf7;
+assign port_sel = trap && io_rd && (data_port || stat_port);
+assign port_data = data_port ? trap_byte : { 6'd0, trap_end, trap_valid };
+
+wire data_rd = trap && io_rd && data_port;
+reg  old_data_rd;
+always @(posedge clk) old_data_rd <= data_rd;
+assign trap_pop = old_data_rd && !data_rd;
+
+endmodule
+=== new src/sound.v 398
+// The improved sound of the F12 setting "Sound": Original, Clean, Wide, Hollow,
+// Echo, Bass (mode 0 to 5).  "Original" does not pass through here at all
+// (zxspectrum.sv chooses).
+//
+// tools/sound_model.cpp is the same arithmetic in C++ and sim/sound_test.sh
+// holds this module and sound_fx.v to it sample for sample; change them
+// together.
+//
+// Clean: the three speaker bits (speaker 4, mic 2, tape 1, today's weights) are
+//   low-passed from the core clock to 48 kHz: a third order CIC to 480.5 kHz,
+//   a 240 tap FIR to 48.05 kHz, then a 7.5 Hz high pass to centre it.
+// Voice: the speaker bit's periods are timed.  When four periods in a row agree
+//   with the one before (and the pulse width holds), for 15 ms at least, a
+//   wavetable voice of that pitch, held in phase by every edge, is faded in
+//   over Clean (2.7 ms); anything else fades it out again.  Its harmonics are
+//   a second, odd set for "Hollow".
+// Wide, Hollow, Echo, Bass: that voice through sound_fx.v, in stereo.
+//
+// `tick` is one clock long, once per output sample, every 590 clocks.  clean,
+// left and right change on a tick and hold: they are what was computed since the
+// tick before, so a reader half a period later (the HDMI side) sees them still.
+module sound (
+    input              clk,
+    input              tick,
+    input              ear,
+    input              mic,
+    input              tape,
+    input      [2:0]   mode,
+    output     [15:0]  clean,
+    output     [15:0]  left,          // modes 2 to 5
+    output     [15:0]  right
+);
+
+localparam [5:0]  DECIM  = 6'd59;           // 10 CIC outputs in 590 clocks
+localparam [7:0]  TAPS   = 8'd240;
+localparam [16:0] PMIN   = 17'd1418;        // in ticks of 8 clocks: 2.5 kHz
+localparam [16:0] PMAX   = 17'd88594;       // 40 Hz
+localparam [16:0] PBRIGHT= 17'd1772;        // bright voice up to 2 kHz
+localparam [17:0] DELAY  = 18'd892;         // delay of the Clean path, ticks
+localparam [3:0]  NLOCK  = 4'd4;            // agreeing periods needed
+localparam [9:0]  MINAGE = 10'd720;         // and 15 ms of them, in samples
+localparam [9:0]  TAPE_HOLD = 10'd1000;     // 21 ms
+localparam [16:0] TOL    = 17'd12;
+localparam [16:0] HTOL   = 17'd64;
+localparam signed [31:0] CLAMP = 32'sd67108864;   // 1/64 cycle
+localparam [3:0]  BGOOD  = 4'd3;            // agreeing periods for the bass
+
+// --------------------------------------------------------------- edge tracker
+reg        ear_d = 1'b0, mic_d = 1'b0, tape_d = 1'b0;
+reg [2:0]  presc = 3'd0;
+reg [16:0] cnt = 17'd0, hi = 17'd0, p_prev = 17'd0, hi_ref = 17'd0;
+reg [16:0] pv = 17'd0, hcur = 17'd0;
+reg        prev_valid = 1'b0, dirty = 1'b0, locked = 1'b0, mic_follow = 1'b0;
+reg [3:0]  good = 4'd0;
+reg [9:0]  thold = 10'd0, age = 10'd0;
+reg [8:0]  g = 9'd0;
+reg [31:0] phase = 32'd0;
+reg [21:0] inc = 22'd0, inc_next = 22'd0;
+reg        tick_d = 1'b0;
+reg [21:0] b_inc = 22'd0;                   // the pitch the bass follows
+reg        b_mf = 1'b0;
+
+wire rise  = ear && !ear_d;
+wire fall  = !ear && ear_d;
+wire echg  = ear != ear_d;
+wire mchg  = mic != mic_d;
+wire tchg  = tape != tape_d;
+wire tick8 = presc == 3'd7;
+wire dirt  = dirty || (mchg && !echg) || tchg || thold != 10'd0;
+
+function [16:0] apart(input [16:0] a, input [16:0] b);
+    apart = a > b ? a - b : b - a;
+endfunction
+
+wire [16:0] tol    = (p_prev >> 6) + TOL;
+wire [16:0] htol   = (p_prev >> 8) + HTOL;
+wire        in_rng = cnt >= PMIN && cnt <= PMAX;
+wire        agree  = in_rng && !dirt && prev_valid && apart(cnt, p_prev) <= tol &&
+                     apart(hi, hi_ref) <= htol;
+wire [3:0]  good_new = !agree ? 4'd0 : good == 4'd15 ? 4'd15 : good + 4'd1;
+wire        same_voice = apart(cnt, pv) <= (pv >> 6) + TOL;
+wire        lock   = good_new >= NLOCK && age >= MINAGE &&
+                     (locked || g == 9'd0 || same_voice);
+wire        overdue = (good != 4'd0 || locked) && {1'b0, cnt} > {1'b0, p_prev} + {1'b0, tol};
+
+wire signed [31:0] corr_raw = $signed(phase) >>> 2;
+wire signed [31:0] corr = corr_raw > CLAMP ? CLAMP : corr_raw < -CLAMP ? -CLAMP : corr_raw;
+
+// 2^32 / period, one bit a clock (33 clocks; periods in range are far longer)
+reg        div_run = 1'b0;
+reg [5:0]  div_n = 6'd0;
+reg [16:0] div_d = 17'd0;
+reg [17:0] div_r = 18'd0;
+reg [21:0] div_q = 22'd0;
+// the dividend is a one followed by 32 zeros; its first bit goes in at n = 32
+wire [18:0] div_sh  = {div_r, div_n == 6'd32};
+wire        div_ge  = div_sh >= {2'b00, div_d};
+wire [18:0] div_sub = div_sh - {2'b00, div_d};
+
+always @(posedge clk) begin
+    if (div_run) begin
+        div_r <= div_ge ? div_sub[17:0] : div_sh[17:0];
+        div_q <= {div_q[20:0], div_ge};
+        if (div_n == 6'd0) begin
+            div_run  <= 1'b0;
+            inc_next <= {div_q[20:0], div_ge};
+        end else
+            div_n <= div_n - 6'd1;
+    end
+    if (rise && in_rng) begin
+        div_run <= 1'b1;
+        div_n   <= 6'd32;
+        div_d   <= cnt;
+        div_r   <= 18'd0;
+        div_q   <= 22'd0;
+    end
+
+    if (rise) begin
+        if (good_new >= BGOOD) begin       // inc_next belongs to p_prev still
+            b_inc <= inc_next;
+            b_mf  <= mchg;
+        end
+        if (lock) begin
+            if (!locked && g == 9'd0) phase <= 32'd0;
+            else phase <= phase - corr;
+            inc        <= inc_next;
+            hcur       <= hi;
+            pv         <= cnt;
+            mic_follow <= mchg;
+        end else if (tick8)
+            phase <= phase + {10'd0, inc};
+        locked <= lock;
+        good   <= good_new;
+        p_prev <= cnt;
+        if (!agree) begin
+            hi_ref <= hi;
+            age    <= 10'd0;
+        end else if (tick && age < MINAGE)
+            age <= age + 10'd1;
+        prev_valid <= in_rng && !dirt;
+        dirty <= 1'b0;
+        cnt   <= 17'd0;
+        presc <= 3'd0;
+    end else begin
+        if (tick8) begin
+            phase <= phase + {10'd0, inc};
+            if (cnt != 17'h1FFFF) cnt <= cnt + 17'd1;
+        end
+        if (tick8 && overdue) begin        // the edge that was due has not come
+            locked     <= 1'b0;
+            good       <= 4'd0;
+            age        <= 10'd0;
+            prev_valid <= 1'b0;
+        end else if (tick && good != 4'd0 && age < MINAGE)
+            age <= age + 10'd1;
+        if (fall) hi <= cnt;
+        presc <= presc + 3'd1;
+        dirty <= dirty || (mchg && !echg) || tchg;
+    end
+    if (tchg) begin
+        thold  <= TAPE_HOLD;
+        locked <= 1'b0;
+        good   <= 4'd0;
+        age    <= 10'd0;
+    end else if (tick && thold != 10'd0)
+        thold <= thold - 10'd1;
+    ear_d  <= ear;
+    mic_d  <= mic;
+    tape_d <= tape;
+
+    // the voice's fade: 128 samples from silent to full
+    if (tick_d)
+        g <= locked ? (g >= 9'd254 ? 9'd256 : g + 9'd2) : (g <= 9'd2 ? 9'd0 : g - 9'd2);
+    tick_d <= tick;
+end
+
+// ------------------------------------------------- CIC: every clock, to 480.5 kHz
+wire [2:0]  u = {ear, mic, tape};          // 4 ear + 2 mic + tape
+reg [20:0] i1 = 21'd0, i2 = 21'd0, i3 = 21'd0;
+reg [20:0] s_r = 21'd0, z1 = 21'd0, z2 = 21'd0, z3 = 21'd0, c1 = 21'd0, c2 = 21'd0;
+reg [5:0]  dcnt = 6'd0;
+reg [2:0]  comb_v = 3'd0;
+wire       dec = tick || dcnt == DECIM - 6'd1;
+wire [20:0] c3 = c2 - z3;
+
+reg [17:0] hist [0:255];
+reg [7:0]  wp = 8'd0;
+reg [17:0] hist_q;
+reg [7:0]  hist_ra;
+integer    n;
+initial for (n = 0; n < 256; n = n + 1) hist[n] = 18'd0;
+
+always @(posedge clk) begin
+    i1 <= i1 + {18'd0, u};
+    i2 <= i2 + i1;
+    i3 <= i3 + i2;
+    dcnt <= dec ? 6'd0 : dcnt + 6'd1;
+    if (dec) s_r <= i3;
+    comb_v <= {comb_v[1:0], dec};
+    if (comb_v[0]) begin c1 <= s_r - z1; z1 <= s_r; end
+    if (comb_v[1]) begin c2 <= c1 - z2;  z2 <= c1;  end
+    if (comb_v[2]) begin z3 <= c2; wp <= wp + 8'd1; end
+end
+
+always @(posedge clk) begin
+    if (comb_v[2]) hist[wp] <= {1'b0, c3[20:4]};
+    hist_q <= hist[hist_ra];
+end
+
+// ------------------------------------------------------------------- tables
+reg [17:0] coef [0:255];
+reg [15:0] wave [0:2047];
+initial $readmemb("sound_fir.mem", coef);
+initial $readmemh("sound_wave.hex", wave);
+reg [7:0]  coef_a;
+reg [17:0] coef_q;
+reg [10:0] wave_a;
+reg [15:0] wave_q;
+always @(posedge clk) coef_q <= coef[coef_a];
+always @(posedge clk) wave_q <= wave[wave_a];
+
+// ------------------------------------------- one sample: one shared multiplier
+reg signed [17:0] ma = 18'sd0, mb = 18'sd0;
+reg signed [35:0] mp = 36'sd0;
+always @(posedge clk) mp <= ma * mb;
+
+function signed [15:0] sat16(input signed [27:0] v);
+    sat16 = v > 28'sd32767 ? 16'sd32767 : v < -28'sd32768 ? -16'sd32768 : v[15:0];
+endfunction
+
+function [8:0] width_gain(input [3:0] d);
+    case (d[3] ? ~d[2:0] : d[2:0])         // symmetric about half
+        3'd0: width_gain = 9'd89;
+        3'd1: width_gain = 9'd149;
+        3'd2: width_gain = 9'd186;
+        3'd3: width_gain = 9'd212;
+        3'd4: width_gain = 9'd231;
+        3'd5: width_gain = 9'd243;
+        3'd6: width_gain = 9'd251;
+        3'd7: width_gain = 9'd255;
+    endcase
+endfunction
+
+localparam [4:0] S_IDLE = 5'd0,  S_SNAP = 5'd1,  S_WAIT = 5'd2,  S_FIR = 5'd3,
+                 S_HP   = 5'd4,  S_CL   = 5'd5,  S_M1   = 5'd6,  S_M1W  = 5'd7,
+                 S_M2   = 5'd8,  S_M2W  = 5'd9,  S_PH   = 5'd10, S_R0   = 5'd11,
+                 S_R1   = 5'd12, S_R2   = 5'd13, S_M3   = 5'd14, S_M3W  = 5'd15,
+                 S_W    = 5'd16, S_M4   = 5'd17, S_M4W  = 5'd18, S_V    = 5'd19,
+                 S_M5   = 5'd20, S_M5W  = 5'd21, S_OUT  = 5'd22, S_M1M  = 5'd23,
+                 S_M2M  = 5'd24, S_M3M  = 5'd25, S_M4M  = 5'd26, S_M5M  = 5'd27;
+reg [4:0]  state = S_IDLE;
+
+reg [31:0] sn_phase = 32'd0;
+reg [21:0] sn_inc = 22'd0;
+reg [16:0] sn_h = 17'd0;
+reg        sn_locked = 1'b0, sn_mf = 1'b0, sn_mellow = 1'b0, sn_hollow = 1'b0;
+reg [8:0]  sn_g = 9'd0;
+
+reg [2:0]  wcnt = 3'd0;
+reg [7:0]  k = 8'd0, newest = 8'd0;
+reg [3:0]  pipe = 4'd0;                    // a tap on its way to the accumulator
+reg signed [39:0] acc = 40'sd0;
+reg signed [20:0] vprev = 21'sd0;
+reg signed [31:0] hp = 32'sd0;
+reg signed [15:0] clean_r = 16'sd0, rich_r = 16'sd0, voice = 16'sd0;
+reg [15:0] clean_o = 16'd0, rich_o = 16'd0;
+assign clean = clean_o;
+reg [31:0] d32 = 32'd0, ph = 32'd0;
+reg signed [16:0] s0 = 17'sd0, w = 17'sd0;
+
+wire signed [20:0] v = acc[39:19];
+wire signed [31:0] hp_step = $signed({{11{v[20]}}, v} - {{11{vprev[20]}}, vprev}) <<< 10;
+wire signed [21:0] o = hp[31:10];
+wire signed [22:0] o3 = {o[21], o} + {{2{o[21]}}, o[21:1]};
+
+wire [15:0] inci = sn_inc[21:6];
+wire [9:0]  j  = ph[31:22];
+wire [9:0]  j1 = ph[31:22] + 10'd1;
+wire [7:0]  frac = ph[21:14];
+function [10:0] waddr(input hollow, input mellow, input [9:0] x);
+    waddr = {hollow, mellow, x[9] ? ~x[8:0] : x[8:0]};
+endfunction
+wire signed [16:0] wq_ext = {wave_q[15], wave_q};
+wire [8:0]  lut = width_gain(d32[31:28]);
+wire [9:0]  amp = sn_mf ? {1'b0, lut} + {2'b00, lut[8:1]} : {1'b0, lut};
+
+always @(*) begin
+    hist_ra = newest - k;
+    coef_a  = k;
+    case (state)
+        S_R1:    wave_a = waddr(sn_hollow, sn_mellow, j1);
+        default: wave_a = waddr(sn_hollow, sn_mellow, j);
+    endcase
+end
+
+always @(posedge clk) begin
+    if (tick) begin
+        clean_o <= clean_r;
+        rich_o  <= rich_r;
+    end
+    case (state)
+    S_IDLE: if (tick) state <= S_SNAP;
+    S_SNAP: begin                          // the state as the tick left it
+        sn_phase  <= phase;
+        sn_inc    <= inc;
+        sn_h      <= hcur;
+        sn_locked <= locked;
+        sn_mf     <= mic_follow;
+        sn_mellow <= pv < PBRIGHT;
+        sn_hollow <= mode == 3'd3;
+        sn_g      <= locked ? (g >= 9'd254 ? 9'd256 : g + 9'd2)
+                            : (g <= 9'd2 ? 9'd0 : g - 9'd2);
+        wcnt  <= 3'd4;
+        state <= S_WAIT;
+    end
+    S_WAIT: begin                          // the tick's CIC output reaches hist
+        wcnt <= wcnt - 3'd1;
+        if (wcnt == 3'd0) begin
+            newest <= wp - 8'd1;
+            k      <= 8'd0;
+            pipe   <= 4'd0;
+            acc    <= 40'sd0;
+            state  <= S_FIR;
+        end
+    end
+    S_FIR: begin
+        // issue address k -> memories -> operands -> product -> sum
+        pipe <= {pipe[2:0], k < TAPS};
+        if (k < TAPS) k <= k + 8'd1;
+        ma <= $signed(hist_q);
+        mb <= $signed(coef_q);
+        if (pipe[2]) acc <= acc + {{4{mp[35]}}, mp};
+        if (k >= TAPS && pipe == 4'd0) state <= S_HP;
+    end
+    S_HP: begin
+        hp    <= hp + hp_step - (hp >>> 10);
+        vprev <= v;
+        state <= S_CL;
+    end
+    S_CL: begin                            // 3/16, saturated
+        clean_r <= sat16($signed({{5{o3[22]}}, o3}) >>> 3);
+        state <= S_M1;
+    end
+    // d32 = pulse width x increment: where in the period the pulse ends
+    S_M1:  begin ma <= $signed({1'b0, sn_h}); mb <= $signed({2'b00, inci}); state <= S_M1W; end
+    S_M1W: state <= S_M1M;
+    S_M1M: begin d32 <= {mp[25:0], 6'd0}; state <= S_M2; end
+    // the voice's phase: a quarter on, less half the pulse and Clean's delay
+    S_M2:  begin ma <= $signed(DELAY); mb <= $signed({2'b00, inci}); state <= S_M2W; end
+    S_M2W: state <= S_M2M;
+    S_M2M: begin
+        ph <= sn_phase + 32'h4000_0000 - {1'b0, d32[31:1]} - {mp[25:0], 6'd0};
+        state <= S_R0;
+    end
+    S_R0:  state <= S_R1;                  // address j
+    S_R1:  begin                           // address j+1; j's point arrives
+        s0 <= j[9] ? -wq_ext : wq_ext;
+        state <= S_R2;
+    end
+    S_R2:  begin
+        ma <= (j1[9] ? -wq_ext : wq_ext) - s0;
+        mb <= $signed({10'd0, frac});
+        state <= S_M3W;
+    end
+    S_M3W: state <= S_M3M;
+    S_M3M: begin w <= s0 + $signed(mp[24:8]); state <= S_M4; end
+    S_M4:  begin ma <= w; mb <= $signed({8'd0, amp}); state <= S_M4W; end
+    S_M4W: state <= S_M4M;
+    S_M4M: begin voice <= sat16($signed(mp[35:8])); state <= S_M5; end
+    S_M5:  begin
+        ma <= {{2{voice[15]}}, voice} - {{2{clean_r[15]}}, clean_r};
+        mb <= $signed({9'd0, sn_g});
+        state <= S_M5W;
+    end
+    S_M5W: state <= S_M5M;
+    S_M5M: begin
+        rich_r <= sat16($signed({{12{clean_r[15]}}, clean_r}) + $signed(mp[35:8]));
+        state <= S_IDLE;
+    end
+    default: state <= S_IDLE;
+    endcase
+end
+
+// ------------------------------------------------------------------ effects
+sound_fx fx (
+    .clk(clk),
+    .tick(tick),
+    .voice(rich_o),
+    .pitch_on(good >= BGOOD),
+    .pitch_inc(b_inc),
+    .pitch_mf(b_mf),
+    .use_bass(mode == 3'd5),
+    .use_echo(mode == 3'd4 || mode == 3'd5),
+    .left(left),
+    .right(right)
+);
+
+endmodule
+=== new src/sound_bass.hex 1024
+0081
+0182
+0283
+0384
+0486
+0586
+0687
+0787
+0887
+0987
+0a87
+0b86
+0c84
+0d82
+0e7f
+0f7c
+1079
+1174
+126f
+1369
+1463
+155c
+1653
+174a
+1840
+1935
+1a29
+1b1c
+1c0e
+1cff
+1def
+1ede
+1fcb
+20b7
+21a2
+228b
+2374
+245a
+2540
+2624
+2706
+27e7
+28c7
+29a4
+2a81
+2b5b
+2c34
+2d0b
+2de1
+2eb5
+2f87
+3057
+3125
+31f2
+32bc
+3385
+344c
+3510
+35d3
+3694
+3752
+380f
+38ca
+3982
+3a38
+3aec
+3b9e
+3c4e
+3cfb
+3da7
+3e50
+3ef6
+3f9b
+403d
+40dd
+417a
+4215
+42ae
+4344
+43d8
+4469
+44f8
+4585
+460f
+4696
+471c
+479e
+481e
+489c
+4917
+4990
+4a06
+4a79
+4aea
+4b58
+4bc4
+4c2e
+4c94
+4cf8
+4d5a
+4db9
+4e15
+4e6f
+4ec6
+4f1b
+4f6d
+4fbd
+500a
+5054
+509c
+50e1
+5124
+5164
+51a1
+51dc
+5215
+524a
+527e
+52af
+52dd
+5309
+5332
+5359
+537d
+539f
+53bf
+53dc
+53f6
+540f
+5424
+5438
+5449
+5457
+5464
+546e
+5475
+547b
+547e
+547e
+547d
+5479
+5474
+546b
+5461
+5455
+5446
+5436
+5423
+540e
+53f7
+53de
+53c4
+53a7
+5388
+5367
+5345
+5320
+52fa
+52d1
+52a7
+527b
+524e
+521e
+51ed
+51bb
+5186
+5150
+5119
+50df
+50a5
+5068
+502a
+4feb
+4faa
+4f68
+4f25
+4ee0
+4e99
+4e52
+4e09
+4dbf
+4d74
+4d27
+4cda
+4c8b
+4c3b
+4bea
+4b98
+4b45
+4af1
+4a9c
+4a46
+49ef
+4998
+493f
+48e6
+488c
+4831
+47d5
+4779
+471c
+46be
+4660
+4601
+45a2
+4542
+44e1
+4481
+441f
+43bd
+435b
+42f9
+4296
+4233
+41cf
+416c
+4108
+40a4
+403f
+3fdb
+3f76
+3f12
+3ead
+3e48
+3de3
+3d7e
+3d1a
+3cb5
+3c50
+3beb
+3b87
+3b23
+3abe
+3a5a
+39f7
+3993
+3930
+38cd
+386a
+3807
+37a5
+3743
+36e2
+3681
+3620
+35c0
+3560
+3501
+34a2
+3444
+33e6
+3389
+332c
+32d0
+3274
+3219
+31be
+3164
+310b
+30b3
+305b
+3003
+2fad
+2f57
+2f02
+2ead
+2e59
+2e06
+2db4
+2d62
+2d11
+2cc1
+2c72
+2c23
+2bd6
+2b89
+2b3c
+2af1
+2aa6
+2a5d
+2a14
+29cc
+2984
+293e
+28f8
+28b3
+286f
+282c
+27ea
+27a8
+2767
+2728
+26e9
+26aa
+266d
+2631
+25f5
+25ba
+2580
+2547
+250f
+24d7
+24a0
+246a
+2435
+2401
+23cd
+239b
+2369
+2338
+2307
+22d7
+22a9
+227a
+224d
+2220
+21f4
+21c9
+219f
+2175
+214c
+2123
+20fb
+20d4
+20ae
+2088
+2063
+203e
+201a
+1ff7
+1fd4
+1fb1
+1f90
+1f6e
+1f4e
+1f2e
+1f0e
+1eef
+1ed0
+1eb2
+1e94
+1e77
+1e5a
+1e3e
+1e22
+1e06
+1deb
+1dd0
+1db5
+1d9b
+1d81
+1d67
+1d4e
+1d35
+1d1c
+1d03
+1ceb
+1cd2
+1cba
+1ca3
+1c8b
+1c73
+1c5c
+1c45
+1c2e
+1c16
+1bff
+1be8
+1bd2
+1bbb
+1ba4
+1b8d
+1b76
+1b5f
+1b48
+1b31
+1b1a
+1b03
+1aec
+1ad4
+1abd
+1aa5
+1a8d
+1a75
+1a5d
+1a45
+1a2c
+1a13
+19fa
+19e1
+19c7
+19ae
+1994
+1979
+195e
+1943
+1928
+190c
+18f0
+18d4
+18b7
+189a
+187c
+185e
+1840
+1821
+1802
+17e2
+17c2
+17a2
+1781
+175f
+173d
+171b
+16f8
+16d4
+16b0
+168b
+1666
+1641
+161b
+15f4
+15cd
+15a5
+157d
+1554
+152a
+1500
+14d6
+14ab
+147f
+1453
+1426
+13f8
+13ca
+139c
+136c
+133c
+130c
+12db
+12a9
+1277
+1244
+1211
+11dd
+11a9
+1173
+113e
+1107
+10d1
+1099
+1061
+1028
+0fef
+0fb6
+0f7b
+0f41
+0f05
+0ec9
+0e8d
+0e50
+0e12
+0dd4
+0d96
+0d57
+0d17
+0cd7
+0c96
+0c55
+0c14
+0bd2
+0b8f
+0b4d
+0b09
+0ac6
+0a81
+0a3d
+09f8
+09b2
+096c
+0926
+08e0
+0899
+0852
+080a
+07c2
+077a
+0731
+06e8
+069f
+0656
+060c
+05c2
+0578
+052e
+04e3
+0498
+044d
+0402
+03b7
+036b
+0320
+02d4
+0288
+023c
+01f0
+01a4
+0158
+010b
+00bf
+0073
+0026
+0000
+00a0
+0140
+01e0
+0280
+0320
+03c0
+045f
+04ff
+059f
+063e
+06de
+077d
+081c
+08bb
+095a
+09f9
+0a97
+0b35
+0bd4
+0c71
+0d0f
+0dad
+0e4a
+0ee7
+0f84
+1020
+10bc
+1158
+11f4
+128f
+132a
+13c5
+145f
+14f9
+1593
+162c
+16c5
+175d
+17f6
+188d
+1925
+19bc
+1a52
+1ae8
+1b7e
+1c13
+1ca7
+1d3c
+1dcf
+1e63
+1ef5
+1f88
+201a
+20ab
+213c
+21cc
+225b
+22eb
+2379
+2407
+2495
+2521
+25ae
+263a
+26c5
+274f
+27d9
+2863
+28eb
+2974
+29fb
+2a82
+2b08
+2b8e
+2c13
+2c97
+2d1b
+2d9e
+2e20
+2ea2
+2f23
+2fa4
+3023
+30a2
+3121
+319f
+321c
+3298
+3314
+338f
+3409
+3482
+34fb
+3574
+35eb
+3662
+36d8
+374d
+37c2
+3836
+38a9
+391b
+398d
+39fe
+3a6f
+3ade
+3b4d
+3bbb
+3c29
+3c96
+3d02
+3d6d
+3dd7
+3e41
+3eaa
+3f13
+3f7b
+3fe2
+4048
+40ad
+4112
+4176
+41da
+423c
+429e
+42ff
+4360
+43c0
+441f
+447d
+44db
+4538
+4594
+45f0
+464b
+46a5
+46fe
+4757
+47af
+4807
+485d
+48b3
+4909
+495d
+49b1
+4a05
+4a57
+4aa9
+4afa
+4b4b
+4b9b
+4bea
+4c39
+4c87
+4cd4
+4d21
+4d6d
+4db8
+4e03
+4e4d
+4e97
+4edf
+4f28
+4f6f
+4fb6
+4ffc
+5042
+5087
+50cc
+5110
+5153
+5196
+51d8
+5219
+525a
+529b
+52da
+5319
+5358
+5396
+53d4
+5410
+544d
+5489
+54c4
+54ff
+5539
+5572
+55ab
+55e4
+561c
+5653
+568a
+56c1
+56f7
+572c
+5761
+5795
+57c9
+57fd
+582f
+5862
+5894
+58c5
+58f6
+5927
+5957
+5986
+59b5
+59e4
+5a12
+5a40
+5a6d
+5a9a
+5ac6
+5af2
+5b1d
+5b48
+5b73
+5b9d
+5bc7
+5bf0
+5c19
+5c42
+5c6a
+5c92
+5cb9
+5ce0
+5d06
+5d2c
+5d52
+5d77
+5d9c
+5dc1
+5de5
+5e09
+5e2c
+5e50
+5e72
+5e95
+5eb7
+5ed8
+5efa
+5f1b
+5f3b
+5f5c
+5f7c
+5f9b
+5fbb
+5fd9
+5ff8
+6016
+6034
+6052
+6070
+608d
+60a9
+60c6
+60e2
+60fe
+6119
+6135
+6150
+616a
+6185
+619f
+61b9
+61d2
+61ec
+6205
+621d
+6236
+624e
+6266
+627e
+6295
+62ac
+62c3
+62da
+62f1
+6307
+631d
+6333
+6348
+635d
+6372
+6387
+639c
+63b0
+63c4
+63d8
+63ec
+63ff
+6413
+6426
+6439
+644b
+645e
+6470
+6482
+6494
+64a5
+64b7
+64c8
+64d9
+64ea
+64fb
+650b
+651c
+652c
+653c
+654c
+655b
+656b
+657a
+6589
+6598
+65a7
+65b5
+65c4
+65d2
+65e0
+65ee
+65fc
+660a
+6617
+6625
+6632
+663f
+664c
+6658
+6665
+6672
+667e
+668a
+6696
+66a2
+66ae
+66ba
+66c5
+66d1
+66dc
+66e7
+66f2
+66fd
+6708
+6712
+671d
+6727
+6732
+673c
+6746
+6750
+675a
+6764
+676d
+6777
+6780
+6789
+6793
+679c
+67a5
+67ae
+67b6
+67bf
+67c8
+67d0
+67d9
+67e1
+67e9
+67f1
+67f9
+6801
+6809
+6811
+6818
+6820
+6827
+682f
+6836
+683d
+6845
+684c
+6853
+685a
+6860
+6867
+686e
+6874
+687b
+6881
+6888
+688e
+6894
+689b
+68a1
+68a7
+68ad
+68b2
+68b8
+68be
+68c4
+68c9
+68cf
+68d4
+68da
+68df
+68e5
+68ea
+68ef
+68f4
+68f9
+68fe
+6903
+6908
+690d
+6912
+6916
+691b
+6920
+6924
+6929
+692d
+6932
+6936
+693a
+693f
+6943
+6947
+694b
+694f
+6953
+6957
+695b
+695f
+6963
+6967
+696a
+696e
+6972
+6975
+6979
+697c
+6980
+6983
+6987
+698a
+698e
+6991
+6994
+6997
+699b
+699e
+69a1
+69a4
+69a7
+69aa
+69ad
+69b0
+69b3
+69b6
+69b9
+69bb
+69be
+69c1
+69c4
+69c6
+69c9
+69cc
+69ce
+69d1
+69d3
+69d6
+69d8
+69db
+69dd
+69df
+69e2
+69e4
+69e6
+69e9
+69eb
+69ed
+69ef
+69f2
+69f4
+69f6
+69f8
+69fa
+69fc
+69fe
+6a00
+6a02
+6a04
+6a06
+6a08
+6a0a
+6a0c
+6a0d
+6a0f
+6a11
+6a13
+6a15
+6a16
+6a18
+6a1a
+6a1c
+6a1d
+6a1f
+6a20
+6a22
+=== new src/sound_fir.mem 256
+111111111111111100
+111111111111111100
+111111111111111100
+111111111111111100
+111111111111111110
+000000000000000001
+000000000000000101
+000000000000001010
+000000000000001111
+000000000000010100
+000000000000010111
+000000000000011001
+000000000000011000
+000000000000010011
+000000000000001100
+000000000000000001
+111111111111110011
+111111111111100011
+111111111111010011
+111111111111000101
+111111111110111010
+111111111110110100
+111111111110110110
+111111111111000001
+111111111111010100
+111111111111110000
+000000000000010011
+000000000000111010
+000000000001100010
+000000000010000110
+000000000010100011
+000000000010110011
+000000000010110011
+000000000010100001
+000000000001111011
+000000000001000011
+111111111111111011
+111111111110101001
+111111111101010011
+111111111100000011
+111111111011000001
+111111111010010111
+111111111010001011
+111111111010100011
+111111111011100001
+111111111101000101
+111111111111001000
+000000000001100001
+000000000100000100
+000000000110100010
+000000001000101001
+000000001010001010
+000000001010110110
+000000001010100010
+000000001001001010
+000000000110101110
+000000000011010110
+111111111111010000
+111111111010110001
+111111110110010100
+111111110010010101
+111111101111001111
+111111101101011101
+111111101101010010
+111111101110111011
+111111110010011010
+111111110111100100
+111111111110000100
+000000000101011011
+000000001101000000
+000000010100000110
+000000011001111100
+000000011101110111
+000000011111010010
+000000011101110101
+000000011001010110
+000000010001111111
+000000001000001010
+111111111100100110
+111111110000001111
+111111100100001100
+111111011001101000
+111111010001101111
+111111001101100010
+111111001101110001
+111111010010110111
+111111011100110011
+111111101011000111
+111111111100111000
+000000010000110000
+000000100101000011
+000000110111111001
+000001000111010101
+000001010001100011
+000001010101000000
+000001010000101001
+000001000100000000
+000000101111010100
+000000010011100110
+111111110010100101
+111111001110101101
+111110101010111100
+111110001010100111
+111101110001001100
+111101100010000001
+111101100000000001
+111101101101011111
+111110001011111010
+111110111011101010
+111111111100000100
+000001001011010010
+000010100110010111
+000100001001011100
+000101101111111100
+000111010100110100
+001000110010111001
+001010000101001100
+001011000111010000
+001011110101011100
+001100001101001011
+001100001101001011
+001011110101011100
+001011000111010000
+001010000101001100
+001000110010111001
+000111010100110100
+000101101111111100
+000100001001011100
+000010100110010111
+000001001011010010
+111111111100000100
+111110111011101010
+111110001011111010
+111101101101011111
+111101100000000001
+111101100010000001
+111101110001001100
+111110001010100111
+111110101010111100
+111111001110101101
+111111110010100101
+000000010011100110
+000000101111010100
+000001000100000000
+000001010000101001
+000001010101000000
+000001010001100011
+000001000111010101
+000000110111111001
+000000100101000011
+000000010000110000
+111111111100111000
+111111101011000111
+111111011100110011
+111111010010110111
+111111001101110001
+111111001101100010
+111111010001101111
+111111011001101000
+111111100100001100
+111111110000001111
+111111111100100110
+000000001000001010
+000000010001111111
+000000011001010110
+000000011101110101
+000000011111010010
+000000011101110111
+000000011001111100
+000000010100000110
+000000001101000000
+000000000101011011
+111111111110000100
+111111110111100100
+111111110010011010
+111111101110111011
+111111101101010010
+111111101101011101
+111111101111001111
+111111110010010101
+111111110110010100
+111111111010110001
+111111111111010000
+000000000011010110
+000000000110101110
+000000001001001010
+000000001010100010
+000000001010110110
+000000001010001010
+000000001000101001
+000000000110100010
+000000000100000100
+000000000001100001
+111111111111001000
+111111111101000101
+111111111011100001
+111111111010100011
+111111111010001011
+111111111010010111
+111111111011000001
+111111111100000011
+111111111101010011
+111111111110101001
+111111111111111011
+000000000001000011
+000000000001111011
+000000000010100001
+000000000010110011
+000000000010110011
+000000000010100011
+000000000010000110
+000000000001100010
+000000000000111010
+000000000000010011
+111111111111110000
+111111111111010100
+111111111111000001
+111111111110110110
+111111111110110100
+111111111110111010
+111111111111000101
+111111111111010011
+111111111111100011
+111111111111110011
+000000000000000001
+000000000000001100
+000000000000010011
+000000000000011000
+000000000000011001
+000000000000010111
+000000000000010100
+000000000000001111
+000000000000001010
+000000000000000101
+000000000000000001
+111111111111111110
+111111111111111100
+111111111111111100
+111111111111111100
+111111111111111100
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+000000000000000000
+=== new src/sound_fx.v 432
+// The effects of the F12 settings "Wide", "Hollow", "Echo" and "Bass", worked
+// on the voice of rtl/sound.v once per output sample.  "Original" and "Clean"
+// do not pass through here.
+//
+// tools/sound_model.cpp (struct Fx) is the same arithmetic in C++ and
+// sim/sound_test.sh holds this module to it sample for sample; change both
+// together.
+//
+//   tone    high pass 110 Hz, 4th order low pass 2.4 kHz: three biquads
+//   wide    0.7 of that plus 0.45 of a copy 14 +/- 3 ms late (0.55 Hz sine, the
+//           opposite way round left and right); both times 1.2 for level
+//   bass    a plucked voice an octave under the lead (220 Hz or less), taken up
+//           again at every new pitch; the lead drops to 3/4 to make room
+//   echo    four repeats, left, right, left, right, 190 ms apart, held at a
+//           quarter of the sample rate (the signal ends at 2.4 kHz)
+//
+// A sample is 40 steps of five clocks, one multiply each at most: clock 0 sets
+// a memory address, clock 2 loads the multiplier, clock 4 uses the product.
+module sound_fx (
+    input              clk,
+    input              tick,       // once per sample
+    input      [15:0]  voice,      // changes on a tick and holds
+    input              pitch_on,   // the speaker has a pitch, and which:
+    input      [21:0]  pitch_inc,  //   2^32 / period in ticks of 8 clocks
+    input              pitch_mf,   //   with the mic bit along (a louder voice)
+    input              use_bass,
+    input              use_echo,
+    output reg [15:0]  left,       // change on a tick and hold
+    output reg [15:0]  right
+);
+
+localparam signed [17:0] DRY   = 18'sd55050, WET   = 18'sd35389;
+localparam signed [17:0] DRY_B = 18'sd41288, WET_B = 18'sd26542;
+localparam signed [17:0] SINE_FIX = 18'sd14746;
+localparam signed [17:0] CH_DEPTH = 18'sd36903;    // 3 ms, in samples x 256
+localparam signed [19:0] CH_BASE  = 20'sd172215;   // 14 ms
+localparam [31:0] LFO_STEP = 32'd49161;            // 0.55 Hz
+localparam [27:0] BASS_MAX = 28'd19665000;         // 220 Hz as a step per sample
+localparam [10:0] BASS_HOLD = 11'd1200, BASS_GAP = 11'd1920;
+localparam [23:0] BASS_START = {1'b0, 15'd21299, 8'd0};      // 0.65
+localparam [23:0] BASS_SUSTAIN = {1'b0, 15'd11469, 8'd0};    // 0.35
+localparam signed [17:0] BASS_LEVEL = 18'sd4700, BASS_LEVEL_MIC = 18'sd7050;
+localparam [13:0] ERING = 14'd9216, ESTEP = 14'd2282;
+localparam signed [17:0] EG1 = 18'sd27525, EG2 = 18'sd15729, EG3 = 18'sd8520, EG4 = 18'sd4588;
+
+localparam [5:0] S_TONE = 6'd0,  S_LFO = 6'd15, S_SQR = 6'd16, S_SINE = 6'd17,
+                 S_MOD  = 6'd18, S_A   = 6'd19, S_B   = 6'd20, S_DRY  = 6'd21,
+                 S_WET  = 6'd22,                       // 23-26: the same, right
+                 S_PITCH = 6'd27, S_ENV = 6'd28, S_W0 = 6'd29, S_W1 = 6'd30,
+                 S_AMP  = 6'd31, S_C0  = 6'd32, S_C1  = 6'd33, S_LEV  = 6'd34,
+                 S_SUM  = 6'd35, S_T1  = 6'd36, S_T3  = 6'd37, S_T2   = 6'd38,
+                 S_T4   = 6'd39, S_OUT = 6'd40;
+
+reg        run = 1'b0, tick_d = 1'b0;
+reg [5:0]  step = 6'd0;
+reg [2:0]  ph = 3'd0;
+
+// the inputs, as they stand one clock after the tick
+reg signed [15:0] in_v = 16'sd0;
+reg        on = 1'b0, mf = 1'b0, bass_on = 1'b0, echo_on = 1'b0;
+reg [21:0] inc = 22'd0;
+
+// ------------------------------------------------------------------ one multiplier
+reg signed [17:0] ma = 18'sd0, mb = 18'sd0;
+reg signed [35:0] mp = 36'sd0;
+always @(posedge clk) mp <= ma * mb;
+
+function signed [15:0] sat16(input signed [20:0] v);
+    sat16 = v > 21'sd32767 ? 16'sd32767 : v < -21'sd32768 ? -16'sd32768 : v[15:0];
+endfunction
+
+// ---------------------------------------------------------------------- tone
+reg signed [17:0] x1 = 18'sd0, x2 = 18'sd0;
+reg signed [17:0] y01 = 18'sd0, y02 = 18'sd0, y11 = 18'sd0, y12 = 18'sd0,
+                  y21 = 18'sd0, y22 = 18'sd0;      // stage n, one and two back
+reg signed [17:0] n0 = 18'sd0, n1 = 18'sd0, n2 = 18'sd0;   // this sample's outputs
+reg [15:0] res0 = 16'd0, res1 = 16'd0, res2 = 16'd0;       // what was cut off
+reg signed [39:0] acc = 40'sd0;
+
+wire signed [17:0] x0 = {in_v, 2'b00};
+reg signed [17:0] bq_c, bq_d;
+always @(*) begin
+    case (step)
+        6'd0:    begin bq_c =  18'sd64873;   bq_d = x0;  end
+        6'd1:    begin bq_c = -18'sd129746;  bq_d = x1;  end
+        6'd2:    begin bq_c =  18'sd64873;   bq_d = x2;  end
+        6'd3:    begin bq_c =  18'sd129739;  bq_d = y01; end
+        6'd4:    begin bq_c = -18'sd64216;   bq_d = y02; end
+        6'd5:    begin bq_c =  18'sd1245;    bq_d = n0;  end
+        6'd6:    begin bq_c =  18'sd2490;    bq_d = y01; end
+        6'd7:    begin bq_c =  18'sd1245;    bq_d = y02; end
+        6'd8:    begin bq_c =  18'sd96957;   bq_d = y11; end
+        6'd9:    begin bq_c = -18'sd36399;   bq_d = y12; end
+        6'd10:   begin bq_c =  18'sd1431;    bq_d = n1;  end
+        6'd11:   begin bq_c =  18'sd2862;    bq_d = y11; end
+        6'd12:   begin bq_c =  18'sd1431;    bq_d = y12; end
+        6'd13:   begin bq_c =  18'sd111439;  bq_d = y21; end
+        default: begin bq_c = -18'sd51625;   bq_d = y22; end
+    endcase
+end
+wire        bq_first = step == 6'd0 || step == 6'd5 || step == 6'd10;
+wire        bq_last  = step == 6'd4 || step == 6'd9 || step == 6'd14;
+wire [15:0] bq_res   = step < 6'd5 ? res0 : step < 6'd10 ? res1 : res2;
+wire signed [39:0] bq_sum = (bq_first ? $signed({24'd0, bq_res}) : acc) +
+                            $signed({{4{mp[35]}}, mp});
+wire signed [23:0] bq_top = bq_sum[39:16];
+wire signed [17:0] bq_y = bq_top > 24'sd131071 ? 18'sd131071 :
+                          bq_top < -24'sd131072 ? -18'sd131072 : bq_top[17:0];
+
+// -------------------------------------------------------------------- chorus
+reg [17:0] line [0:1023];
+reg [17:0] line_q;
+reg [9:0]  line_a;
+reg        line_we;
+reg [9:0]  wp = 10'd0;
+integer    i, j;
+initial for (i = 0; i < 1024; i = i + 1) line[i] = 18'd0;
+// kept to 17 bits, so that a difference of two fits the multiplier
+wire signed [16:0] half = n2[17:1];
+wire signed [17:0] cur = {half[16], half};
+always @(posedge clk) begin
+    if (line_we) line[line_a] <= cur;
+    else line_q <= line[line_a];
+end
+
+reg [31:0] lfo = 32'd0;
+wire signed [17:0] sx = {lfo[31], lfo[31:15]};
+wire signed [17:0] sx_abs = sx[17] ? -sx : sx;
+reg signed [17:0] par = 18'sd0, sine = 18'sd0;
+wire signed [17:0] par_abs = par[17] ? -par : par;
+reg signed [19:0] sway = 20'sd0;
+reg        side = 1'b0;                    // 0 left, 1 right
+wire signed [19:0] dly = side ? CH_BASE - sway : CH_BASE + sway;
+wire [9:0] di = dly[17:8];
+wire [7:0] df = dly[7:0];
+reg signed [17:0] ca = 18'sd0, wd = 18'sd0;
+reg signed [15:0] out_l = 16'sd0, out_r = 16'sd0;
+wire signed [36:0] wet_sum = $signed({acc[35], acc[35:0]}) + $signed({mp[35], mp});
+wire signed [15:0] wet_out = sat16({{1{wet_sum[36]}}, wet_sum[36:17]});
+
+// ---------------------------------------------------------------------- bass
+reg [15:0] btab [0:1023];                  // wave, then soft clip
+initial $readmemh("sound_bass.hex", btab);
+reg [9:0]  btab_a;
+reg [15:0] btab_q;
+always @(posedge clk) btab_q <= btab[btab_a];
+
+reg [27:0] bstep = 28'd0, cur_step = 28'd0;
+reg [31:0] bph = 32'd0;
+reg [10:0] alive = 11'd0, gap = 11'd0;
+reg        loud = 1'b0;
+reg [23:0] decay = 24'd0, amp = 24'd0;
+wire [28:0] ticks = {1'b0, inc, 6'd0} + {4'd0, inc, 3'd0} + {7'd0, inc} +
+                    {8'd0, inc[21:1]} + {9'd0, inc[21:2]};          // x 73.75
+wire [27:0] apart = bstep > cur_step ? bstep - cur_step : cur_step - bstep;
+wire        changed = alive == 11'd0 || apart > (cur_step >> 5) + (cur_step >> 7);
+wire        pluck = changed && (alive == 11'd0 || gap == 11'd0);
+wire [23:0] want = alive != 11'd0 ? BASS_SUSTAIN + decay : 24'd0;
+wire signed [25:0] diff = $signed({2'b00, want}) - $signed({2'b00, amp});
+wire signed [25:0] rise_by = (diff >>> 6) + (diff >>> 8);
+wire signed [25:0] fall_by = (diff >>> 9) + (diff >>> 11);
+wire signed [25:0] amp_new = $signed({2'b00, amp}) +
+                             (diff > 26'sd0 ? rise_by : fall_by);
+
+wire [9:0]  bj  = bph[31:22];
+wire [9:0]  bj1 = bph[31:22] + 10'd1;
+wire signed [17:0] bq_ext = {{2{btab_q[15]}}, btab_q};
+reg signed [17:0] s0 = 18'sd0, bw = 18'sd0, c0 = 18'sd0, bc = 18'sd0;
+reg signed [17:0] bu = 18'sd0;
+wire [17:0] au = bu[17] ? -bu : bu;
+wire [8:0]  ci = au[17:6] > 12'd510 ? 9'd510 : au[14:6];
+wire signed [15:0] bass_out = mp[30:15];
+
+// ---------------------------------------------------------------------- echo
+reg [17:0] ring_lo [0:8191];
+reg [17:0] ring_hi [0:1023];
+reg [17:0] ring_lo_q, ring_hi_q;
+reg        ring_sel = 1'b0;
+reg [13:0] ring_a;
+reg        ring_we;
+reg [13:0] ewp = 14'd0;
+reg [1:0]  ecnt = 2'd0;
+reg signed [17:0] esum = 18'sd0;
+initial begin
+    // in two loops: Gowin stops one at 2000 turns
+    for (j = 0; j < 8; j = j + 1)
+        for (i = 0; i < 1024; i = i + 1) ring_lo[j * 1024 + i] = 18'd0;
+    for (i = 0; i < 1024; i = i + 1) ring_hi[i] = 18'd0;
+end
+always @(posedge clk) begin
+    if (ring_we && !ring_a[13]) ring_lo[ring_a[12:0]] <= esum;
+    else ring_lo_q <= ring_lo[ring_a[12:0]];
+    if (ring_we && ring_a[13]) ring_hi[ring_a[9:0]] <= esum;
+    else ring_hi_q <= ring_hi[ring_a[9:0]];
+    ring_sel <= ring_a[13];
+end
+wire signed [17:0] ring_q = ring_sel ? ring_hi_q : ring_lo_q;
+
+// the place n repeats back
+function [13:0] back(input [13:0] at, input [13:0] n);
+    back = at >= n ? at - n : at + ERING - n;
+endfunction
+
+reg signed [17:0] old_l = 18'sd0, old_r = 18'sd0, new_l = 18'sd0, new_r = 18'sd0;
+reg signed [20:0] ei_l = 21'sd0, ei_r = 21'sd0;
+reg signed [20:0] es1_l = 21'sd0, es1_r = 21'sd0, es2_l = 21'sd0, es2_r = 21'sd0;
+wire signed [36:0] tap_sum = $signed({acc[35], acc[35:0]}) + $signed({mp[35], mp});
+
+// between the old and the new repeat, in quarters
+function signed [20:0] between(input signed [17:0] a, input signed [17:0] b, input [1:0] q);
+    reg signed [20:0] d, m;
+    begin
+        d = $signed({{3{b[17]}}, b}) - $signed({{3{a[17]}}, a});
+        m = (q[0] ? d : 21'sd0) + (q[1] ? d <<< 1 : 21'sd0);
+        between = $signed({{3{a[17]}}, a}) + (m >>> 2);
+    end
+endfunction
+wire signed [21:0] e1d_l = $signed({ei_l[18:0], 2'b00}) - es1_l;
+wire signed [21:0] e1d_r = $signed({ei_r[18:0], 2'b00}) - es1_r;
+wire signed [21:0] e2d_l = es1_l - es2_l;
+wire signed [21:0] e2d_r = es1_r - es2_r;
+wire signed [16:0] middle_x = $signed({out_l[15], out_l}) + $signed({out_r[15], out_r});
+wire signed [15:0] middle = middle_x[16:1];
+
+// --------------------------------------------------------------- the addresses
+always @(*) begin
+    line_we = run && step == S_LFO && ph == 3'd0;
+    line_a  = step == S_A || step == S_A + 6'd4 ? wp - di :
+              step == S_B || step == S_B + 6'd4 ? wp - di - 10'd1 : wp;
+    case (step)
+        S_W0:    btab_a = {1'b0, bj[9] ? ~bj[8:0] : bj[8:0]};
+        S_W1:    btab_a = {1'b0, bj1[9] ? ~bj1[8:0] : bj1[8:0]};
+        S_C0:    btab_a = {1'b1, ci};
+        default: btab_a = {1'b1, ci + 9'd1};
+    endcase
+    ring_we = run && step == S_SUM && ph == 3'd2 && ecnt == 2'd3;
+    case (step)
+        S_T1:    ring_a = back(ewp, ESTEP);
+        S_T2:    ring_a = back(ewp, ESTEP << 1);
+        S_T3:    ring_a = back(ewp, ESTEP + (ESTEP << 1));
+        S_T4:    ring_a = back(ewp, ESTEP << 2);
+        default: ring_a = ewp;
+    endcase
+end
+
+// ------------------------------------------------------------------ the steps
+wire p0 = ph == 3'd0, p1 = ph == 3'd1, p2 = ph == 3'd2, p3 = ph == 3'd3, p4 = ph == 3'd4;
+
+initial begin left = 16'd0; right = 16'd0; end
+
+always @(posedge clk) begin
+    tick_d <= tick;
+    if (tick) begin
+        left  <= out_l;
+        right <= out_r;
+    end
+    if (tick_d) begin
+        in_v    <= voice;
+        on      <= pitch_on;
+        inc     <= pitch_inc;
+        mf      <= pitch_mf;
+        bass_on <= use_bass;
+        echo_on <= use_echo;
+        run     <= 1'b1;
+        step    <= S_TONE;
+        ph      <= 3'd0;
+    end else if (run) begin
+        ph <= p4 ? 3'd0 : ph + 3'd1;
+        if (p4) step <= step + 6'd1;
+
+        if (step < S_LFO) begin                    // tone
+            if (p2) begin ma <= bq_c; mb <= bq_d; end
+            if (p4) begin
+                acc <= bq_sum;
+                if (bq_last) begin
+                    if (step == 6'd4)  begin n0 <= bq_y; res0 <= bq_sum[15:0]; end
+                    if (step == 6'd9)  begin n1 <= bq_y; res1 <= bq_sum[15:0]; end
+                    if (step == 6'd14) begin
+                        n2  <= bq_y;
+                        res2 <= bq_sum[15:0];
+                        x2  <= x1;   x1  <= x0;
+                        y02 <= y01;  y01 <= n0;
+                        y12 <= y11;  y11 <= n1;
+                        y22 <= y21;  y21 <= bq_y;
+                    end
+                end
+            end
+        end
+
+        case (step)
+        // ---- the chorus's sine: a parabola, bent into shape
+        S_LFO: begin
+            if (p0) lfo <= lfo + LFO_STEP;
+            if (p2) begin ma <= sx; mb <= 18'sd65536 - sx_abs; end
+            if (p4) par <= {mp[31:16], 2'b00};
+        end
+        S_SQR: begin
+            if (p2) begin ma <= par; mb <= par_abs; end
+            if (p4) sine <= mp[33:16];             // the square, for a moment
+        end
+        S_SINE: begin
+            if (p2) begin ma <= sine - par; mb <= SINE_FIX; end
+            if (p4) sine <= par + $signed(mp[33:16]);
+        end
+        S_MOD: begin
+            if (p2) begin ma <= CH_DEPTH; mb <= sine; end
+            if (p4) begin sway <= mp[35:16]; side <= 1'b0; end
+        end
+        // ---- one side of the chorus
+        S_A, S_A + 6'd4: if (p2) ca <= $signed(line_q);
+        S_B, S_B + 6'd4: begin
+            if (p2) begin ma <= $signed(line_q) - ca; mb <= $signed({10'd0, df}); end
+            if (p4) wd <= ca + $signed(mp[25:8]);
+        end
+        S_DRY, S_DRY + 6'd4: begin
+            if (p2) begin ma <= cur; mb <= bass_on ? DRY_B : DRY; end
+            if (p4) acc <= {{4{mp[35]}}, mp};
+        end
+        S_WET, S_WET + 6'd4: begin
+            if (p2) begin ma <= wd; mb <= bass_on ? WET_B : WET; end
+            if (p4) begin
+                if (!side) out_l <= wet_out; else out_r <= wet_out;
+                side <= 1'b1;
+                if (side) wp <= wp + 10'd1;
+            end
+        end
+        // ---- the bass
+        S_PITCH: begin
+            if (p0) bstep <= ticks[28:1];
+            if ((p1 || p2 || p3) && bstep > BASS_MAX) bstep <= bstep >> 1;
+            if (p4) begin
+                if (on) begin
+                    if (pluck) begin
+                        decay <= BASS_START;
+                        gap   <= BASS_GAP;
+                    end
+                    cur_step <= bstep;
+                    loud     <= mf;
+                    alive    <= BASS_HOLD;
+                end else if (alive != 11'd0)
+                    alive <= alive - 11'd1;
+            end
+        end
+        S_ENV: if (p2) begin
+            if (gap != 11'd0) gap <= gap - 11'd1;
+            amp   <= amp_new[25] ? 24'd0 : amp_new[23:0];
+            decay <= decay - (decay >> 13);
+            bph   <= bph + {4'd0, cur_step};
+        end
+        S_W0: if (p2) s0 <= bj[9] ? -bq_ext : bq_ext;
+        S_W1: begin
+            if (p2) begin
+                ma <= (bj1[9] ? -bq_ext : bq_ext) - s0;
+                mb <= $signed({10'd0, bph[21:14]});
+            end
+            if (p4) bw <= s0 + $signed(mp[25:8]);
+        end
+        S_AMP: begin
+            if (p2) begin ma <= bw; mb <= $signed({2'b00, amp[23:8]}); end
+            if (p4) bu <= mp[32:15];
+        end
+        S_C0: if (p2) c0 <= bq_ext;
+        S_C1: begin
+            if (p2) begin ma <= bq_ext - c0; mb <= $signed({12'd0, au[5:0]}); end
+            if (p4) bc <= c0 + $signed(mp[23:6]);
+        end
+        S_LEV: begin
+            if (p2) begin ma <= bu[17] ? -bc : bc; mb <= loud ? BASS_LEVEL_MIC : BASS_LEVEL; end
+            if (p4 && bass_on) begin
+                out_l <= sat16($signed({{5{out_l[15]}}, out_l}) + $signed({{5{bass_out[15]}}, bass_out}));
+                out_r <= sat16($signed({{5{out_r[15]}}, out_r}) + $signed({{5{bass_out[15]}}, bass_out}));
+            end
+        end
+        // ---- the echo
+        S_SUM: begin
+            if (p0) esum <= esum + $signed({{2{middle[15]}}, middle});
+            if (p4) begin
+                if (ecnt == 2'd3) begin
+                    old_l <= new_l;
+                    old_r <= new_r;
+                end else
+                    step <= S_OUT;
+            end
+        end
+        S_T1: begin
+            if (p2) begin ma <= ring_q; mb <= EG1; end
+            if (p4) acc <= {{4{mp[35]}}, mp};
+        end
+        S_T3: begin
+            if (p2) begin ma <= ring_q; mb <= EG3; end
+            if (p4) new_l <= tap_sum[33:16];
+        end
+        S_T2: begin
+            if (p2) begin ma <= ring_q; mb <= EG2; end
+            if (p4) acc <= {{4{mp[35]}}, mp};
+        end
+        S_T4: begin
+            if (p2) begin ma <= ring_q; mb <= EG4; end
+            if (p4) begin
+                new_r <= tap_sum[33:16];
+                ewp   <= ewp == ERING - 14'd1 ? 14'd0 : ewp + 14'd1;
+                esum  <= 18'sd0;
+            end
+        end
+        S_OUT: begin
+            if (p0) ecnt <= ecnt + 2'd1;
+            if (p1) begin
+                ei_l <= between(old_l, new_l, ecnt);
+                ei_r <= between(old_r, new_r, ecnt);
+            end
+            if (p2) begin
+                es1_l <= es1_l + $signed(e1d_l[21:1]);
+                es1_r <= es1_r + $signed(e1d_r[21:1]);
+            end
+            if (p3) begin
+                es2_l <= es2_l + $signed(e2d_l[21:1]);
+                es2_r <= es2_r + $signed(e2d_r[21:1]);
+            end
+            if (p4) begin
+                if (echo_on) begin
+                    out_l <= sat16($signed({{5{out_l[15]}}, out_l}) + $signed({{4{es2_l[20]}}, es2_l[20:4]}));
+                    out_r <= sat16($signed({{5{out_r[15]}}, out_r}) + $signed({{4{es2_r[20]}}, es2_r[20:4]}));
+                end
+                run <= 1'b0;
+            end
+        end
+        default: ;
+        endcase
+    end
+end
+
+endmodule
+=== new src/sound_wave.hex 2048
+0050
+00f1
+0191
+0231
+02d1
+0371
+0410
+04ae
+054c
+05e9
+0685
+0721
+07bb
+0854
+08ec
+0983
+0a19
+0aad
+0b40
+0bd1
+0c61
+0cef
+0d7b
+0e06
+0e8e
+0f15
+0f9a
+101d
+109e
+111c
+1199
+1213
+128b
+1300
+1374
+13e5
+1453
+14bf
+1529
+1590
+15f5
+1657
+16b7
+1714
+176e
+17c6
+181b
+186e
+18be
+190c
+1957
+199f
+19e5
+1a28
+1a69
+1aa7
+1ae3
+1b1c
+1b53
+1b87
+1bb9
+1be9
+1c16
+1c41
+1c69
+1c90
+1cb4
+1cd6
+1cf5
+1d13
+1d2f
+1d48
+1d60
+1d76
+1d89
+1d9b
+1dac
+1dba
+1dc7
+1dd2
+1ddc
+1de4
+1dea
+1df0
+1df3
+1df6
+1df7
+1df7
+1df6
+1df3
+1df0
+1deb
+1de6
+1ddf
+1dd8
+1dd0
+1dc7
+1dbd
+1db3
+1da8
+1d9c
+1d90
+1d83
+1d76
+1d68
+1d5a
+1d4c
+1d3d
+1d2e
+1d1e
+1d0e
+1cfe
+1cee
+1cde
+1ccd
+1cbd
+1cac
+1c9b
+1c8a
+1c79
+1c68
+1c57
+1c46
+1c35
+1c24
+1c13
+1c02
+1bf1
+1be0
+1bd0
+1bbf
+1bae
+1b9e
+1b8d
+1b7d
+1b6d
+1b5c
+1b4c
+1b3c
+1b2c
+1b1c
+1b0c
+1afc
+1aec
+1adc
+1acd
+1abd
+1aad
+1a9d
+1a8e
+1a7e
+1a6e
+1a5e
+1a4e
+1a3e
+1a2e
+1a1e
+1a0e
+19fe
+19ee
+19dd
+19cd
+19bc
+19ab
+199a
+1989
+1978
+1966
+1955
+1943
+1931
+191f
+190d
+18fa
+18e8
+18d5
+18c2
+18ae
+189b
+1887
+1873
+185f
+184b
+1836
+1822
+180d
+17f8
+17e3
+17cd
+17b8
+17a2
+178c
+1776
+1760
+1749
+1733
+171c
+1705
+16ee
+16d7
+16c0
+16a9
+1692
+167b
+1663
+164c
+1635
+161d
+1606
+15ef
+15d7
+15c0
+15a8
+1591
+157a
+1563
+154c
+1535
+151e
+1507
+14f1
+14da
+14c4
+14ae
+1498
+1482
+146c
+1457
+1441
+142c
+1417
+1402
+13ee
+13da
+13c5
+13b2
+139e
+138a
+1377
+1364
+1351
+133f
+132d
+131a
+1309
+12f7
+12e6
+12d4
+12c3
+12b3
+12a2
+1292
+1281
+1271
+1262
+1252
+1242
+1233
+1224
+1215
+1206
+11f7
+11e9
+11da
+11cc
+11be
+11af
+11a1
+1193
+1185
+1177
+116a
+115c
+114e
+1140
+1132
+1124
+1117
+1109
+10fb
+10ed
+10df
+10d1
+10c3
+10b5
+10a7
+1099
+108a
+107c
+106d
+105f
+1050
+1041
+1032
+1023
+1014
+1005
+0ff5
+0fe6
+0fd6
+0fc6
+0fb6
+0fa6
+0f96
+0f86
+0f76
+0f65
+0f54
+0f44
+0f33
+0f22
+0f11
+0eff
+0eee
+0edd
+0ecb
+0eba
+0ea8
+0e96
+0e85
+0e73
+0e61
+0e4f
+0e3d
+0e2b
+0e19
+0e07
+0df5
+0de3
+0dd1
+0dbf
+0dad
+0d9b
+0d89
+0d77
+0d66
+0d54
+0d42
+0d30
+0d1f
+0d0e
+0cfc
+0ceb
+0cda
+0cc9
+0cb8
+0ca7
+0c96
+0c86
+0c75
+0c65
+0c55
+0c45
+0c35
+0c25
+0c16
+0c06
+0bf7
+0be8
+0bd9
+0bca
+0bbc
+0bad
+0b9f
+0b90
+0b82
+0b74
+0b66
+0b59
+0b4b
+0b3d
+0b30
+0b23
+0b15
+0b08
+0afb
+0aee
+0ae1
+0ad5
+0ac8
+0abb
+0aae
+0aa2
+0a95
+0a88
+0a7c
+0a6f
+0a62
+0a56
+0a49
+0a3c
+0a2f
+0a22
+0a15
+0a08
+09fb
+09ee
+09e1
+09d3
+09c5
+09b8
+09aa
+099c
+098d
+097f
+0970
+0962
+0953
+0943
+0934
+0924
+0915
+0905
+08f4
+08e4
+08d3
+08c2
+08b1
+089f
+088e
+087c
+0869
+0857
+0844
+0831
+081e
+080a
+07f7
+07e3
+07ce
+07ba
+07a5
+0790
+077b
+0765
+074f
+073a
+0723
+070d
+06f6
+06e0
+06c9
+06b1
+069a
+0682
+066b
+0653
+063b
+0623
+060a
+05f2
+05d9
+05c0
+05a8
+058f
+0576
+055c
+0543
+052a
+0511
+04f7
+04de
+04c4
+04ab
+0491
+0478
+045e
+0444
+042b
+0411
+03f8
+03de
+03c4
+03ab
+0392
+0378
+035f
+0345
+032c
+0313
+02fa
+02e1
+02c8
+02af
+0296
+027d
+0264
+024b
+0233
+021a
+0202
+01e9
+01d1
+01b9
+01a0
+0188
+0170
+0158
+0140
+0128
+0110
+00f8
+00e1
+00c9
+00b1
+0099
+0082
+006a
+0053
+003b
+0023
+000c
+0023
+0069
+00b0
+00f6
+013c
+0182
+01c9
+020f
+0255
+029b
+02e1
+0327
+036c
+03b2
+03f7
+043d
+0482
+04c7
+050c
+0551
+0596
+05db
+061f
+0663
+06a7
+06eb
+072f
+0772
+07b6
+07f9
+083c
+087e
+08c0
+0903
+0944
+0986
+09c7
+0a08
+0a49
+0a8a
+0aca
+0b0a
+0b49
+0b89
+0bc8
+0c06
+0c45
+0c82
+0cc0
+0cfd
+0d3a
+0d77
+0db3
+0def
+0e2a
+0e65
+0ea0
+0eda
+0f14
+0f4d
+0f86
+0fbf
+0ff7
+102f
+1066
+109d
+10d4
+110a
+113f
+1174
+11a9
+11dd
+1211
+1244
+1277
+12a9
+12db
+130c
+133d
+136d
+139d
+13cc
+13fb
+1429
+1457
+1484
+14b1
+14dd
+1509
+1534
+155f
+1589
+15b3
+15dc
+1604
+162c
+1654
+167b
+16a1
+16c7
+16ec
+1711
+1735
+1758
+177b
+179e
+17c0
+17e1
+1802
+1822
+1842
+1861
+1880
+189e
+18bb
+18d8
+18f5
+1911
+192c
+1946
+1961
+197a
+1993
+19ac
+19c4
+19db
+19f2
+1a08
+1a1e
+1a33
+1a48
+1a5c
+1a6f
+1a82
+1a95
+1aa6
+1ab8
+1ac9
+1ad9
+1ae9
+1af8
+1b07
+1b15
+1b23
+1b30
+1b3c
+1b48
+1b54
+1b5f
+1b6a
+1b74
+1b7d
+1b86
+1b8f
+1b97
+1b9f
+1ba6
+1bac
+1bb3
+1bb8
+1bbd
+1bc2
+1bc6
+1bca
+1bce
+1bd1
+1bd3
+1bd5
+1bd7
+1bd8
+1bd8
+1bd9
+1bd8
+1bd8
+1bd7
+1bd5
+1bd4
+1bd1
+1bcf
+1bcc
+1bc8
+1bc4
+1bc0
+1bbc
+1bb7
+1bb1
+1bac
+1ba6
+1b9f
+1b99
+1b91
+1b8a
+1b82
+1b7a
+1b72
+1b69
+1b60
+1b56
+1b4d
+1b43
+1b38
+1b2e
+1b23
+1b18
+1b0c
+1b00
+1af4
+1ae8
+1adb
+1acf
+1ac2
+1ab4
+1aa7
+1a99
+1a8b
+1a7d
+1a6e
+1a5f
+1a50
+1a41
+1a32
+1a22
+1a12
+1a02
+19f2
+19e2
+19d1
+19c1
+19b0
+199f
+198d
+197c
+196b
+1959
+1947
+1935
+1923
+1911
+18fe
+18ec
+18d9
+18c6
+18b3
+18a0
+188d
+187a
+1866
+1853
+183f
+182c
+1818
+1804
+17f0
+17dc
+17c8
+17b4
+17a0
+178c
+1777
+1763
+174f
+173a
+1726
+1711
+16fc
+16e8
+16d3
+16be
+16a9
+1694
+167f
+166a
+1655
+1640
+162b
+1616
+1601
+15ec
+15d7
+15c2
+15ad
+1598
+1583
+156e
+1558
+1543
+152e
+1519
+1504
+14ef
+14da
+14c4
+14af
+149a
+1485
+1470
+145b
+1446
+1430
+141b
+1406
+13f1
+13dc
+13c7
+13b2
+139d
+1388
+1373
+135e
+1349
+1334
+131f
+130a
+12f5
+12e1
+12cc
+12b7
+12a2
+128d
+1278
+1264
+124f
+123a
+1225
+1211
+11fc
+11e7
+11d3
+11be
+11a9
+1194
+1180
+116b
+1157
+1142
+112d
+1119
+1104
+10ef
+10db
+10c6
+10b2
+109d
+1088
+1074
+105f
+104b
+1036
+1021
+100d
+0ff8
+0fe3
+0fcf
+0fba
+0fa5
+0f91
+0f7c
+0f67
+0f52
+0f3e
+0f29
+0f14
+0eff
+0eea
+0ed5
+0ec0
+0eab
+0e96
+0e81
+0e6c
+0e57
+0e42
+0e2d
+0e18
+0e03
+0ded
+0dd8
+0dc3
+0dad
+0d98
+0d82
+0d6d
+0d57
+0d41
+0d2c
+0d16
+0d00
+0cea
+0cd4
+0cbe
+0ca8
+0c92
+0c7c
+0c66
+0c4f
+0c39
+0c23
+0c0c
+0bf5
+0bdf
+0bc8
+0bb1
+0b9a
+0b83
+0b6c
+0b55
+0b3e
+0b27
+0b10
+0af8
+0ae1
+0ac9
+0ab2
+0a9a
+0a82
+0a6a
+0a52
+0a3a
+0a22
+0a0a
+09f1
+09d9
+09c1
+09a8
+098f
+0977
+095e
+0945
+092c
+0913
+08fa
+08e0
+08c7
+08ad
+0894
+087a
+0861
+0847
+082d
+0813
+07f9
+07df
+07c4
+07aa
+0790
+0775
+075b
+0740
+0725
+070a
+06ef
+06d4
+06b9
+069e
+0683
+0668
+064c
+0631
+0615
+05f9
+05de
+05c2
+05a6
+058a
+056e
+0552
+0536
+051a
+04fd
+04e1
+04c5
+04a8
+048b
+046f
+0452
+0435
+0419
+03fc
+03df
+03c2
+03a5
+0388
+036b
+034d
+0330
+0313
+02f6
+02d8
+02bb
+029d
+0280
+0262
+0245
+0227
+020a
+01ec
+01ce
+01b1
+0193
+0175
+0157
+013a
+011c
+00fe
+00e0
+00c2
+00a4
+0087
+0069
+004b
+002d
+000f
+0050
+00ef
+018e
+022d
+02cb
+0369
+0406
+04a3
+053f
+05d9
+0673
+070b
+07a3
+0838
+08cd
+0960
+09f1
+0a80
+0b0d
+0b99
+0c22
+0ca9
+0d2e
+0db1
+0e32
+0eaf
+0f2b
+0fa4
+101a
+108d
+10fe
+116c
+11d6
+123e
+12a3
+1305
+1364
+13c0
+1419
+146e
+14c1
+1510
+155c
+15a4
+15ea
+162c
+166b
+16a7
+16e0
+1715
+1747
+1777
+17a3
+17cb
+17f1
+1814
+1833
+1850
+186a
+1880
+1894
+18a6
+18b4
+18c0
+18c9
+18cf
+18d3
+18d5
+18d4
+18d0
+18cb
+18c3
+18ba
+18ae
+18a0
+1891
+187f
+186c
+1857
+1841
+1829
+1810
+17f6
+17da
+17bd
+179f
+1780
+1761
+1740
+171f
+16fd
+16da
+16b7
+1694
+1670
+164c
+1627
+1603
+15df
+15ba
+1596
+1571
+154d
+152a
+1506
+14e3
+14c1
+149e
+147d
+145c
+143b
+141c
+13fd
+13df
+13c1
+13a5
+1389
+136e
+1354
+133b
+1323
+130c
+12f6
+12e1
+12cd
+12ba
+12a8
+1297
+1287
+1278
+126a
+125d
+1251
+1246
+123c
+1232
+122a
+1223
+121d
+1217
+1213
+120f
+120c
+120a
+1208
+1208
+1208
+1208
+1209
+120b
+120d
+1210
+1213
+1217
+121b
+121f
+1223
+1228
+122d
+1233
+1238
+123d
+1243
+1248
+124e
+1253
+1259
+125e
+1263
+1268
+126d
+1271
+1275
+1279
+127c
+127f
+1282
+1284
+1286
+1287
+1287
+1288
+1287
+1286
+1285
+1283
+1280
+127d
+1279
+1275
+1270
+126a
+1264
+125d
+1255
+124d
+1244
+123b
+1231
+1227
+121c
+1210
+1204
+11f7
+11ea
+11dd
+11cf
+11c0
+11b1
+11a2
+1193
+1183
+1173
+1162
+1151
+1141
+1130
+111e
+110d
+10fc
+10ea
+10d9
+10c8
+10b6
+10a5
+1094
+1083
+1072
+1062
+1051
+1041
+1032
+1022
+1013
+1005
+0ff7
+0fe9
+0fdc
+0fd0
+0fc4
+0fb8
+0fad
+0fa3
+0f99
+0f91
+0f88
+0f81
+0f7a
+0f74
+0f6e
+0f6a
+0f66
+0f63
+0f60
+0f5f
+0f5e
+0f5e
+0f5f
+0f60
+0f63
+0f66
+0f6a
+0f6e
+0f74
+0f7a
+0f81
+0f88
+0f91
+0f99
+0fa3
+0fad
+0fb8
+0fc4
+0fd0
+0fdc
+0fe9
+0ff7
+1005
+1013
+1022
+1032
+1041
+1051
+1062
+1072
+1083
+1094
+10a5
+10b6
+10c8
+10d9
+10ea
+10fc
+110d
+111e
+1130
+1141
+1151
+1162
+1173
+1183
+1193
+11a2
+11b1
+11c0
+11cf
+11dd
+11ea
+11f7
+1204
+1210
+121c
+1227
+1231
+123b
+1244
+124d
+1255
+125d
+1264
+126a
+1270
+1275
+1279
+127d
+1280
+1283
+1285
+1286
+1287
+1288
+1287
+1287
+1286
+1284
+1282
+127f
+127c
+1279
+1275
+1271
+126d
+1268
+1263
+125e
+1259
+1253
+124e
+1248
+1243
+123d
+1238
+1233
+122d
+1228
+1223
+121f
+121b
+1217
+1213
+1210
+120d
+120b
+1209
+1208
+1208
+1208
+1208
+120a
+120c
+120f
+1213
+1217
+121d
+1223
+122a
+1232
+123c
+1246
+1251
+125d
+126a
+1278
+1287
+1297
+12a8
+12ba
+12cd
+12e1
+12f6
+130c
+1323
+133b
+1354
+136e
+1389
+13a5
+13c1
+13df
+13fd
+141c
+143b
+145c
+147d
+149e
+14c1
+14e3
+1506
+152a
+154d
+1571
+1596
+15ba
+15df
+1603
+1627
+164c
+1670
+1694
+16b7
+16da
+16fd
+171f
+1740
+1761
+1780
+179f
+17bd
+17da
+17f6
+1810
+1829
+1841
+1857
+186c
+187f
+1891
+18a0
+18ae
+18ba
+18c3
+18cb
+18d0
+18d4
+18d5
+18d3
+18cf
+18c9
+18c0
+18b4
+18a6
+1894
+1880
+186a
+1850
+1833
+1814
+17f1
+17cb
+17a3
+1777
+1747
+1715
+16e0
+16a7
+166b
+162c
+15ea
+15a4
+155c
+1510
+14c1
+146e
+1419
+13c0
+1364
+1305
+12a3
+123e
+11d6
+116c
+10fe
+108d
+101a
+0fa4
+0f2b
+0eaf
+0e32
+0db1
+0d2e
+0ca9
+0c22
+0b99
+0b0d
+0a80
+09f1
+0960
+08cd
+0838
+07a3
+070b
+0673
+05d9
+053f
+04a3
+0406
+0369
+02cb
+022d
+018e
+00ef
+0050
+0021
+0062
+00a4
+00e5
+0127
+0168
+01aa
+01eb
+022c
+026d
+02ae
+02ef
+0330
+0371
+03b1
+03f2
+0432
+0472
+04b2
+04f2
+0531
+0571
+05b0
+05ef
+062e
+066c
+06ab
+06e9
+0726
+0764
+07a1
+07de
+081a
+0857
+0893
+08ce
+090a
+0945
+097f
+09ba
+09f4
+0a2d
+0a66
+0a9f
+0ad8
+0b10
+0b47
+0b7f
+0bb5
+0bec
+0c22
+0c57
+0c8c
+0cc1
+0cf5
+0d29
+0d5c
+0d8e
+0dc1
+0df2
+0e24
+0e55
+0e85
+0eb5
+0ee4
+0f13
+0f41
+0f6e
+0f9c
+0fc8
+0ff4
+1020
+104b
+1075
+109f
+10c9
+10f1
+111a
+1141
+1168
+118f
+11b5
+11da
+11ff
+1223
+1247
+126a
+128d
+12af
+12d0
+12f1
+1311
+1330
+134f
+136e
+138c
+13a9
+13c6
+13e2
+13fd
+1418
+1433
+144c
+1466
+147e
+1496
+14ae
+14c5
+14db
+14f1
+1506
+151a
+152f
+1542
+1555
+1567
+1579
+158b
+159b
+15ac
+15bb
+15cb
+15d9
+15e7
+15f5
+1602
+160f
+161b
+1626
+1631
+163c
+1646
+1650
+1659
+1662
+166a
+1672
+1679
+1680
+1686
+168c
+1692
+1697
+169c
+16a0
+16a4
+16a7
+16ab
+16ad
+16b0
+16b2
+16b3
+16b4
+16b5
+16b6
+16b6
+16b6
+16b6
+16b5
+16b4
+16b3
+16b1
+16af
+16ad
+16aa
+16a8
+16a5
+16a1
+169e
+169a
+1696
+1692
+168e
+1689
+1684
+167f
+167a
+1675
+166f
+166a
+1664
+165e
+1658
+1652
+164b
+1645
+163e
+1638
+1631
+162a
+1623
+161c
+1615
+160e
+1607
+1600
+15f9
+15f1
+15ea
+15e3
+15dc
+15d4
+15cd
+15c6
+15be
+15b7
+15b0
+15a9
+15a2
+159b
+1594
+158d
+1586
+157f
+1578
+1572
+156b
+1565
+155e
+1558
+1552
+154c
+1546
+1540
+153b
+1535
+1530
+152a
+1525
+1520
+151c
+1517
+1512
+150e
+150a
+1506
+1502
+14fe
+14fb
+14f8
+14f4
+14f2
+14ef
+14ec
+14ea
+14e8
+14e6
+14e4
+14e2
+14e1
+14e0
+14df
+14de
+14dd
+14dd
+14dd
+14dd
+14dd
+14dd
+14de
+14df
+14e0
+14e1
+14e2
+14e4
+14e6
+14e8
+14ea
+14ec
+14ef
+14f2
+14f4
+14f8
+14fb
+14fe
+1502
+1506
+150a
+150e
+1512
+1517
+151c
+1520
+1525
+152a
+1530
+1535
+153b
+1540
+1546
+154c
+1552
+1558
+155e
+1565
+156b
+1572
+1578
+157f
+1586
+158d
+1594
+159b
+15a2
+15a9
+15b0
+15b7
+15be
+15c6
+15cd
+15d4
+15dc
+15e3
+15ea
+15f1
+15f9
+1600
+1607
+160e
+1615
+161c
+1623
+162a
+1631
+1638
+163e
+1645
+164b
+1652
+1658
+165e
+1664
+166a
+166f
+1675
+167a
+167f
+1684
+1689
+168e
+1692
+1696
+169a
+169e
+16a1
+16a5
+16a8
+16aa
+16ad
+16af
+16b1
+16b3
+16b4
+16b5
+16b6
+16b6
+16b6
+16b6
+16b5
+16b4
+16b3
+16b2
+16b0
+16ad
+16ab
+16a7
+16a4
+16a0
+169c
+1697
+1692
+168c
+1686
+1680
+1679
+1672
+166a
+1662
+1659
+1650
+1646
+163c
+1631
+1626
+161b
+160f
+1602
+15f5
+15e7
+15d9
+15cb
+15bb
+15ac
+159b
+158b
+1579
+1567
+1555
+1542
+152f
+151a
+1506
+14f1
+14db
+14c5
+14ae
+1496
+147e
+1466
+144c
+1433
+1418
+13fd
+13e2
+13c6
+13a9
+138c
+136e
+134f
+1330
+1311
+12f1
+12d0
+12af
+128d
+126a
+1247
+1223
+11ff
+11da
+11b5
+118f
+1168
+1141
+111a
+10f1
+10c9
+109f
+1075
+104b
+1020
+0ff4
+0fc8
+0f9c
+0f6e
+0f41
+0f13
+0ee4
+0eb5
+0e85
+0e55
+0e24
+0df2
+0dc1
+0d8e
+0d5c
+0d29
+0cf5
+0cc1
+0c8c
+0c57
+0c22
+0bec
+0bb5
+0b7f
+0b47
+0b10
+0ad8
+0a9f
+0a66
+0a2d
+09f4
+09ba
+097f
+0945
+090a
+08ce
+0893
+0857
+081a
+07de
+07a1
+0764
+0726
+06e9
+06ab
+066c
+062e
+05ef
+05b0
+0571
+0531
+04f2
+04b2
+0472
+0432
+03f2
+03b1
+0371
+0330
+02ef
+02ae
+026d
+022c
+01eb
+01aa
+0168
+0127
+00e5
+00a4
+0062
+0021
+=== new src/trap_rom.vh 83
+// made by tools/trap_rom.py: do not edit
+localparam [7:0] TRAP_FLAG = 8'h0c;   // low byte of 'flag'
+function [7:0] trap_rom(input [6:0] a);
+   case(a)
+      7'd0: trap_rom = 8'h14;
+      7'd1: trap_rom = 8'h08;
+      7'd2: trap_rom = 8'h15;
+      7'd3: trap_rom = 8'hf3;
+      7'd4: trap_rom = 8'h3e;
+      7'd5: trap_rom = 8'h0f;
+      7'd6: trap_rom = 8'hd3;
+      7'd7: trap_rom = 8'hfe;
+      7'd8: trap_rom = 8'h21;
+      7'd9: trap_rom = 8'h3f;
+      7'd10: trap_rom = 8'h05;
+      7'd11: trap_rom = 8'he5;
+      7'd12: trap_rom = 8'hcd;
+      7'd13: trap_rom = 8'h3d;
+      7'd14: trap_rom = 8'h39;
+      7'd15: trap_rom = 8'h65;
+      7'd16: trap_rom = 8'h08;
+      7'd17: trap_rom = 8'hcb;
+      7'd18: trap_rom = 8'h11;
+      7'd19: trap_rom = 8'had;
+      7'd20: trap_rom = 8'hc0;
+      7'd21: trap_rom = 8'h79;
+      7'd22: trap_rom = 8'h1f;
+      7'd23: trap_rom = 8'h08;
+      7'd24: trap_rom = 8'h7a;
+      7'd25: trap_rom = 8'hb3;
+      7'd26: trap_rom = 8'h28;
+      7'd27: trap_rom = 8'h19;
+      7'd28: trap_rom = 8'hcd;
+      7'd29: trap_rom = 8'h3d;
+      7'd30: trap_rom = 8'h39;
+      7'd31: trap_rom = 8'h7c;
+      7'd32: trap_rom = 8'had;
+      7'd33: trap_rom = 8'h67;
+      7'd34: trap_rom = 8'h08;
+      7'd35: trap_rom = 8'h30;
+      7'd36: trap_rom = 8'h05;
+      7'd37: trap_rom = 8'hdd;
+      7'd38: trap_rom = 8'h75;
+      7'd39: trap_rom = 8'h00;
+      7'd40: trap_rom = 8'h18;
+      7'd41: trap_rom = 8'h05;
+      7'd42: trap_rom = 8'hdd;
+      7'd43: trap_rom = 8'h7e;
+      7'd44: trap_rom = 8'h00;
+      7'd45: trap_rom = 8'had;
+      7'd46: trap_rom = 8'hc0;
+      7'd47: trap_rom = 8'hdd;
+      7'd48: trap_rom = 8'h23;
+      7'd49: trap_rom = 8'h1b;
+      7'd50: trap_rom = 8'h08;
+      7'd51: trap_rom = 8'h18;
+      7'd52: trap_rom = 8'he3;
+      7'd53: trap_rom = 8'hcd;
+      7'd54: trap_rom = 8'h3d;
+      7'd55: trap_rom = 8'h39;
+      7'd56: trap_rom = 8'h7c;
+      7'd57: trap_rom = 8'had;
+      7'd58: trap_rom = 8'hfe;
+      7'd59: trap_rom = 8'h01;
+      7'd60: trap_rom = 8'hc9;
+      7'd61: trap_rom = 8'hdb;
+      7'd62: trap_rom = 8'hf7;
+      7'd63: trap_rom = 8'h1f;
+      7'd64: trap_rom = 8'h38;
+      7'd65: trap_rom = 8'h06;
+      7'd66: trap_rom = 8'h1f;
+      7'd67: trap_rom = 8'h30;
+      7'd68: trap_rom = 8'hf8;
+      7'd69: trap_rom = 8'hc1;
+      7'd70: trap_rom = 8'haf;
+      7'd71: trap_rom = 8'hc9;
+      7'd72: trap_rom = 8'hdb;
+      7'd73: trap_rom = 8'hf5;
+      7'd74: trap_rom = 8'h6f;
+      7'd75: trap_rom = 8'hc9;
+      default: trap_rom = 8'hc9;
+   endcase
+endfunction
+=== new tools/build_upstream.sh 5
+#!/bin/sh
+# Builds the unchanged upstream sources (a copy in build/upstream).
+set -eu
+cd "$(dirname "$0")/../build/upstream"
+../../tools/gowin_slot.sh nice -n 15 ../../../../shared/tang/tools/gw_sh.sh build.tcl nano20k -NSAppSleepDisabled YES < /dev/null > build.log 2>&1
+=== new tools/check_timing.py 24
+#!/usr/bin/env python3
+"""Prints Gowin's clock speeds and fails if any timing path is violated.
+check_timing.py impl/pnr/loader_tr_content.html"""
+import html
+import re
+import sys
+
+page = open(sys.argv[1], errors="replace").read()
+rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
+         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
+
+violations = {}
+for cells in rows:
+    # clock speeds: number, clock name, constraint, actual, levels, entity
+    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
+        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
+    for kind in ("Setup", "Hold"):
+        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
+            violations[kind.lower()] = int(cells[1])
+if len(violations) != 2:
+    sys.exit("timing report not understood")
+print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
+sys.exit(1 if any(violations.values()) else 0)
+=== new tools/gowin_build.sh 16
+#!/bin/sh
+# Prepares gen/src and runs Gowin on it. Output in impl/, log in out/build.log.
+# Files of an earlier build are overwritten, never removed.
+set -eu
+cd "$(dirname "$0")/.."
+tools/prepare.sh
+mkdir -p out
+free_kb=$(df -k . | awk 'NR==2 {print $4}')
+[ "$free_kb" -gt 1572864 ] || { echo "less than 1.5 GB free, not building" >&2; exit 1; }
+# so that a bitstream left from an earlier run cannot be taken for this one
+if [ -f impl/pnr/zxspectrum_nano20k.fs ]; then touch out/before; fi
+touch out/start
+tools/gowin_slot.sh nice -n 15 ../../shared/tang/tools/gw_sh.sh build.tcl nano20k -NSAppSleepDisabled YES \
+    < /dev/null > out/build.log 2>&1 || { echo "build failed, see out/build.log" >&2; exit 1; }
+[ impl/pnr/zxspectrum_nano20k.fs -nt out/start ] || { echo "no new bitstream" >&2; exit 1; }
+echo "Gowin finished"
+=== new tools/gowin_slot.sh 24
+#!/bin/sh
+# gowin_slot.sh command...
+# Runs the command while holding one of the machine's two Gowin build slots
+# (directories in $SLOT_DIR, if that exists). Waits up to 90 minutes.
+SLOT_DIR=${SLOT_DIR:-/tmp/gowin-slots}
+slot=
+release() { [ -n "$slot" ] && rmdir "$slot" 2>/dev/null; slot=; }
+trap release EXIT
+trap 'release; exit 130' INT TERM
+if [ -d "$SLOT_DIR" ]; then
+    waited=0
+    while [ -z "$slot" ]; do
+        for n in 1 2; do
+            if mkdir "$SLOT_DIR/slot$n" 2>/dev/null; then slot="$SLOT_DIR/slot$n"; break; fi
+        done
+        [ -n "$slot" ] && break
+        [ $waited -eq 0 ] && echo "both Gowin slots are taken, waiting"
+        waited=$((waited + 1))
+        [ $waited -gt 180 ] && { echo "no Gowin slot after 90 minutes" >&2; exit 1; }
+        sleep 30
+    done
+    echo "took $(basename "$slot")"
+fi
+"$@"
+=== new tools/netlist.sh 15
+#!/bin/sh
+# gen/netlist/t80_fast.v: Gowin translates the T80 VHDL that is built into its
+# Verilog simulation netlist and tools/netlist_fast.py (from zx81/) rewrites it
+# for speed. No VHDL simulator is needed. Gowin ends with "Failed to place ...
+# IOBUF(s)" (more signals than pins); the netlist is written all the same.
+set -eu
+cd "$(dirname "$0")/.."
+OUT=gen/netlist
+[ -f $OUT/t80_fast.v ] && exit 0
+mkdir -p build/t80 $OUT
+(cd build/t80 && ../../tools/gowin_slot.sh nice -n 15 ../../../../shared/tang/tools/gw_sh.sh \
+    ../../tools/t80_netlist.tcl -NSAppSleepDisabled YES < /dev/null > ../t80_netlist.log 2>&1) || true
+VO=build/t80/impl/pnr/t80.vo
+[ -s $VO ] && grep -q '^endmodule' $VO || { echo "no netlist: build/t80_netlist.log" >&2; exit 1; }
+python3 -I tools/netlist_fast.py $VO $OUT/t80_fast.v t80_wrap
+=== new tools/netlist_fast.py 194
+#!/usr/bin/env python3
+"""Rewrites Gowin's simulation netlist (.vo, one module instance per LUT and
+flip-flop) as plain assigns and always blocks, which Icarus runs several times
+faster. The primitives' behaviour is taken from Gowin's simlib/gw2a/prim_sim.v;
+sim/tb_netlist.v runs both side by side to check the result.
+
+    netlist_fast.py t80.vo out.v new_module_name
+"""
+import collections
+import re
+import sys
+
+PRIM = re.compile(r'^(LUT[1-4]|ALU|DFF[A-Z]*|MUX2_LUT[5-8]|RAM16S4|RAM16SDP4|'
+                  r'IBUF|OBUF|INV|GND|VCC|GSR|pROM)\s+(\\\S+\s|\w+)\s*\($')
+
+ALU_S = {0: '({0}) ^ ({1})', 1: '({0}) ^ ~({1})',
+         2: '({2}) ? ({0}) ^ ({1}) : ({0}) ^ ~({1})', 3: '({0}) ^ ~({1})',
+         4: '({0}) ^ ~({1})', 5: '~({0}) ^ ({1})', 6: '({0})', 7: '~({0})',
+         8: '({2}) ? ({0}) : ~({0})', 9: '({0}) & ({1})'}
+ALU_C = {0: '({0})', 1: '({0})', 2: '({0})', 3: "1'b1", 4: '({0})',
+         5: '({1})', 6: "1'b0", 7: "1'b1", 8: '({0})', 9: '({0}) & ({1})'}
+
+
+def main(src, dst, name):
+    lines = open(src, encoding='latin-1').read().splitlines()
+    head, instances, params = [], [], collections.defaultdict(dict)
+    i = 0
+    seen_instance = False
+    while i < len(lines):
+        line = lines[i]
+        m = PRIM.match(line.rstrip())
+        if m:
+            seen_instance = True
+            kind, inst = m.group(1), m.group(2).strip()
+            ports = {}
+            i += 1
+            body = []
+            while True:
+                body.append(lines[i].strip())
+                if lines[i].rstrip().endswith(');'):
+                    break
+                i += 1
+            text = ' '.join(body)[:-2].strip()
+            for pm in re.finditer(r'\.(\w+)\(((?:[^()]|\([^()]*\))*)\)', text):
+                ports[pm.group(1)] = pm.group(2).strip() + ' '
+            instances.append((kind, inst, ports))
+        elif line.startswith('defparam'):
+            d = re.match(r'defparam\s+(\\\S+|\w+)\s*\.(\w+)\s*=\s*(.*?);', line)
+            if not d:
+                sys.exit('defparam not understood: ' + line)
+            params[d.group(1).strip()][d.group(2)] = d.group(3).strip()
+        elif line.startswith('endmodule'):
+            break
+        elif not seen_instance:
+            head.append(line)
+        elif line.strip():
+            sys.exit('line not understood: ' + line)
+        i += 1
+
+    out = []
+    for line in head:
+        if line.startswith('`timescale'):
+            continue
+        out.append(re.sub(r'^module\s+\w+', 'module ' + name, line))
+    clocked = collections.defaultdict(list)     # clock -> statements
+    grouped = collections.defaultdict(list)     # (clock, reset, ce)
+    asynchronous = collections.defaultdict(list)
+    n = 0
+    counts = collections.Counter()
+    for kind, inst, p in instances:
+        n += 1
+        counts[kind] += 1
+        par = params.get(inst, {})
+        if kind.startswith('LUT'):
+            width = int(kind[3])
+            init = par.get('INIT', "%d'h0" % (1 << width))
+            index = ', '.join(p['I%d' % k] for k in range(width - 1, -1, -1))
+            out.append('localparam [%d:0] L%d = %s;' % ((1 << width) - 1, n, init))
+            out.append('assign %s= L%d[{%s}];' % (p['F'], n, index))
+        elif kind == 'ALU':
+            mode = int(par.get('ALU_MODE', '0'))
+            a = (p['I0'], p['I1'], p.get('I3', "1'b0 "))
+            out.append('wire S%d = %s;' % (n, ALU_S[mode].format(*a)))
+            out.append('assign %s= S%d ^ (%s);' % (p['SUM'], n, p['CIN']))
+            if 'COUT' in p:
+                out.append('assign %s= S%d ? (%s) : (%s);'
+                           % (p['COUT'], n, p['CIN'], ALU_C[mode].format(*a)))
+        elif kind.startswith('MUX2'):
+            out.append('assign %s= (%s) ? (%s) : (%s);'
+                       % (p['O'], p['S0'], p['I1'], p['I0']))
+        elif kind in ('IBUF', 'OBUF'):
+            out.append('assign %s= %s;' % (p['O'], p['I']))
+        elif kind == 'INV':
+            out.append('assign %s= ~(%s);' % (p['O'], p['I']))
+        elif kind == 'GND':
+            out.append("assign %s= 1'b0;" % p['G'])
+        elif kind == 'VCC':
+            out.append("assign %s= 1'b1;" % p['V'])
+        elif kind == 'GSR':
+            pass
+        elif kind.startswith('RAM16'):
+            for b in range(4):
+                out.append('reg [15:0] M%d_%d = %s;'
+                           % (n, b, par.get('INIT_%d' % b, "16'h0000")))
+            read = p['AD'] if kind == 'RAM16S4' else p['RAD']
+            write = p['AD'] if kind == 'RAM16S4' else p['WAD']
+            out.append('wire [3:0] A%d = %s;' % (n, read))
+            out.append('wire [3:0] W%d = %s;' % (n, write))
+            out.append('wire [3:0] I%d = %s;' % (n, p['DI']))
+            out.append('assign %s= {M%d_3[A%d], M%d_2[A%d], M%d_1[A%d], M%d_0[A%d]};'
+                       % (p['DO'], n, n, n, n, n, n, n, n))
+            stmt = 'if (%s) begin %s end' % (
+                p['WRE'], ' '.join('M%d_%d[W%d] <= I%d[%d];' % (n, b, n, n, b)
+                                   for b in range(4)))
+            clocked[p['CLK']].append(stmt)
+        elif kind == 'pROM':
+            width = int(par['BIT_WIDTH'])
+            if par.get('READ_MODE', "1'b0") != "1'b0" or par.get('RESET_MODE') != '"SYNC"' or width not in (8, 16, 32):
+                sys.exit('pROM mode not handled')
+            whole = 0
+            for k in range(64):
+                v = par.get('INIT_RAM_%02X' % k)
+                if v:
+                    whole |= int(v.split("'h")[1].replace('_', ''), 16) << (256 * k)
+            depth = 16384 // width
+            low = {8: 3, 16: 4, 32: 5}[width]
+            out.append('reg [31:0] PR%d [0:%d];' % (n, depth - 1))
+            out.append('initial begin')
+            out += ["  PR%d[%d] = 32'h%x;" % (n, w, (whole >> (w * width)) & ((1 << width) - 1))
+                    for w in range(depth)]
+            out.append('end')
+            out.append('reg [31:0] Q%d = 32\'d0;' % n)
+            out.append('wire [13:0] PA%d = %s;' % (n, p['AD']))
+            out.append('assign %s= Q%d;' % (p['DO'], n))
+            clocked[p['CLK']].append(
+                "if (%s) Q%d <= 32'd0; else if (%s) Q%d <= PR%d[PA%d[13:%d]];"
+                % (p['RESET'], n, p['CE'], n, n, n, low))
+        elif kind.startswith('DFF'):
+            ones = kind in ('DFFS', 'DFFSE', 'DFFP', 'DFFPE')
+            init = par.get('INIT', "1'b1" if ones else "1'b0")
+            out.append('reg Q%d = %s;' % (n, init))
+            out.append('assign %s= Q%d;' % (p['Q'], n))
+            load = 'Q%d <= %s;' % (n, p['D'])
+            ce = p.get('CE')
+            if kind in ('DFF', 'DFFE'):
+                grouped[(p['CLK'], None, ce)].append((None, load))
+            elif kind in ('DFFR', 'DFFRE', 'DFFS', 'DFFSE'):
+                pin, value = ('SET', 1) if ones else ('RESET', 0)
+                grouped[(p['CLK'], p[pin], ce)].append(
+                    ("Q%d <= 1'b%d;" % (n, value), load))
+            elif kind in ('DFFC', 'DFFCE', 'DFFP', 'DFFPE'):
+                pin, value = ('PRESET', 1) if ones else ('CLEAR', 0)
+                asynchronous[(p['CLK'], p[pin], ce)].append(
+                    ("Q%d <= 1'b%d;" % (n, value), load))
+            else:
+                sys.exit('flip-flop not handled: ' + kind)
+        else:
+            sys.exit('primitive not handled: ' + kind)
+
+    def body(items, reset, ce):
+        loads = ' '.join(load for _, load in items)
+        if ce is not None:
+            loads = 'if (%s) begin %s end' % (ce, loads)
+        if reset is not None:
+            loads = 'if (%s) begin %s end else begin %s end' % (
+                reset, ' '.join(r for r, _ in items), loads)
+        return loads
+
+    for (clk, reset, ce), items in grouped.items():
+        clocked[clk].append(body(items, reset, ce))
+    for clk, stmts in clocked.items():
+        out.append('always @(posedge %s) begin' % clk)
+        out += ['  ' + s for s in stmts]
+        out.append('end')
+    controls = {}
+    for (clk, asyn, ce), items in asynchronous.items():
+        if asyn not in controls:
+            controls[asyn] = 'R%d' % (len(controls) + 1)
+            out.append('wire %s = %s;' % (controls[asyn], asyn))
+        r = controls[asyn]
+        out.append('always @(posedge %s or posedge %s)' % (clk, r))
+        out.append('  ' + body(items, r, ce))
+    print('%d groups of flip-flops' % (len(grouped) + len(asynchronous)))
+    out.append('endmodule')
+    open(dst, 'w').write('// generated by tools/netlist_fast.py from Gowin\'s '
+                         'netlist of the T80; do not edit\n`timescale 1ns/1ps\n'
+                         + '\n'.join(out) + '\n')
+    print('%s: %s' % (dst, ', '.join('%d %s' % (v, k) for k, v in sorted(counts.items()))))
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    main(*sys.argv[1:])
+=== new tools/prepare.sh 14
+#!/bin/sh
+# gen/src = upstream/src (unchanged) + patches/ + rtl/. Nothing is deleted:
+# every file is copied over what is there.
+set -eu
+cd "$(dirname "$0")/.."
+python3 -I tools/trap_rom.py
+mkdir -p gen/src
+cp -R upstream/src/. gen/src/
+for p in patches/*.patch; do
+    patch -s -p1 -d gen < "$p" || { echo "FAIL: $p does not apply" >&2; exit 1; }
+done
+cp rtl/fast_load.v rtl/trap_rom.vh gen/src/
+# the improved sound and its tables ($readmemh paths are beside the source)
+cp rtl/sound.v rtl/sound_fx.v rtl/sound_fir.mem rtl/sound_wave.hex rtl/sound_bass.hex gen/src/
+=== new tools/sound_beeptap.py 77
+#!/usr/bin/env python3
+"""sound_beeptap.py OUT.tap [--short]: a 48K BASIC program of BEEPs, run when loaded.
+(--short: four seconds of it, for the whole-core simulation.)
+
+Used for the sound captures (tools/sound_capture.sh): a scale, a one-voice tune,
+very low and very high notes, and a fast run of short notes.
+"""
+import math
+import sys
+
+BEEP, REM = 0xD7, 0xEA
+
+
+def number(v):
+    """ASCII digits followed by the ROM's hidden 5-byte form."""
+    text = ("%g" % v).replace("0.", ".")
+    if v == int(v) and -65535 <= v <= 65535:
+        n = int(v) & 0xFFFF
+        five = [0, 0xFF if v < 0 else 0, n & 255, n >> 8, 0]
+    else:
+        m, e = math.frexp(abs(v))
+        mant = int(round(m * (1 << 32)))
+        if mant == 1 << 32:
+            mant, e = 1 << 31, e + 1
+        b = mant.to_bytes(4, "big")
+        five = [e + 128, (b[0] & 0x7F) | (0x80 if v < 0 else 0), b[1], b[2], b[3]]
+    return text.encode() + bytes([0x0E] + five)
+
+
+def line(num, statements):
+    body = b":".join(statements) + b"\r"
+    return num.to_bytes(2, "big") + len(body).to_bytes(2, "little") + body
+
+
+def beep(d, p):
+    return bytes([BEEP]) + number(d) + b"," + number(p)
+
+
+def block(flag, data):
+    raw = bytes([flag]) + data
+    c = 0
+    for x in raw:
+        c ^= x
+    raw += bytes([c])
+    return len(raw).to_bytes(2, "little") + raw
+
+
+scale = [(0.3, p) for p in (0, 2, 4, 5, 7, 9, 11, 12)]
+q = 0.35
+tune = [(q, p) for p in (0, 2, 4, 0, 0, 2, 4, 0, 4, 5)] + [(2 * q, 7), (q, 4), (q, 5), (2 * q, 7)]
+tune += [(q / 2, p) for p in (7, 9, 7, 5)] + [(q, 4), (q, 0)]
+tune += [(q / 2, p) for p in (7, 9, 7, 5)] + [(q, 4), (q, 0)]
+tune += [(q, 0), (q, -5), (2 * q, 0)]
+extremes = [(0.5, -36), (0.5, -24), (0.5, -12), (0.4, 24), (0.4, 36), (0.4, 48)]
+runs = [(0.05, p) for p in range(-6, 19, 2)] + [(0.02, p) for p in range(18, -7, -1)]
+
+if "--short" in sys.argv:
+    scale = [(0.25, p) for p in (0, 4, 7, 12)]
+    tune = [(0.1, p) for p in (7, 9, 7, 5, 4, 0)]
+    extremes = [(0.3, -24), (0.2, 36)]
+    runs = [(0.02, p) for p in range(0, 12, 2)]
+
+prog = b""
+num = 10
+for group in (scale, tune, extremes, runs):
+    for i in range(0, len(group), 4):
+        prog += line(num, [beep(d, p) for d, p in group[i:i + 4]])
+        num += 10
+    # a second of quiet between the parts
+    prog += line(num, [bytes([0xF2]) + number(50)])       # PAUSE 50
+    num += 10
+
+name = b"beeps     "
+header = bytes([0]) + name + len(prog).to_bytes(2, "little") + (10).to_bytes(2, "little") \
+    + len(prog).to_bytes(2, "little")
+open(sys.argv[1], "wb").write(block(0x00, header) + block(0xFF, prog))
+print(len(prog), "bytes of BASIC")
+=== new tools/sound_capture.lua 59
+-- MAME 48K Spectrum: records what drives the speaker.  Used by
+-- tools/sound_capture.sh.  Output file $OUT: one line per change,
+--     <time in T-states of 3.5 MHz> <ear> <mic> <tape>
+-- ear/mic = bits 4/3 written to any even port; tape = bit 6 as read from
+-- port FE while the cassette plays.
+-- $KEYS: "frame:tag:mask:frames;..." holds a key matrix bit; "frame:type:TEXT;"
+-- types text.  $FRAMES: when to stop.  $SNAP: picture every N frames.
+local cpu = manager.machine.devices[":maincpu"]
+local io_space = cpu.spaces["io"]
+local out = io.open(os.getenv("OUT"), "w")
+local stop = tonumber(os.getenv("FRAMES"))
+local snap = tonumber(os.getenv("SNAP") or "250")
+local tape = os.getenv("TAPE") == "1"
+local ear, mic, tp = 0, 0, 0
+local function now() return manager.machine.time:as_ticks(3500000) end
+local function emit() out:write(string.format("%d %d %d %d\n", now(), ear, mic, tp)) end
+w_tap = io_space:install_write_tap(0, 0xffff, "snd_w", function(offset, data, mask)
+  if offset % 2 == 0 then
+    local e, m = (data >> 4) & 1, (data >> 3) & 1
+    if e ~= ear or m ~= mic then ear, mic = e, m; emit() end
+  end
+end)
+if tape then
+  r_tap = io_space:install_read_tap(0, 0xffff, "snd_r", function(offset, data, mask)
+    if offset % 2 == 0 and manager.machine.cassettes[":cassette"].is_playing then
+      local t = (data >> 6) & 1
+      if t ~= tp then tp = t; emit() end
+    end
+  end)
+end
+local jobs = {}
+for item in string.gmatch(os.getenv("KEYS") or "", "[^;]+") do
+  local f, rest = item:match("^(%d+):(.*)$")
+  jobs[#jobs + 1] = { at = tonumber(f), what = rest }
+end
+local frame = 0
+local function field(tag, mask)
+  for _, fl in pairs(manager.machine.ioport.ports[tag].fields) do
+    if fl.mask == mask then return fl end
+  end
+end
+sub = emu.add_machine_frame_notifier(function()
+  frame = frame + 1
+  for _, j in ipairs(jobs) do
+    local text = j.what:match("^type:(.*)$")
+    if text then
+      if frame == j.at then manager.machine.natkeyboard:post((text:gsub("\\n", "\n"))) end
+    elseif j.what == "play" then
+      if frame == j.at then manager.machine.cassettes[":cassette"]:play() end
+    else
+      local tag, mask, len = j.what:match("^(.-):(%d+):(%d+)$")
+      tag = ":" .. tag
+      if frame == j.at then field(tag, tonumber(mask)):set_value(1) end
+      if frame == j.at + tonumber(len) then field(tag, tonumber(mask)):clear_value() end
+    end
+  end
+  if frame % snap == 0 then manager.machine.video:snapshot() end
+  if frame >= stop then out:close(); manager.machine:exit() end
+end)
+=== new tools/sound_capture.sh 20
+#!/bin/sh
+# Captures speaker data from MAME (tools/sound_capture.lua), headless: no
+# window, no sound.
+#   tools/sound_capture.sh <workdir> <name> <frames> <keys> [mame media args...]
+# <workdir> holds roms/spectrum/spectrum.rom (the 48K ROM); the capture goes to
+# <workdir>/<name>.txt and pictures to <workdir>/snap_<name>/.  TAPE=1 also
+# records the tape input.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+work=$1 name=$2 frames=$3 keys=$4
+shift 4
+export SDL_VIDEODRIVER=dummy SDL_VIDEO_DRIVER=dummy
+cd "$work"
+OUT="$PWD/$name.txt" FRAMES=$frames KEYS=$keys nice -n 15 mame spectrum -bios en \
+    -rompath roms -homepath . -cfg_directory cfg -nvram_directory nv \
+    -input_directory inp -state_directory sta -diff_directory diff \
+    -video none -sound none -nothrottle -skip_gameinfo -noreadconfig \
+    -autoboot_delay 0 -autoboot_script "$here/sound_capture.lua" \
+    -snapshot_directory "snap_$name" "$@" > "$name.log" 2>&1
+wc -l "$name.txt"
+=== new tools/sound_model.cpp 611
+// Reference model of the improved sound (rtl/sound.v, rtl/sound_fx.v): integer
+// arithmetic, clock for clock where it matters, so its output equals the
+// Verilog's sample for sample (sim/sound_test.sh).
+//
+//   sound_model --tables rtl --edges capture.txt --from S --to S --out prefix
+//
+// capture.txt: "T-state ear mic tape" per change (tools/sound_capture.lua).
+// A T-state is 8 core clocks.  Writes one WAV per setting, prefix_original.wav,
+// _clean (mono), _wide, _hollow, _echo, _bass (stereo), and prints how much of
+// the time the voice locks, the bass notes and the levels.  With --vectors, also
+// prefix.stim (clock, input bits) and prefix.expect (clean, then left and right
+// of Wide, Hollow, Echo and Bass, per sample) for the Verilog bench.  --rich
+// writes the voice before the effects too.  --stim takes a whole-core run's
+// input bits and setting changes; prefix.expect then holds clock, clean, left and
+// right as the setting of the moment makes them.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+// ---------------------------------------------------------------- constants
+constexpr int PERIOD = 590;          // core clocks per audio sample
+constexpr int DECIM = 59;            // CIC decimation: 10 steps a sample
+constexpr int TAPS = 240;
+constexpr int PMIN = 1418;           // ticks of 8 clocks: 2.5 kHz
+constexpr int PMAX = 88594;          // 40 Hz
+constexpr int PBRIGHT = 1772;        // bright voice up to 2 kHz
+constexpr int DELAY = 892;           // delay of the Clean path, in ticks
+constexpr int TOL = 12;              // ticks of period jitter always allowed
+int HTOL = 64;                       // ticks of pulse width jitter allowed (--htol)
+int MINAGE = 720;                    // and for at least 15 ms, in samples (--minage)
+constexpr int GSTEP = 2;             // fade: 128 samples, 2.7 ms
+constexpr int TAPE_HOLD = 1000;      // samples (21 ms) after a tape edge
+constexpr int32_t CLAMP = 1 << 26;   // largest phase correction: 1/64 cycle
+int NLOCK = 4;                       // periods in a row that agree with the one before (--nlock)
+
+constexpr int BGOOD = 3;             // agreeing periods before the bass takes a pitch
+
+int32_t fir_c[256];
+int16_t wave_t[2048];                // bright, mellow; the same two for Hollow
+int16_t bass_t[1024];                // bass wave (Q14), soft clip (Q15)
+const int width_gain[16] = {89, 149, 186, 212, 231, 243, 251, 255,
+                            255, 251, 243, 231, 212, 186, 149, 89};
+
+int sat16(int64_t v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : int(v); }
+
+// ---------------------------------------------------------------- state
+struct Sound {
+    // low-pass: 3rd order CIC, then the FIR
+    uint32_t i1 = 0, i2 = 0, i3 = 0, z1 = 0, z2 = 0, z3 = 0;
+    int dcnt = 0;
+    int32_t hist[256] = {0};
+    int wp = 0;                    // next place to write
+    // DC blocker
+    int32_t vprev = 0;
+    int64_t hp = 0;
+    // edge tracker
+    int ear_d = 0, mic_d = 0, tape_d = 0;
+    int presc = 0;
+    uint32_t cnt = 0, hi = 0, p_prev = 0, hi_ref = 0, pv = 0, hcur = 0;
+    bool prev_valid = false, dirty = false, locked = false, mic_follow = false;
+    int good = 0, thold = 0, g = 0, age = 0;
+    uint32_t phase = 0, inc = 0, inc_next = 0;
+    bool tick_d = false;           // the clock before was a tick
+    // the pitch the bass follows
+    uint32_t b_inc = 0;
+    bool b_mf = false;
+    // statistics
+    long edges = 0;
+
+    static uint32_t mask(uint32_t v) { return v & 0x1FFFFF; }   // 21 bits
+
+    // one core clock; ear/mic/tape are the bits during this clock
+    void clock(int ear, int mic, int tape, bool tick) {
+        // ---- tracker
+        const bool rise = ear && !ear_d, fall = !ear && ear_d;
+        const bool mchg = mic != mic_d, tchg = tape != tape_d, echg = ear != ear_d;
+        const bool tick8 = presc == 7;
+        const uint32_t cnt_old = cnt;
+        const bool locked_old = locked;
+        const bool dirt = dirty || (mchg && !echg) || tchg || thold != 0;
+
+        if (rise) {
+            edges++;
+            const uint32_t p = cnt_old;
+            const uint32_t tol = (p_prev >> 6) + TOL;
+            const uint32_t htol = (p_prev >> 8) + HTOL;
+            const bool inr = p >= PMIN && p <= PMAX;
+            auto dist = [](uint32_t a, uint32_t b) { return a > b ? a - b : b - a; };
+            // the pulse width is held against the first period of the run, so a
+            // width that creeps (two voices against each other) is caught
+            const bool agree = inr && !dirt && prev_valid && dist(p, p_prev) <= tol &&
+                               dist(hi, hi_ref) <= htol;
+            const int good_new = agree ? std::min(good + 1, 15) : 0;
+            const bool same_voice = dist(p, pv) <= (pv >> 6) + TOL;
+            const bool lock = good_new >= NLOCK && age >= MINAGE &&
+                              (locked || g == 0 || same_voice);
+            if (good_new >= BGOOD) {       // inc_next belongs to p_prev still
+                b_inc = inc_next;
+                b_mf = mchg;
+            }
+            if (lock) {
+                if (!locked && g == 0) {
+                    phase = 0;
+                } else {
+                    int32_t c = int32_t(phase) >> 2;
+                    c = std::max(-CLAMP, std::min(CLAMP, c));
+                    phase -= uint32_t(c);
+                }
+                inc = inc_next;
+                hcur = hi;
+                pv = p;
+                mic_follow = mchg;
+            } else if (tick8) {
+                phase += inc;
+            }
+            locked = lock;
+            good = good_new;
+            p_prev = p;
+            if (!agree) { hi_ref = hi; age = 0; }
+            else if (tick && age < MINAGE) age++;
+            prev_valid = inr && !dirt;
+            dirty = false;
+            // 2^32 / p; the hardware needs 33 clocks, edges are further apart
+            if (p >= PMIN && p <= PMAX) inc_next = uint32_t((uint64_t(1) << 32) / p);
+            cnt = 0;
+            presc = 0;
+        } else {
+            if (tick8) {
+                phase += inc;
+                if (cnt < 0x1FFFF) cnt++;
+                // the edge that was due has not come
+                if ((good != 0 || locked) && cnt_old > p_prev + (p_prev >> 6) + TOL) {
+                    locked = false;
+                    good = 0;
+                    age = 0;
+                    prev_valid = false;
+                } else if (tick && good != 0 && age < MINAGE) {
+                    age++;
+                }
+            } else if (tick && good != 0 && age < MINAGE) {
+                age++;
+            }
+            if (fall) hi = cnt_old;
+            presc = (presc + 1) & 7;
+            dirty = dirty || (mchg && !echg) || tchg;
+        }
+        if (tchg) {
+            thold = TAPE_HOLD;
+            locked = false;
+            good = 0;
+            age = 0;
+        } else if (tick && thold) {
+            thold--;
+        }
+        ear_d = ear;
+        mic_d = mic;
+        tape_d = tape;
+
+        // the voice's fade moves one clock after a tick
+        const int g_new = locked_old ? std::min(g + GSTEP, 256) : std::max(g - GSTEP, 0);
+        if (tick_d) g = g_new;
+        tick_d = tick;
+
+        // ---- low-pass front end: the CIC runs on every clock
+        const uint32_t u = uint32_t(ear * 4 + mic * 2 + tape);
+        const bool dec = tick || dcnt == DECIM - 1;
+        if (dec) {
+            const uint32_t s = i3;
+            const uint32_t c1 = mask(s - z1), c2 = mask(c1 - z2), c3 = mask(c2 - z3);
+            z1 = s;
+            z2 = c1;
+            z3 = c2;
+            hist[wp] = int32_t(c3 >> 4);
+            wp = (wp + 1) & 255;
+        }
+        dcnt = dec ? 0 : dcnt + 1;
+        const uint32_t n1 = mask(i1 + u), n2 = mask(i2 + i1), n3 = mask(i3 + i2);
+        i1 = n1;
+        i2 = n2;
+        i3 = n3;
+    }
+
+    // the output sample, from the state at a tick (after that tick's clock):
+    // Clean, and the voice over it with both sets of harmonics
+    void sample(uint32_t snap_phase, uint32_t snap_inc, uint32_t snap_h, bool snap_locked,
+                bool snap_mf, uint32_t snap_pv, int &clean, int &rich, int &hollow) {
+        int64_t acc = 0;
+        for (int k = 0; k < TAPS; k++)
+            acc += int64_t(fir_c[k]) * hist[(wp - 1 - k) & 255];
+        const int32_t v = int32_t(acc >> 19);
+        hp += (int64_t(v - vprev) << 10) - (hp >> 10);
+        vprev = v;
+        // 3/16: a speaker-only tone comes out at -17 dB below full scale
+        const int64_t o = hp >> 10;
+        clean = sat16((o + (o >> 1)) >> 3);
+
+        // g after this sample's step (clock() applies the same one)
+        const int gs = snap_locked ? std::min(g + GSTEP, 256) : std::max(g - GSTEP, 0);
+
+        // the voice
+        const uint32_t inci = snap_inc >> 6;
+        const uint32_t d32 = uint32_t(uint64_t(snap_h) * inci) << 6;
+        const uint32_t late = uint32_t(uint64_t(DELAY) * inci) << 6;
+        const uint32_t ph = snap_phase + 0x40000000u - (d32 >> 1) - late;
+        const int mellow = snap_pv < PBRIGHT;
+        const uint32_t j = ph >> 22;
+        const int frac = (ph >> 14) & 255;
+        const int lut = width_gain[d32 >> 28];
+        const int amp = snap_mf ? lut + (lut >> 1) : lut;
+        for (int set = 0; set < 2; set++) {
+            auto look = [&](uint32_t i) {  // i: 10 bits, a whole cycle
+                const uint32_t idx = (i & 512) ? (~i & 511) : (i & 511);
+                const int v = wave_t[set * 1024 + mellow * 512 + idx];
+                return (i & 512) ? -v : v;
+            };
+            const int s0 = look(j), s1 = look((j + 1) & 1023);
+            const int w = s0 + ((int64_t(s1 - s0) * frac) >> 8);
+            const int voice = sat16((int64_t(w) * amp) >> 8);
+            (set ? hollow : rich) = sat16(clean + ((int64_t(voice - clean) * gs) >> 8));
+        }
+    }
+};
+
+// ---------------------------------------------------------------- the effects
+// rtl/sound_fx.v, in the same order.  One instance per setting.
+constexpr int BQ[3][5] = {          // b0 b1 b2 -a1 -a2, Q16
+    {64873, -129746, 64873, 129739, -64216},   // high pass 110 Hz, Q 0.707
+    {1245, 2490, 1245, 96957, -36399},   // low pass 2.4 kHz, Q 0.54
+    {1431, 2862, 1431, 111439, -51625},   // low pass 2.4 kHz, Q 1.3
+};
+constexpr uint32_t LFO_STEP = 49161;      // 0.55 Hz
+constexpr int CH_BASE = 172215;           // 14 ms, in samples x 256
+constexpr int CH_DEPTH = 36903;           // 3 ms
+constexpr int SINE_FIX = 14746;           // 0.225: the parabola made a sine
+// 0.7 and 0.45, times 1.2 for level (Q16); three quarters of that under the bass
+constexpr int DRY = 55050, WET = 35389, DRY_B = 41288, WET_B = 26542;
+constexpr uint32_t BASS_MAX = 19665000;   // 220 Hz as a phase step per sample
+constexpr int BASS_HOLD = 1200;           // 25 ms the note outlives its pitch
+constexpr int BASS_GAP = 1920;            // 40 ms at least between two plucks
+constexpr int BASS_START = 21299;         // 0.65 (Q15), falls with 2^13 samples
+constexpr int BASS_SUSTAIN = 11469;       // 0.35
+constexpr int BASS_LEVEL = 4700, BASS_LEVEL_MIC = 7050;
+constexpr int ERING = 9216, ESTEP = 2282; // echo ring at 12 kHz; 190 ms
+constexpr int EG[4] = {27525, 15729, 8520, 4588};   // .42 .24 .13 .07 (Q16)
+
+int sat18(int64_t v) { return v > 131071 ? 131071 : v < -131072 ? -131072 : int(v); }
+
+struct Fx {
+    bool use_bass, use_echo;
+    // tone filter: histories of the input and of each stage, and what was cut off
+    int x1 = 0, x2 = 0, y[3][2] = {{0}};
+    int64_t res[3] = {0, 0, 0};
+    // chorus
+    int line[1024] = {0};
+    int wp = 0;
+    uint32_t lfo = 0;
+    // bass
+    uint32_t cur_step = 0, bph = 0;
+    int alive = 0, gap = 0, level = BASS_LEVEL;
+    int32_t decay = 0;             // Q15, with 8 more bits
+    int32_t amp = 0;               // Q15, with 8 more bits
+    // echo
+    int ring[ERING] = {0};
+    int ewp = 0, ecnt = 0, esum = 0;
+    int eold[2] = {0, 0}, enew[2] = {0, 0}, es1[2] = {0, 0}, es2[2] = {0, 0};
+    // statistics
+    long notes = 0, clipped = 0;
+    bool log_notes = false;
+    double at = 0;
+    double sq = 0;
+    long active = 0;
+    int peak = 0;
+
+    Fx(bool b, bool e) : use_bass(b), use_echo(e) {}
+
+    int clip(int64_t v) { if (v != sat16(v)) clipped++; return sat16(v); }
+
+    int bass(bool on, uint32_t inc, bool mf) {
+        if (on) {
+            // an octave under the lead (folded to 220 Hz or less): 73.75 ticks a sample
+            uint32_t step = (inc << 6) + (inc << 3) + inc + (inc >> 1) + (inc >> 2);
+            step >>= 1;
+            for (int k = 0; k < 3; k++) if (step > BASS_MAX) step >>= 1;
+            // folded pitches are compared: a tune that jumps octaves is one note
+            const uint32_t d = step > cur_step ? step - cur_step : cur_step - step;
+            const bool changed = alive == 0 || d > (cur_step >> 5) + (cur_step >> 7);
+            if (changed && (alive == 0 || gap == 0)) {
+                decay = BASS_START << 8;
+                gap = BASS_GAP;
+                notes++;
+                if (log_notes)
+                    printf("note %.3f %.0f Hz\n", at, step * 48050.8 / 4294967296.0);
+            }
+            cur_step = step;
+            level = mf ? BASS_LEVEL_MIC : BASS_LEVEL;
+            alive = BASS_HOLD;
+        } else if (alive) {
+            alive--;
+        }
+        if (gap) gap--;
+        const int32_t want = alive ? (BASS_SUSTAIN << 8) + decay : 0;
+        const int32_t diff = want - amp;
+        amp += diff > 0 ? (diff >> 6) + (diff >> 8) : (diff >> 9) + (diff >> 11);
+        if (amp < 0) amp = 0;
+        decay -= decay >> 13;
+        bph += cur_step;
+        auto look = [&](uint32_t i) {
+            const uint32_t idx = (i & 512) ? (~i & 511) : (i & 511);
+            const int v = bass_t[idx];
+            return (i & 512) ? -v : v;
+        };
+        const uint32_t j = bph >> 22;
+        const int frac = (bph >> 14) & 255;
+        const int s0 = look(j), s1 = look((j + 1) & 1023);
+        const int w = s0 + ((int64_t(s1 - s0) * frac) >> 8);
+        const int u = int((int64_t(w) * (amp >> 8)) >> 15);
+        const int au = u < 0 ? -u : u;
+        const int ci = std::min(au >> 6, 510);
+        const int c0 = bass_t[512 + ci], c1 = bass_t[512 + ci + 1];
+        const int c = c0 + (((c1 - c0) * (au & 63)) >> 6);
+        return int((int64_t(u < 0 ? -c : c) * level) >> 15);
+    }
+
+    void run(int in, bool on, uint32_t inc, bool mf, int &left, int &right) {
+        // ---- tone: three biquads in a row
+        int v[4];
+        v[0] = in * 4;
+        int h1 = x1, h2 = x2;
+        for (int n = 0; n < 3; n++) {
+            const int64_t acc = res[n] + int64_t(BQ[n][0]) * v[n] + int64_t(BQ[n][1]) * h1 +
+                                int64_t(BQ[n][2]) * h2 + int64_t(BQ[n][3]) * y[n][0] +
+                                int64_t(BQ[n][4]) * y[n][1];
+            v[n + 1] = sat18(acc >> 16);
+            res[n] = acc & 0xFFFF;
+            h1 = y[n][0];
+            h2 = y[n][1];
+        }
+        x2 = x1;
+        x1 = v[0];
+        for (int n = 0; n < 3; n++) { y[n][1] = y[n][0]; y[n][0] = v[n + 1]; }
+        // ---- chorus: a copy 14 +/- 3 ms late, the sine opposite left and right
+        // (kept to 17 bits, so that a difference of two fits the multiplier)
+        const int cur = std::max(-65536, std::min(65535, v[3] >> 1));
+        line[wp] = cur;
+        lfo += LFO_STEP;
+        const int sx = int32_t(lfo) >> 15;
+        const int ax = sx < 0 ? -sx : sx;
+        const int par = int((int64_t(sx) * (65536 - ax)) >> 16);
+        const int tri = par * 4;                              // +/- 1, Q16
+        const int sqr = int((int64_t(tri) * (tri < 0 ? -tri : tri)) >> 16);
+        const int sine = tri + int((int64_t(sqr - tri) * SINE_FIX) >> 16);
+        const int mod = int((int64_t(CH_DEPTH) * sine) >> 16);
+        int out[2];
+        for (int ch = 0; ch < 2; ch++) {
+            const int d = ch ? CH_BASE - mod : CH_BASE + mod;
+            const int di = d >> 8, df = d & 255;
+            const int a = line[(wp - di) & 1023], b = line[(wp - di - 1) & 1023];
+            const int wd = a + int((int64_t(b - a) * df) >> 8);
+            out[ch] = clip((int64_t(use_bass ? DRY_B : DRY) * cur +
+                            int64_t(use_bass ? WET_B : WET) * wd) >> 17);
+        }
+        wp = (wp + 1) & 1023;
+        // ---- bass, on both sides alike
+        const int bs = bass(on, inc, mf);
+        if (use_bass) for (int ch = 0; ch < 2; ch++) out[ch] = clip(out[ch] + bs);
+        // ---- echo: left, right, left, right, 190 ms apart, from the middle
+        esum += (out[0] + out[1]) >> 1;
+        if (ecnt == 3) {
+            ring[ewp] = esum;
+            auto tap = [&](int k) { return int64_t(ring[(ewp - k * ESTEP + ERING) % ERING]); };
+            eold[0] = enew[0];
+            eold[1] = enew[1];
+            enew[0] = int((tap(1) * EG[0] + tap(3) * EG[2]) >> 16);
+            enew[1] = int((tap(2) * EG[1] + tap(4) * EG[3]) >> 16);
+            ewp = (ewp + 1) % ERING;
+            esum = 0;
+        }
+        const int q = (ecnt + 1) & 3;
+        ecnt = q;
+        for (int ch = 0; ch < 2; ch++) {
+            const int e = eold[ch] + (((enew[ch] - eold[ch]) * q) >> 2);
+            es1[ch] += (e * 4 - es1[ch]) >> 1;
+            es2[ch] += (es1[ch] - es2[ch]) >> 1;
+            if (use_echo) out[ch] = clip(out[ch] + (es2[ch] >> 4));
+        }
+        left = out[0];
+        right = out[1];
+        for (int ch = 0; ch < 2; ch++) peak = std::max(peak, std::abs(out[ch]));
+        if (std::abs(left) > 65) { sq += double(left) * left; active++; }
+    }
+};
+
+// ---------------------------------------------------------------- files
+void load_table(const std::string &path, int base, int bits, std::vector<int> &out, size_t n) {
+    FILE *f = fopen(path.c_str(), "r");
+    if (!f) { perror(path.c_str()); exit(1); }
+    char word[64];
+    while (out.size() < n && fscanf(f, "%63s", word) == 1) {
+        const unsigned v = unsigned(strtoul(word, nullptr, base));
+        out.push_back((v & (1u << (bits - 1))) ? int(v) - (1 << bits) : int(v));
+    }
+    fclose(f);
+    if (out.size() != n) { fprintf(stderr, "short table %s\n", path.c_str()); exit(1); }
+}
+
+void wav(const std::string &path, const std::vector<int16_t> &d, int channels = 1) {
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f) { perror(path.c_str()); exit(1); }
+    const uint32_t rate = 48051, bytes = uint32_t(d.size() * 2);
+    auto u32 = [&](uint32_t v) { fwrite(&v, 4, 1, f); };
+    auto u16 = [&](uint16_t v) { fwrite(&v, 2, 1, f); };
+    fwrite("RIFF", 4, 1, f); u32(36 + bytes); fwrite("WAVEfmt ", 8, 1, f);
+    u32(16); u16(1); u16(channels); u32(rate); u32(rate * 2 * channels);
+    u16(2 * channels); u16(16);
+    fwrite("data", 4, 1, f); u32(bytes);
+    fwrite(d.data(), 2, d.size(), f);
+    fclose(f);
+}
+
+struct Change { uint64_t clk; int ear, mic, tape; };
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    std::string tables = "rtl", edges, out;
+    double from = 0, to = 1e9;
+    bool vectors = false, trace = false, keep_rich = false, notes = false;
+    std::string stim;              // the whole-core bench's capture, in clocks
+    long tick_phase = PERIOD - 1;
+    uint64_t first_tick = 0;       // a core's run: no sample before its first
+    for (int i = 1; i < argc; i++) {
+        const std::string a = argv[i];
+        auto next = [&]() { if (i + 1 >= argc) exit(2); return std::string(argv[++i]); };
+        if (a == "--tables") tables = next();
+        else if (a == "--edges") edges = next();
+        else if (a == "--from") from = atof(next().c_str());
+        else if (a == "--to") to = atof(next().c_str());
+        else if (a == "--out") out = next();
+        else if (a == "--nlock") NLOCK = atoi(next().c_str());
+        else if (a == "--vectors") vectors = true;
+        else if (a == "--minage") MINAGE = atoi(next().c_str());
+        else if (a == "--htol") HTOL = atoi(next().c_str());
+        else if (a == "--trace") trace = true;
+        else if (a == "--rich") keep_rich = true;
+        else if (a == "--notes") notes = true;
+        else if (a == "--stim") stim = next();
+        else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
+    }
+    std::vector<int> t;
+    load_table(tables + "/sound_fir.mem", 2, 18, t, 256);
+    for (int i = 0; i < 256; i++) fir_c[i] = t[i];
+    t.clear();
+    load_table(tables + "/sound_wave.hex", 16, 16, t, 2048);
+    for (int i = 0; i < 2048; i++) wave_t[i] = int16_t(t[i]);
+    t.clear();
+    load_table(tables + "/sound_bass.hex", 16, 16, t, 1024);
+    for (int i = 0; i < 1024; i++) bass_t[i] = int16_t(t[i]);
+
+    // the capture, as changes in core clocks counted from --from
+    std::vector<Change> ch;
+    uint64_t stim_clocks = 0;
+    std::vector<std::pair<uint64_t, int>> modes;   // the setting from this clock on
+    if (!stim.empty()) {  // "clock bits" and "mode clock M" lines, then "end N first_tick T"
+        FILE *f = fopen(stim.c_str(), "r");
+        if (!f) { perror(stim.c_str()); return 1; }
+        char line[128];
+        unsigned long long a, b;
+        int bits;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "end %llu first_tick %llu", &a, &b) == 2) {
+                stim_clocks = a;
+                tick_phase = long(b % PERIOD);
+                first_tick = b;
+                vectors = true;
+            } else if (sscanf(line, "mode %llu %d", &a, &bits) == 2) {
+                modes.push_back({a, bits});
+            } else if (sscanf(line, "%llu %d", &a, &bits) == 2)
+                ch.push_back({a, (bits >> 2) & 1, (bits >> 1) & 1, bits & 1});
+        }
+        fclose(f);
+        from = 0;
+    } else {
+        FILE *f = fopen(edges.c_str(), "r");
+        if (!f) { perror(edges.c_str()); return 1; }
+        unsigned long long ts;
+        int e, m, p;
+        Change start{0, 0, 0, 0};
+        const uint64_t t0 = uint64_t(from * 3500000.0);
+        uint64_t last = 0;
+        while (fscanf(f, "%llu %d %d %d", &ts, &e, &m, &p) == 4) {
+            last = ts;
+            if (ts < t0) { start = {0, e, m, p}; continue; }
+            if (double(ts) >= to * 3500000.0) break;
+            ch.push_back({(ts - t0) * 8, e, m, p});
+        }
+        fclose(f);
+        ch.insert(ch.begin(), start);
+        if (to > 1e8) to = double(last) / 3500000.0 + 0.1;
+    }
+    const uint64_t clocks = stim.empty() ? uint64_t((to - from) * 3500000.0) * 8 : stim_clocks;
+
+    Sound s;
+    std::vector<int16_t> o_orig, o_clean, o_rich, o_fx[4];
+    const char *fx_name[4] = {"wide", "hollow", "echo", "bass"};
+    std::vector<Fx> fx = {Fx(false, false), Fx(false, false), Fx(false, true), Fx(true, true)};
+    int rich_prev = 0, hollow_prev = 0;
+    // --stim: one more copy that follows the run's setting, as the hardware's does
+    Fx follow(false, false);
+    int follow_prev = 0, mode = 0;
+    size_t mk = 0;
+    fx[3].log_notes = notes;
+    FILE *fs = nullptr, *fe = nullptr;
+    if (vectors && stim.empty()) {
+        fs = fopen((out + ".stim").c_str(), "w");
+        fprintf(fs, "%llu\n", (unsigned long long)clocks);
+        for (auto &c : ch)
+            fprintf(fs, "%llu %d\n", (unsigned long long)c.clk, c.ear * 4 + c.mic * 2 + c.tape);
+    }
+    if (vectors) fe = fopen((out + ".expect").c_str(), "w");
+    size_t k = 0;
+    int ear = 0, mic = 0, tape = 0;
+    long n = 0, n_sound = 0, n_locked = 0, n_full = 0, n_lock_sound = 0, locks = 0;
+    long quiet_for = 1 << 30, last_edges = 1;
+    int mixed_ear = 0, mixed_mic = 0, mixed_tape = 0;
+    bool was_locked = false;
+    for (uint64_t c = 0; c < clocks; c++) {
+        while (k < ch.size() && ch[k].clk <= c) {
+            ear = ch[k].ear; mic = ch[k].mic; tape = ch[k].tape; k++;
+        }
+        const bool tick = long(c % PERIOD) == tick_phase && c >= first_tick;
+        // today's output: the bits, as sampled half a period after the tick
+        if (c % PERIOD == PERIOD / 2 - 1) {
+            mixed_ear = ear; mixed_mic = mic; mixed_tape = tape;
+        }
+        s.clock(ear, mic, tape, tick);
+        if (!tick) continue;
+        // the voice's inputs as they stand after the tick's clock
+        int clean, rich, hollow;
+        s.sample(s.phase, s.inc, s.hcur, s.locked, s.mic_follow, s.pv, clean, rich, hollow);
+        // the effects work on the voice of the sample before, as the hardware does
+        int l[4], r[4];
+        fx[3].at = o_orig.size() * 590 / 28350000.0;
+        for (int m = 0; m < 4; m++) {
+            fx[m].run(m == 1 ? hollow_prev : rich_prev, s.good >= BGOOD, s.b_inc, s.b_mf,
+                      l[m], r[m]);
+            o_fx[m].push_back(int16_t(l[m]));
+            o_fx[m].push_back(int16_t(r[m]));
+        }
+        rich_prev = rich;
+        hollow_prev = hollow;
+        int fl = 0, fr = 0;
+        if (!stim.empty()) {       // the setting as the clock after the tick sees it
+            while (mk < modes.size() && modes[mk].first <= c + 1) mode = modes[mk++].second;
+            follow.use_bass = mode == 5;
+            follow.use_echo = mode == 4 || mode == 5;
+            follow.run(follow_prev, s.good >= BGOOD, s.b_inc, s.b_mf, fl, fr);
+            follow_prev = mode == 3 ? hollow : rich;
+        }
+        o_orig.push_back(int16_t((mixed_ear << 10) | (mixed_mic << 9) | (mixed_tape << 8)));
+        o_clean.push_back(int16_t(clean));
+        o_rich.push_back(int16_t(rich));
+        if (fe && !stim.empty()) {
+            fprintf(fe, "%llu %d %d %d\n", (unsigned long long)c, clean, fl, fr);
+        } else if (fe) {
+            fprintf(fe, "%d", clean);
+            for (int m = 0; m < 4; m++) fprintf(fe, " %d %d", l[m], r[m]);
+            fputc('\n', fe);
+        }
+        // statistics: "sounding" = any input change in the last 20 ms
+        n++;
+        if (k != last_edges) { quiet_for = 0; last_edges = long(k); }
+        else quiet_for++;
+        const bool sounding = quiet_for < 961;
+        if (sounding) n_sound++;
+        if (s.g > 128) { n_locked++; if (sounding) n_lock_sound++; }
+        if (s.g == 256) n_full++;
+        if (s.locked && !was_locked) locks++;
+        was_locked = s.locked;
+        if (trace && n % 48 == 0)
+            printf("t %.3f locked %d g %d pv %u good %d\n", from + n * 590 / 28350000.0,
+                   s.locked, s.g, s.pv, s.good);
+    }
+    if (fs) fclose(fs);
+    if (fe) fclose(fe);
+    wav(out + "_original.wav", o_orig);
+    wav(out + "_clean.wav", o_clean);
+    if (keep_rich) wav(out + "_rich.wav", o_rich);
+    for (int m = 0; m < 4; m++) wav(out + "_" + fx_name[m] + ".wav", o_fx[m], 2);
+    const double sec = 590 / 28350000.0;
+    printf("%s: %.1f s, sounding %.1f s, voice heard %.1f s = %.0f %% of the sounding time "
+           "(fully faded in %.0f %%), %ld locks (%.1f a second of sound)\n",
+           out.substr(out.rfind('/') + 1).c_str(), n * sec, n_sound * sec, n_locked * sec,
+           n_sound ? 100.0 * n_lock_sound / n_sound : 0.0,
+           n_sound ? 100.0 * n_full / n_sound : 0.0, locks,
+           n_sound ? locks / (n_sound * sec) : 0.0);
+    printf("   levels (dBFS RMS of what sounds / peak):");
+    for (int m = 0; m < 4; m++)
+        printf(" %s %.1f/%.1f%s", fx_name[m],
+               fx[m].active ? 10 * log10(fx[m].sq / fx[m].active / (32768.0 * 32768.0)) : -99.0,
+               fx[m].peak ? 20 * log10(fx[m].peak / 32768.0) : -99.0,
+               fx[m].clipped ? " CLIPPED" : "");
+    printf("; bass notes %ld\n", fx[3].notes);
+    return 0;
+}
+=== new tools/sound_synth.py 98
+#!/usr/bin/env python3
+"""sound_synth.py OUTDIR: made-up speaker data (not from any game) for the cases
+the captures do not hold, in the format of tools/sound_capture.lua.  Each file
+is a few seconds of one trick of 48K sound routines; Rich should lock on the
+"lock_" files and stay out of the way on the "nolock_" ones.
+"""
+import math
+import random
+import sys
+
+F = 3500000
+
+
+def write(path, samples):
+    """samples: iterable of (T-state, ear, mic, tape), any change"""
+    last = None
+    with open(path, "w") as f:
+        for t, e, m, p in samples:
+            if (e, m, p) != last:
+                f.write("%d %d %d %d\n" % (t, e, m, p))
+                last = (e, m, p)
+
+
+def grid(secs, step, fn):
+    """one value every `step` T-states: fn(t) -> ear or (ear, mic, tape)"""
+    for t in range(0, int(secs * F), step):
+        v = fn(t)
+        if not isinstance(v, tuple):
+            v = (v, 0, 0)
+        yield (t,) + v
+
+
+def square(t, freq, duty=0.5):
+    return 1 if (t * freq / F) % 1.0 < duty else 0
+
+
+def melody(t, notes, length):
+    return notes[int(t / F / length) % len(notes)]
+
+
+def main():
+    out = sys.argv[1] + "/"
+    rng = random.Random(1)
+    a = [262, 330, 392, 523, 392, 330]
+    b = [131, 165, 175, 196, 175, 147]
+
+    # one voice, narrow pulses (many games' timbre)
+    write(out + "lock_narrow.txt", grid(3, 16, lambda t: square(t, melody(t, a, .4), .125)))
+    # one voice with the mic bit toggled together with the speaker bit
+    write(out + "lock_earmic.txt", grid(3, 16, lambda t: (square(t, melody(t, a, .4)),) * 2 + (0,)))
+    # two voices: narrow pulses of each ORed together
+    write(out + "nolock_two_pulse.txt", grid(
+        3, 24, lambda t: square(t, melody(t, a, .4), .08) | square(t, melody(t, b, .6) * 1.003, .08)))
+    # two voices taking turns, 220 T each
+    write(out + "nolock_two_slices.txt", grid(
+        3, 220, lambda t: square(t, melody(t, a, .4), .5) if (t // 220) & 1
+        else square(t, melody(t, b, .6) * 1.003, .5)))
+    # two voices XORed
+    write(out + "nolock_two_xor.txt", grid(
+        3, 24, lambda t: square(t, melody(t, a, .4)) ^ square(t, melody(t, b, .6) * 1.003)))
+    # noise: a new random level every 300 T
+    write(out + "nolock_noise.txt", grid(2, 300, lambda t: rng.getrandbits(1)))
+    # drums over a tune: 40 ms of noise four times a second
+    write(out + "mixed_drums.txt", grid(
+        3, 48, lambda t: rng.getrandbits(1) if (t / F * 4) % 1.0 < .16
+        else square(t, melody(t, a, .4))))
+    # sampled sound as pulse widths on a carrier: 11 kHz, then 4 kHz
+    for name, carrier in (("nolock_sample_11k.txt", 11000), ("nolock_sample_4k.txt", 4000)):
+        def pwm(t, carrier=carrier):
+            n = int(t * carrier / F) * F / carrier
+            v = .5 + .35 * math.sin(2 * math.pi * 300 * n / F) * math.sin(2 * math.pi * 3 * n / F + .7)
+            return square(t, carrier, v)
+        write(out + name, grid(3, 12, pwm))
+    # a fast sweep (a jump or a shot): each period 3 % shorter than the last
+    def sweep():
+        t, p, e = 0, 12000.0, 0
+        while t < 2 * F:
+            yield (int(t), 1, 0, 0)
+            yield (int(t + p / 2), 0, 0, 0)
+            t += p
+            p *= 0.97
+            if p < 1500:
+                p, t = 12000.0, t + F // 10
+    write(out + "nolock_sweep.txt", sweep())
+    # tape-like: the tape input toggling in pilot and data pulses
+    def tape():
+        t, v = 0, 0
+        while t < 2 * F:
+            t += 2168 if t < F else rng.choice((855, 1710))
+            v ^= 1
+            yield (t, 0, 0, v)
+    write(out + "nolock_tape.txt", tape())
+    # the mic bit rattling on its own over a held note
+    write(out + "nolock_mic.txt", grid(
+        2, 16, lambda t: (square(t, 440), square(t, 1033), 0)))
+
+
+main()
+=== new tools/sound_tables.py 110
+#!/usr/bin/env python3
+"""Writes the tables of the improved sound (rtl/sound.v and tools/sound_model.cpp
+read the same files):
+
+  rtl/sound_fir.mem   240 low-pass coefficients (18 bit, sum 2^19) for the
+                      480.5 kHz -> 48.05 kHz step
+  rtl/sound_wave.hex  four half cycles of 512 points (16 bit signed) of the
+                      lead voice: bright (to 2 kHz) and mellow (above), then the
+                      same two for "Hollow" (odd harmonics)
+  rtl/sound_bass.hex  "Bass": a half cycle of the bass voice (Q14), then its soft
+                      clip tanh(1.5 u) / 1.2 for u = 0 to 2 (Q15)
+
+With --check, also prints the filter's response.
+"""
+import math
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RTL = os.path.join(HERE, "..", "rtl")
+
+CLK = 28350000.0
+FS_IN = CLK / 59          # 480.5 kHz
+TAPS, CUTOFF, BETA = 240, 23000.0, 7.8
+
+
+def bessel_i0(x):
+    s = t = 1.0
+    for k in range(1, 60):
+        t *= (x / (2 * k)) ** 2
+        s += t
+    return s
+
+
+def fir():
+    h = []
+    mid = (TAPS - 1) / 2
+    for n in range(TAPS):
+        t = n - mid
+        x = 2 * CUTOFF / FS_IN
+        sinc = x if t == 0 else math.sin(math.pi * x * t) / (math.pi * t)
+        w = bessel_i0(BETA * math.sqrt(1 - (t / mid) ** 2)) / bessel_i0(BETA)
+        h.append(sinc * w)
+    total = sum(h)
+    q = [int(round(v / total * (1 << 19))) for v in h]
+    # make the sum exact, in the two middle taps (keeps symmetry)
+    err = (1 << 19) - sum(q)
+    q[TAPS // 2 - 1] += err // 2
+    q[TAPS // 2] += err - err // 2
+    return q
+
+
+# The voice: harmonics of a sine that starts upwards at phase 0, like the
+# square wave it stands in for.  The level (RMS) is that of the square wave the
+# "Clean" path makes from the speaker bit: 9627 peak to peak, RMS 4814.
+BRIGHT = [1.0, 0.42, 0.28, 0.14, 0.09, 0.05, 0.03, 0.02]
+MELLOW = [1.0, 0.25, 0.08]
+HOLLOW = [1.0, 0, 0.45, 0, 0.22, 0, 0.12, 0]
+HOLLOW_MELLOW = [1.0, 0, 0.2]
+RMS = 4814.0
+
+
+def wave(amps):
+    scale = RMS / math.sqrt(sum(a * a for a in amps) / 2)
+    out = []
+    for i in range(512):
+        x = (i + 0.5) / 1024
+        v = scale * sum(a * math.sin(2 * math.pi * (k + 1) * x) for k, a in enumerate(amps))
+        out.append(int(round(v)))
+    return out
+
+
+def main():
+    h = fir()
+    # in binary: the builder objects to 18 bit values written in hexadecimal
+    with open(os.path.join(RTL, "sound_fir.mem"), "w") as f:
+        for i in range(256):
+            f.write(format((h[i] if i < TAPS else 0) & 0x3FFFF, "018b") + "\n")
+    w = wave(BRIGHT) + wave(MELLOW) + wave(HOLLOW) + wave(HOLLOW_MELLOW)
+    with open(os.path.join(RTL, "sound_wave.hex"), "w") as f:
+        for v in w:
+            f.write("%04x\n" % (v & 0xFFFF))
+    bass = [int(round(16384 * sum(a * math.sin(2 * math.pi * (k + 1) * (i + 0.5) / 1024)
+                                  for k, a in enumerate((1.0, 0.45, 0.22))))) for i in range(512)]
+    clip = [int(round(32768 * math.tanh(1.5 * i / 256) / 1.2)) for i in range(512)]
+    with open(os.path.join(RTL, "sound_bass.hex"), "w") as f:
+        for v in bass + clip:
+            f.write("%04x\n" % (v & 0xFFFF))
+    print("fir: sum %d, largest %d; wave peak %d" % (sum(h), max(h), max(map(abs, w))))
+    if "--check" in sys.argv:
+        def db(freq):
+            re = sum(c * math.cos(2 * math.pi * freq / FS_IN * n) for n, c in enumerate(h))
+            im = sum(c * math.sin(2 * math.pi * freq / FS_IN * n) for n, c in enumerate(h))
+            fir_g = math.hypot(re, im) / (1 << 19)
+            x = math.pi * freq / CLK
+            cic = abs(math.sin(59 * x) / (59 * math.sin(x))) ** 3 if freq else 1.0
+            return 20 * math.log10(fir_g * cic + 1e-12)
+        for f in (100, 1000, 5000, 10000, 15000, 18000, 20000, 22000, 24000):
+            print("  %6d Hz %7.2f dB" % (f, db(f)))
+        # everything that can fold into 0..20 kHz of the 48.05 kHz output
+        fs_out = CLK / 590
+        worst = max(db(f) for f in range(int(fs_out - 20000), int(CLK / 2), 97)
+                    if min(f % fs_out, fs_out - f % fs_out) <= 20000) \
+            if "--full" in sys.argv else \
+            max(db(f) for f in range(int(fs_out - 20000), 2000000, 53)
+                if min(f % fs_out, fs_out - f % fs_out) <= 20000)
+        print("  worst gain of anything folding below 20 kHz: %.1f dB" % worst)
+
+
+main()
+=== new tools/trap_rom.py 114
+#!/usr/bin/env python3
+"""The Z80 routine that stands in for the ROM's LD-BYTES while "Loading: Fast"
+takes a block straight from the tape file. It reads the block from two ports
+and leaves the registers the way the ROM does. Writes rtl/trap_rom.vh.
+
+Entry (the ROM's own, at 0x0556): A = wanted flag byte, carry = load (set) or
+verify (clear), IX = address, DE = length. Exit through the ROM's SA/LD-RET
+(0x053F): carry set if the block was right.
+"""
+import os
+import sys
+
+BASE = 0x3900          # where it appears, only while it runs
+DATA = 0xF5            # port: next byte of the block
+STAT = 0xF7            # port: bit 0 a byte is ready, bit 1 the block is over
+
+# (label, bytes) ; ('rel', name) is a relative jump, ('abs', name) an address
+PROG = [
+    (None, [0x14]),                      # INC D
+    (None, [0x08]),                      # EX AF,AF'
+    (None, [0x15]),                      # DEC D
+    (None, [0xF3]),                      # DI
+    (None, [0x3E, 0x0F]),                # LD A,0x0F      white border, as the ROM
+    (None, [0xD3, 0xFE]),                # OUT (0xFE),A
+    (None, [0x21, 0x3F, 0x05]),          # LD HL,0x053F   SA/LD-RET
+    (None, [0xE5]),                      # PUSH HL
+    ('flag', [0xCD, ('abs', 'getb')]),   # CALL getb      the flag byte
+    (None, [0x65]),                      # LD H,L         parity
+    (None, [0x08]),                      # EX AF,AF'      A wanted, carry load
+    (None, [0xCB, 0x11]),                # RL C           keep the carry
+    (None, [0xAD]),                      # XOR L
+    (None, [0xC0]),                      # RET NZ         another kind of block
+    (None, [0x79]),                      # LD A,C
+    (None, [0x1F]),                      # RRA            carry back
+    (None, [0x08]),                      # EX AF,AF'
+    ('loop', [0x7A]),                    # LD A,D
+    (None, [0xB3]),                      # OR E
+    (None, [0x28, ('rel', 'last')]),     # JR Z,last
+    (None, [0xCD, ('abs', 'getb')]),     # CALL getb
+    (None, [0x7C]),                      # LD A,H
+    (None, [0xAD]),                      # XOR L
+    (None, [0x67]),                      # LD H,A
+    (None, [0x08]),                      # EX AF,AF'
+    (None, [0x30, ('rel', 'verify')]),   # JR NC,verify
+    (None, [0xDD, 0x75, 0x00]),          # LD (IX+0),L
+    (None, [0x18, ('rel', 'next')]),     # JR next
+    ('verify', [0xDD, 0x7E, 0x00]),      # LD A,(IX+0)
+    (None, [0xAD]),                      # XOR L          (clears carry)
+    (None, [0xC0]),                      # RET NZ         differs
+    ('next', [0xDD, 0x23]),              # INC IX
+    (None, [0x1B]),                      # DEC DE
+    (None, [0x08]),                      # EX AF,AF'
+    (None, [0x18, ('rel', 'loop')]),     # JR loop
+    ('last', [0xCD, ('abs', 'getb')]),   # CALL getb      the checksum
+    (None, [0x7C]),                      # LD A,H
+    (None, [0xAD]),                      # XOR L
+    (None, [0xFE, 0x01]),                # CP 1           carry if parity is 0
+    (None, [0xC9]),                      # RET
+    ('getb', [0xDB, STAT]),              # IN A,(STAT)
+    (None, [0x1F]),                      # RRA
+    (None, [0x38, ('rel', 'got')]),      # JR C,got
+    (None, [0x1F]),                      # RRA
+    (None, [0x30, ('rel', 'getb')]),     # JR NC,getb
+    (None, [0xC1]),                      # POP BC         block too short:
+    (None, [0xAF]),                      # XOR A          no carry, zero,
+    (None, [0xC9]),                      # RET            as a ROM time-out
+    ('got', [0xDB, DATA]),               # IN A,(DATA)
+    (None, [0x6F]),                      # LD L,A
+    (None, [0xC9]),                      # RET
+]
+
+
+def assemble():
+    labels, pc = {}, BASE
+    for label, code in PROG:
+        if label:
+            labels[label] = pc
+        pc += sum(2 if isinstance(b, tuple) and b[0] == 'abs' else 1
+                  for b in code)
+    out, pc = [], BASE
+    for _, code in PROG:
+        for b in code:
+            if not isinstance(b, tuple):
+                out.append(b)
+                pc += 1
+            elif b[0] == 'abs':
+                out += [labels[b[1]] & 255, labels[b[1]] >> 8]
+                pc += 2
+            else:
+                d = labels[b[1]] - (pc + 1)
+                assert -128 <= d <= 127
+                out.append(d & 255)
+                pc += 1
+    return out, labels
+
+
+def main():
+    code, labels = assemble()
+    assert len(code) <= 128
+    here = os.path.dirname(os.path.abspath(__file__))
+    lines = ['// made by tools/trap_rom.py: do not edit',
+             "localparam [7:0] TRAP_FLAG = 8'h%02x;   // low byte of 'flag'"
+             % (labels['flag'] & 255),
+             'function [7:0] trap_rom(input [6:0] a);', '   case(a)']
+    lines += ["      7'd%d: trap_rom = 8'h%02x;" % (i, b)
+              for i, b in enumerate(code)]
+    lines += ["      default: trap_rom = 8'hc9;", '   endcase', 'endfunction']
+    open(os.path.join(here, '..', 'rtl', 'trap_rom.vh'), 'w').write(
+        '\n'.join(lines) + '\n')
+    print('trap routine: %d bytes' % len(code), file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

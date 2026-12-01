@@ -72,6 +72,7 @@ interchangeable with theirs.
 4. [Your own games, software and ROMs](docs/your-files.md) (or the ready-made [server starter](docs/server.md#quick-start-the-server-starter)), including where each system ROM goes in the flash
 5. [Settings files](docs/config-files.md): `config.ini`, `server.ini`, per-machine `.ini` and the menu hotkey
 6. [Building](docs/building.md)
+   and [where each core started, and what it adds over the original](docs/origins.md)
 7. [Licences](docs/licences.md)
 
 **Ready-made downloads** are on the [releases page](https://github.com/gavinmcnair/tangtastic/releases): the Pico system software (`.uf2`), the Tang menu (`.fs`) and a server starter folder with empty placeholder ROMs.

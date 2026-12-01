@@ -1,0 +1,11 @@
+SNES core (snes)
+
+ORIGIN
+  Repository : https://github.com/MiSTle-Dev/snescore
+  Release    : v0.1   (file snestang_mistle_nano20k.fs)
+  Commit     : 5afc720ec2c5c1244dbdb4e0dde2cdb17b7c4cad   (what the tag v0.1 resolves to; git ls-remote --tags, checked fresh)
+  Licence    : GPL-3.0 (LICENSE at the commit)
+  How known  : The public tree names MiSTle snescore v0.1 (cores/snes/README.md, server/make_folder.py, pinned SHA-256 of the .fs). Our notes say the served build was already present before 2026-11-25 and was converted from a .fs. Checked here: the v0.1 release .fs downloaded afresh has the pinned SHA-256 and equals our kept snes.fs; converting it with shared/tang/tools/fs_to_bin.py gives a file with SHA-256 d3c59d6787550bdc00beae0b7ca6e4c293a66e64551dad9795204bbb28473696, identical to our served boot.core. Tag v0.1 resolves to the commit above (dated 2026-10-07). That the .fs was built from exactly that commit is not proven.
+  Release file SHA-256 (as downloaded): f1d57ae3b3fbc7b766ad7ed87e3d34acf4b2af80db478d54db9016a2c2c9b165
+
+OUR CHANGE TO THE SOURCE: none. The served core is the origin's released file, not rebuilt and not edited. There is no source of ours to diff, so NO PATCH was produced.

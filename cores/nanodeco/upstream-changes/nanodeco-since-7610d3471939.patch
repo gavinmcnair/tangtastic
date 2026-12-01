@@ -1,0 +1,2764 @@
+diff --git a/cores/nanodeco/build.sh b/cores/nanodeco/build.sh
+new file mode 100755
+index 0000000..91389ef
+--- /dev/null
++++ b/cores/nanodeco/build.sh
+@@ -0,0 +1,71 @@
++#!/bin/sh
++# Builds the Data East (NanoDeco) core with Gowin and leaves out/nanodeco.bin,
++# checked, and deploy/Data East/boot.core.candidate. Touches no hardware.
++set -eu
++cd "$(dirname "$0")"
++name=nanodeco
++dir=build/$name
++mkdir -p build out
++python3 -I tools/pack_ucode.py
++python3 -I tools/make_config.py
++tools/assemble.sh tools/files.txt $dir/src
++# JTFRAME's macros (upstream build/defines.txt) as a header compiled first
++sed 's/^\([^=]*\)=\{0,1\}\(.*\)$/`define \1 \2/' tools/defines.txt > $dir/src/nd_defs.vh
++{
++    echo "set here [file normalize [file dirname [info script]]]"
++    echo "cd \$here"
++    echo "set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C"
++    echo "add_file -type verilog src/nd_defs.vh"
++    while read -r f; do echo "add_file -type verilog src/$f"; done < $dir/src/list.txt
++    echo "add_file -type cst ../../nanodeco.cst"
++    echo "add_file -type sdc ../../nanodeco.sdc"
++    echo "set_option -synthesis_tool gowinsynthesis"
++    echo "set_option -output_base_name $name"
++    echo "set_option -top_module nd_tn20k_top"
++    echo "set_option -verilog_std sysv2017"
++    echo "set_option -include_path \"\$here/src/inc;\$here/src\""
++    # the SD card pins are dual purpose; the JTAG pins are left alone, so that
++    # the next core can be loaded
++    echo "set_option -use_sspi_as_gpio 1"
++    echo "set_option -place_option ${PLACE:-2}"
++    echo "set_option -route_option ${ROUTE:-1}"
++    echo "set_option -rw_check_on_ram 1"
++    echo "set_option -bit_compress 0"
++    echo "run all"
++} > $dir/build.tcl
++
++free_kb=$(df -k . | awk 'NR==2 {print $4}')
++[ "$free_kb" -gt 1572864 ] || { echo "less than 1.5 GB free, not building" >&2; exit 1; }
++tools/wait_load.sh
++
++rm -rf $dir/impl
++rm -f out/$name.bin out/unchecked.bin
++if ! (cd $dir && SLOT_DIR=${SLOT_DIR:-/tmp/gowin-slots-overnight} \
++        sh ../../../spectrum/tools/gowin_slot.sh nice -n 15 ../../../../shared/tang/tools/gw_sh.sh \
++        build.tcl -NSAppSleepDisabled YES < /dev/null > ../../out/build.log 2>&1); then
++    echo "build failed, see out/build.log" >&2; grep -E '^ERROR' out/build.log | head >&2; exit 1
++fi
++if grep -E '^ERROR|Cannot open file|can.t open file' out/build.log; then exit 1; fi
++if grep -E 'EX3638|EX2526|EX2420|DI0003' out/build.log; then
++    echo "a warning this design must not have, see above" >&2; exit 1
++fi
++[ -f $dir/impl/pnr/$name.fs ] || { echo "no bitstream, see out/build.log" >&2; exit 1; }
++python3 ../../shared/tang/tools/fs_to_bin.py $dir/impl/pnr/$name.fs out/unchecked.bin
++cmp -s out/unchecked.bin $dir/impl/pnr/$name.bin || echo "note: differs from Gowin's own .bin"
++cp $dir/impl/pnr/$name.rpt.txt out/resources.rpt.txt
++cp $dir/impl/pnr/${name}_tr_content.html out/timing.html
++cp $dir/impl/pnr/$name.pin.html out/pins.html
++cp $dir/impl/pnr/device.cfg out/device.cfg
++grep -q '^set JTAG regular_io = false' out/device.cfg ||
++    { echo "the JTAG pins are not left as JTAG: see out/device.cfg" >&2; exit 1; }
++size=$(wc -c < out/unchecked.bin | tr -d ' ')
++[ "$size" -le 913408 ] || { echo "bitstream of $size bytes is too large" >&2; exit 1; }
++python3 tools/check_timing.py out/timing.html
++mv out/unchecked.bin out/$name.bin
++mkdir -p "deploy/Data East/disk" "deploy/Data East/licences"
++cp out/$name.bin "deploy/Data East/boot.core.candidate"
++cp upstream/LICENSE "deploy/Data East/licences/GPL-3.0.txt"
++cp LICENCES.md "deploy/Data East/LICENCES.txt"
++python3 -I tools/iocheck.py $dir/impl/pnr/${name}_tr_content.html
++(cd deploy && shasum -a 256 "Data East/boot.core.candidate" > SHA256SUMS && cat SHA256SUMS)
++echo "out/$name.bin: $size bytes, no timing violations, JTAG pins left alone"
+diff --git a/cores/nanodeco/config/nanodeco.xml b/cores/nanodeco/config/nanodeco.xml
+new file mode 100644
+index 0000000..5a76455
+--- /dev/null
++++ b/cores/nanodeco/config/nanodeco.xml
+@@ -0,0 +1,57 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Data East (NanoDeco) core: menu shown by the system over the picture -->
++<config name="NanoDeco" version="0">
++  <actions>
++    <action name="init">
++      <load file="nanodeco.ini"/>
++      <set id="R" value="1"/>
++    </action>
++    <action name="ready">
++      <set id="R" value="0"/>
++    </action>
++    <action name="save">
++      <save file="nanodeco.ini"/>
++    </action>
++    <action name="reset">
++      <set id="R" value="1"/>
++      <delay ms="10"/>
++      <set id="R" value="0"/>
++    </action>
++    <action name="reset_hide">
++      <link action="reset"/>
++      <hide/>
++    </action>
++    <action name="hide">
++      <hide/>
++    </action>
++  </actions>
++
++  <menu label="Data East">
++    <fileselector label="Game" ext="deco" index="0" action="hide"/>
++    <menu label="Game settings">
++      <list label="Lives:" id="L" default="0">
++        <listentry label="Default" value="0"/>
++        <listentry label="1" value="1"/>
++        <listentry label="3" value="2"/>
++        <listentry label="5" value="3"/>
++        <listentry label="Infinite" value="4"/>
++      </list>
++      <list label="Difficulty:" id="D" default="0">
++        <listentry label="Default" value="0"/>
++        <listentry label="Easy" value="1"/>
++        <listentry label="Normal" value="2"/>
++        <listentry label="Hard" value="3"/>
++        <listentry label="Hardest" value="4"/>
++      </list>
++      <button label="Apply and reset" action="reset_hide"/>
++    </menu>
++    <list label="Volume:" id="A" default="3">
++      <listentry label="Mute" value="0"/>
++      <listentry label="25%" value="1"/>
++      <listentry label="50%" value="2"/>
++      <listentry label="100%" value="3"/>
++    </list>
++    <button label="Save settings" action="save"/>
++    <button label="Reset" action="reset_hide"/>
++  </menu>
++</config>
+diff --git a/cores/nanodeco/mistle.sha256 b/cores/nanodeco/mistle.sha256
+new file mode 100644
+index 0000000..f5d767f
+--- /dev/null
++++ b/cores/nanodeco/mistle.sha256
+@@ -0,0 +1,4 @@
++61df0cd2fdc1120a54a7230eedeb3c2f5c4c1dd37c633db720b6fe5685a168f7  vendor/mistle/mcu_spi.v  cores/amiga500/upstream/src/misc/mcu_spi.v
++9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  vendor/mistle/sd_card.v  cores/amiga500/upstream/src/misc/sd_card.v
++a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  vendor/mistle/sd_rw.v  cores/amiga500/upstream/src/misc/sd_rw.v
++326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  vendor/mistle/sdcmd_ctrl.v  cores/amiga500/upstream/src/misc/sdcmd_ctrl.v
+diff --git a/cores/nanodeco/nanodeco.cst b/cores/nanodeco/nanodeco.cst
+new file mode 100644
+index 0000000..31af223
+--- /dev/null
++++ b/cores/nanodeco/nanodeco.cst
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// Tang Nano 20K pins, those verified on the board by loader/loader.cst. The
++// SDRAM pins have none: Gowin connects the O_sdram_* / IO_sdram_* ports to the
++// memory in the package by name.
++
++IO_LOC "sys_clk" 4;
++IO_PORT "sys_clk" IO_TYPE=LVCMOS33 PULL_MODE=UP;
++
++// system controller SPI and interrupt. (Upstream NanoDeco drives the speaker
++// amplifier on pins 51 and 54-56: those are these signals here.)
++IO_LOC "spi_miso" 42;
++IO_PORT "spi_miso" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_mosi" 41;
++IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_csn" 56;
++IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_sck" 54;
++IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_irqn" 51;
++IO_PORT "spi_irqn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++
++IO_LOC "sd_clk" 83;
++IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_cmd" 82;
++IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[0]" 84;
++IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[1]" 85;
++IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[2]" 80;
++IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[3]" 81;
++IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++
++// LEDs
++IO_LOC "led[0]" 15;
++IO_PORT "led[0]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
++IO_LOC "led[1]" 16;
++IO_PORT "led[1]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
++IO_LOC "led[2]" 17;
++IO_PORT "led[2]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
++IO_LOC "led[3]" 18;
++IO_PORT "led[3]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
++IO_LOC "led[4]" 19;
++IO_PORT "led[4]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
++IO_LOC "led[5]" 20;
++IO_PORT "led[5]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
++
++// HDMI (as upstream and SNESTang)
++IO_LOC "tmds_clk_p" 33,34;
++IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
++IO_LOC "tmds_d_p[0]" 35,36;
++IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
++IO_LOC "tmds_d_p[1]" 37,38;
++IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
++IO_LOC "tmds_d_p[2]" 39,40;
++IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+diff --git a/cores/nanodeco/nanodeco.sdc b/cores/nanodeco/nanodeco.sdc
+new file mode 100644
+index 0000000..a155405
+--- /dev/null
++++ b/cores/nanodeco/nanodeco.sdc
+@@ -0,0 +1,35 @@
++// Timing constraints for the Data East core. One statement per line: Gowin's
++// SDC reader does not join lines. No timing exceptions.
++create_clock -name sys_clk -period 37.037 -waveform {0 18.518} [get_ports {sys_clk}]
++// 27 * 16/9 = 48 MHz, the whole game and the SDRAM controller
++create_generated_clock -name clk48 -source [get_ports {sys_clk}] -master_clock sys_clk -multiply_by 16 -divide_by 9 [get_pins {u_pll/u_pll_game/CLKOUT}]
++// HDMI: 126 MHz and its fifth, 25.2 MHz
++create_generated_clock -name clk_tmds -source [get_ports {sys_clk}] -master_clock sys_clk -multiply_by 14 -divide_by 3 [get_pins {u_pll/u_pll_hdmi/CLKOUT}]
++create_generated_clock -name clk_pix -source [get_pins {u_pll/u_pll_hdmi/CLKOUT}] -master_clock clk_tmds -divide_by 5 [get_pins {u_pll/u_div5/CLKOUT}]
++// the SPI clock from the system controller (20 MHz)
++create_clock -name clk_spi -period 50 -waveform {0 25} [get_ports {spi_sck}]
++// Only the pins that carry logic are named: the upper 16 data bits, DQM[3:2]
++// and CKE are constants, and Gowin 1.9.11.03 stops with a C++ error when a
++// constraint names such a port.
++// SDRAM chip clock: clk48 inverted by the clock pin's output DDR cell, so the
++// chip's rising edge is the falling edge of clk48, where the read data is taken
++// (upstream jtframe_sdram64 patch, dq_neg). Gowin times the clock at the port
++// as ideal, so the way from the PLL through the cell to the pad is written into
++// the delays: the figures of pce/pce.sdc of this project, which uses the same
++// cell (6.19 ns slow, 3.90 ns fast, Gowin's own numbers for a register in an
++// I/O cell to its pad), with the Etron EM638325 CAS latency 2 times tAC 6.5,
++// tOH 2.5, tIS 1.5, tIH 1.0 ns.
++create_generated_clock -name clk48_sdram -source [get_pins {u_pll/u_pll_game/CLKOUT}] -master_clock clk48 -phase 180 [get_ports {O_sdram_clk}]
++set_input_delay -clock clk48_sdram -max 12.69 [get_ports {IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}]
++set_input_delay -clock clk48_sdram -min 6.40 [get_ports {IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}]
++set_output_delay -clock clk48_sdram -max -4.69 [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_dqm[0] O_sdram_dqm[1] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}]
++set_output_delay -clock clk48_sdram -min -4.90 [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_dqm[0] O_sdram_dqm[1] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}]
++// The domains meet through the dual clock line buffer and overlay buffer, the
++// toggle synchronisers (frame, sound sample), two stage synchronisers (status,
++// progress, overlay on, HDMI reset) and mcu_spi's own handshake.
++set_clock_groups -asynchronous -group [get_clocks {clk48 clk48_sdram}] -group [get_clocks {clk_pix}] -group [get_clocks {clk_tmds}] -group [get_clocks {clk_spi}] -group [get_clocks {sys_clk}]
++report_timing -setup -to [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_dqm[0] O_sdram_dqm[1] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}] -max_paths 40 -max_common_paths 1
++report_timing -hold -to [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_dqm[0] O_sdram_dqm[1] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}] -max_paths 40 -max_common_paths 1
++report_timing -setup -from [get_ports {IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}] -max_paths 20 -max_common_paths 1
++report_timing -hold -from [get_ports {IO_sdram_dq[0] IO_sdram_dq[1] IO_sdram_dq[2] IO_sdram_dq[3] IO_sdram_dq[4] IO_sdram_dq[5] IO_sdram_dq[6] IO_sdram_dq[7] IO_sdram_dq[8] IO_sdram_dq[9] IO_sdram_dq[10] IO_sdram_dq[11] IO_sdram_dq[12] IO_sdram_dq[13] IO_sdram_dq[14] IO_sdram_dq[15]}] -max_paths 20 -max_common_paths 1
++report_timing -setup -from_clock [get_clocks {clk48}] -to_clock [get_clocks {clk48}] -max_paths 50 -max_common_paths 1
+diff --git a/cores/nanodeco/rtl/companion_nd.v b/cores/nanodeco/rtl/companion_nd.v
+new file mode 100644
+index 0000000..8a4f5de
+--- /dev/null
++++ b/cores/nanodeco/rtl/companion_nd.v
+@@ -0,0 +1,117 @@
++// The whole system side of the core: SPI receiver, system control, input and SD
++// card. The overlay (SPI target 2) lives with the video; its bytes are passed
++// on. mcu_spi and sd_card are MiSTle's modules (NanoMig), used unchanged; the
++// wiring is that of uzebox/rtl/companion_uze.v of this project.
++// SPDX-License-Identifier: GPL-3.0-only
++module companion_nd #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter SD_CLK_DIV = 3'd1,     // 48 MHz / 4 = 12 MHz
++    parameter SD_SIMULATE = 0
++) (
++    input  wire        clk,
++    input  wire        reset,
++
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    // the core's own sector access (the game file in drive 0)
++    input  wire        sd_rstart,
++    input  wire [31:0] sd_rsector,
++    output wire        sd_rbusy,
++    output wire        sd_rdone,
++    output wire        sd_outen,
++    output wire [8:0]  sd_outaddr,
++    output wire [7:0]  sd_outbyte,
++    output wire [7:0]  sd_image_mounted,
++    output wire [63:0] sd_image_size,
++
++    // overlay bytes
++    output wire        osd_strobe,
++    output wire        mcu_start,
++    output wire [7:0]  mcu_data,
++
++    output wire [6:0]  joy1,
++    output wire [6:0]  joy2,
++    output wire [1:0]  start_btn,
++    output wire [1:0]  coin_btn,
++
++    output wire        cfg_reset,
++    output wire [2:0]  cfg_lives,
++    output wire [2:0]  cfg_difficulty,
++    output wire [1:0]  cfg_volume,
++
++    output wire        config_read,
++    output wire [1:0]  leds
++);
++    wire       sys_strobe, hid_strobe, sdc_strobe, start;
++    wire [7:0] sys_data, hid_data, sdc_data;
++    assign mcu_start = start;
++
++    mcu_spi mcu (
++        .clk(clk), .reset(reset),
++        .spi_io_ss(spi_csn), .spi_io_clk(spi_sck),
++        .spi_io_din(spi_mosi), .spi_io_dout(spi_miso),
++        .mcu_sys_strobe(sys_strobe), .mcu_hid_strobe(hid_strobe),
++        .mcu_osd_strobe(osd_strobe), .mcu_sdc_strobe(sdc_strobe),
++        .mcu_start(start), .mcu_dout(mcu_data),
++        .mcu_sys_din(sys_data), .mcu_hid_din(hid_data),
++        .mcu_osd_din(8'h00),    .mcu_sdc_din(sdc_data)
++    );
++
++    // a pulse when the overlay is switched on
++    reg o_command, o_first, osd_opened;
++    always @(posedge clk) begin
++        osd_opened <= 1'b0;
++        if (osd_strobe) begin
++            if (start) begin
++                o_command <= mcu_data == 8'd1;
++                o_first <= 1'b1;
++            end else begin
++                o_first <= 1'b0;
++                if (o_command && o_first && mcu_data[0]) osd_opened <= 1'b1;
++            end
++        end
++    end
++
++    hid_nd hid (
++        .clk(clk), .reset(reset), .release_pads(osd_opened),
++        .data_in_strobe(hid_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(hid_data),
++        .joy1(joy1), .joy2(joy2), .start(start_btn), .coin(coin_btn)
++    );
++
++    wire       sdc_int;
++    wire [7:0] int_ack;
++
++    sysctrl_nd #(.CONFIG_FILE(CONFIG_FILE)) sysctrl (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(sys_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(sys_data),
++        .int_out_n(spi_irqn),
++        .int_in({4'b0000, sdc_int, 3'b000}), .int_ack(int_ack),
++        .leds(leds), .config_read(config_read),
++        .cfg_reset(cfg_reset), .cfg_lives(cfg_lives),
++        .cfg_difficulty(cfg_difficulty), .cfg_volume(cfg_volume)
++    );
++
++    // The card is shared: the system's file system and the core's game file.
++    sd_card #(.CLK_DIV(SD_CLK_DIV), .SIMULATE(SD_SIMULATE)) card (
++        .rstn(!reset), .clk(clk),
++        .sdclk(sd_clk), .sdcmd(sd_cmd), .sddat(sd_dat),
++        .data_strobe(sdc_strobe), .data_start(start),
++        .data_in(mcu_data), .data_out(sdc_data),
++        .irq(sdc_int), .iack(int_ack[3]),
++        .image_size(sd_image_size), .image_mounted(sd_image_mounted),
++        .rstart({7'd0, sd_rstart}), .wstart(8'd0), .rsector(sd_rsector),
++        .rsrc(), .rbusy(sd_rbusy), .rdone(sd_rdone),
++        .inbyte(8'h00), .outen(sd_outen), .outaddr(sd_outaddr),
++        .outbyte(sd_outbyte)
++    );
++endmodule
+diff --git a/cores/nanodeco/rtl/hid_nd.v b/cores/nanodeco/rtl/hid_nd.v
+new file mode 100644
+index 0000000..2435bf0
+--- /dev/null
++++ b/cores/nanodeco/rtl/hid_nd.v
+@@ -0,0 +1,121 @@
++// The Companion's input target (SPI target 1) for the Data East core. Written
++// for this project, grown from arcade/rtl/hid_arcade.v.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++//   command 0  status: replies version 1.0
++//   command 1  key: bit 7 set = released, bits 6:0 = USB HID usage code
++//              (modifiers are sent as 0x68 + modifier bit number)
++//   command 3  joystick: device, buttons, analogue x, analogue y, extra
++//              buttons. buttons: 0 right, 1 left, 2 down, 3 up, 4..7 A B X Y.
++//              extra: 0 L, 1 R, 2 Select, 3 Start
++//
++// Pad 0 is player 1, pad 1 is player 2, further pads also drive player 1.
++//
++//   control            pad            keyboard (player 1)
++//   directions         d-pad, stick   cursor keys
++//   button 1 (shoot)   A              Z, Space, left Ctrl
++//   button 2 (jump)    B              X, left Alt
++//   button 3 (twist)   X, Y           C, left Shift
++//   coin               Select         5, Tab, right Shift (6: second coin slot)
++//   start              Start          Enter, 1 (2: player 2's start)
++//
++// joy1 / joy2 are JTFRAME's, 1 = pressed here: 0 up, 1 down, 2 left, 3 right,
++// 4..6 buttons 1..3. start / coin: bit 0 player or slot 1, bit 1 the second.
++module hid_nd (
++    input  wire       clk,
++    input  wire       reset,
++    input  wire       release_pads,   // the overlay opened: no more reports come
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++    output reg  [6:0] joy1,
++    output reg  [6:0] joy2,
++    output reg  [1:0] start,
++    output reg  [1:0] coin
++);
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] device;
++    reg [7:0] joy [0:3];       // buttons byte
++    reg [3:0] extra [0:3];     // L, R, Select, Start
++
++    reg k_right, k_left, k_up, k_down;
++    reg k_z, k_space, k_lctrl, k_x, k_lalt, k_c, k_lshift;
++    reg k_5, k_6, k_tab, k_rshift, k_1, k_2, k_enter;
++
++    wire pressed = !data_in[7];
++    integer i;
++
++    always @(posedge clk) begin
++        if (data_in_strobe) begin
++            if (data_in_start) begin
++                command <= data_in;
++                state <= 4'd0;
++                data_out <= 8'h00;
++            end else begin
++                if (state != 4'd15) state <= state + 4'd1;
++                data_out <= 8'h00;
++                case (command)
++                    8'd0: if (state == 4'd0) data_out <= 8'h01;
++                    8'd1: if (state == 4'd0)
++                        case (data_in[6:0])
++                            7'h4f: k_right  <= pressed;
++                            7'h50: k_left   <= pressed;
++                            7'h51: k_down   <= pressed;
++                            7'h52: k_up     <= pressed;
++                            7'h1d: k_z      <= pressed;
++                            7'h2c: k_space  <= pressed;
++                            7'h68: k_lctrl  <= pressed;
++                            7'h1b: k_x      <= pressed;
++                            7'h6a: k_lalt   <= pressed;
++                            7'h06: k_c      <= pressed;
++                            7'h69: k_lshift <= pressed;
++                            7'h22: k_5      <= pressed;
++                            7'h23: k_6      <= pressed;
++                            7'h2b: k_tab    <= pressed;
++                            7'h6d: k_rshift <= pressed;
++                            7'h1e: k_1      <= pressed;
++                            7'h1f: k_2      <= pressed;
++                            7'h28: k_enter  <= pressed;
++                            default: ;
++                        endcase
++                    8'd3: begin
++                        if (state == 4'd0) device <= data_in;
++                        if (state == 4'd1 && device < 8'd4) joy[device[1:0]] <= data_in;
++                        if (state == 4'd4 && device < 8'd4) extra[device[1:0]] <= data_in[3:0];
++                    end
++                    default: ;
++                endcase
++            end
++        end
++        if (release_pads)
++            // reports go to the menu while it is open, so a button held while
++            // opening it would otherwise stay held
++            for (i = 0; i < 4; i = i + 1) begin joy[i] <= 8'd0; extra[i] <= 4'd0; end
++        if (reset) begin
++            command <= 8'hff; state <= 4'd0; device <= 8'hff; data_out <= 8'h00;
++            for (i = 0; i < 4; i = i + 1) begin joy[i] <= 8'd0; extra[i] <= 4'd0; end
++            {k_right, k_left, k_up, k_down} <= 4'd0;
++            {k_z, k_space, k_lctrl, k_x, k_lalt, k_c, k_lshift} <= 7'd0;
++            {k_5, k_6, k_tab, k_rshift, k_1, k_2, k_enter} <= 7'd0;
++        end
++    end
++
++    // pad report -> {button3, button2, button1, right, left, down, up}
++    function [6:0] pad;
++        input [7:0] j;
++        pad = {j[6] | j[7], j[5], j[4], j[0], j[1], j[2], j[3]};
++    endfunction
++
++    wire [7:0] j1 = joy[0] | joy[2] | joy[3];
++    wire [3:0] e1 = extra[0] | extra[2] | extra[3];
++
++    always @(posedge clk) begin
++        joy1 <= pad(j1) | {k_c | k_lshift, k_x | k_lalt, k_z | k_space | k_lctrl,
++                           k_right, k_left, k_down, k_up};
++        joy2 <= pad(joy[1]);
++        start <= {extra[1][3] | k_2, e1[3] | k_1 | k_enter};
++        coin  <= {extra[1][2] | k_6, e1[2] | k_5 | k_tab | k_rshift};
++    end
++endmodule
+diff --git a/cores/nanodeco/rtl/nd_loader.v b/cores/nanodeco/rtl/nd_loader.v
+new file mode 100644
+index 0000000..0e4e7ce
+--- /dev/null
++++ b/cores/nanodeco/rtl/nd_loader.v
+@@ -0,0 +1,184 @@
++// Takes a game file from the system (a drive mount in slot 0), checks its
++// header and streams the ROM image into JTFRAME's download port. Replaces
++// upstream's flash_loader.v; the file is upstream's flash slot format:
++//   0-3   "JTKN"
++//   4-7   length of the ROM image in bytes, big endian
++//   8-9   DIP switches, little endian (JTFRAME dipsw[15:0])
++//   10    sound volume (JTFRAME snd_vol)
++//   11    flags (new here, 0 in upstream's images): bit 0 = coins go to the
++//         second coin slot (Chelnov), bit 1 = difficulty is DIP bits 11:10
++//         (Chelnov, Wonder Planet; Karnov has it in 13:12)
++//   12-15 zero
++//   16-   the ROM image
++// SPDX-License-Identifier: GPL-3.0-only
++module nd_loader #(
++    parameter integer SETTLE_BITS = 16
++) (
++    input  wire        clk,
++    input  wire        reset,          // power on only
++
++    input  wire        mem_ready,      // the SDRAM is initialised
++
++    // sd_card.v, slot 0
++    input  wire        mounted,
++    input  wire [63:0] image_size,
++    output wire        sd_rstart,
++    output wire [31:0] sd_rsector,
++    input  wire        sd_rbusy,
++    input  wire        sd_rdone,
++    input  wire        sd_outen,
++    input  wire [8:0]  sd_outaddr,
++    input  wire [7:0]  sd_outbyte,
++
++    // JTFRAME download port
++    output reg  [20:0] ioctl_addr,
++    output reg  [7:0]  ioctl_dout,
++    output reg         ioctl_wr,
++    output reg         ioctl_rom,      // high while the image is streamed
++    input  wire        dwnld_busy,
++
++    output reg         loading,        // a file is on its way
++    output reg         ready,          // a good game is in memory
++    output reg         bad,            // the last file was not a game
++    output reg  [15:0] dipsw,
++    output reg  [7:0]  snd_vol,
++    output reg  [1:0]  flags,
++    output reg  [5:0]  progress        // 0..32
++);
++    localparam [31:0] MAXLEN = 32'h200000;     // 2 MB, more than any set
++
++    wire       l_loading, l_loaded, l_start, l_rejected, l_valid;
++    wire [31:0] l_size;
++    wire [7:0] l_data;
++    wire       take;
++
++    companion_rom_loader #(
++        .MAX_BYTES(MAXLEN + 32'd16), .SETTLE_BITS(SETTLE_BITS)
++    ) u_file (
++        .clk(clk), .reset(reset),
++        .mounted(mounted), .image_size(image_size),
++        .sd_rstart(sd_rstart), .sd_rsector(sd_rsector),
++        .sd_rbusy(sd_rbusy), .sd_rdone(sd_rdone),
++        .sd_outen(sd_outen), .sd_outaddr(sd_outaddr), .sd_outbyte(sd_outbyte),
++        .sd_active(),
++        .loading(l_loading), .loaded(l_loaded), .start(l_start), .size(l_size),
++        .rejected(l_rejected),
++        .data(l_data), .valid(l_valid), .ready(take)
++    );
++
++    // One byte every 32 clocks at the most, as upstream's flash loader did:
++    // jtframe_dwnld holds only one write while another is on its way.
++    reg [4:0] pace;
++    assign take = mem_ready && pace == 5'd31;
++
++    reg [4:0]  hcnt;        // header bytes seen, 16 = in the image
++    reg        hbad;
++    reg [31:0] len;
++    reg [21:0] left;
++    reg [15:0] step;        // len / 40, for the bar
++    reg [21:0] bar_cnt;
++    reg        got_all;
++    reg [11:0] tail;
++    reg        busy;        // between start and the verdict
++
++    wire fire = l_valid && take;
++
++    // The length must be what the file really holds. Worked out in two steps
++    // every clock (a 32 bit subtraction and comparisons are too long for one):
++    // len is complete 8 bytes, at least 256 clocks, before it is looked at.
++    reg [31:0] room;
++    reg        len_bad;
++    always @(posedge clk) begin
++        room <= l_size - 32'd16;
++        len_bad <= len == 32'd0 || len > MAXLEN || len > room;
++    end
++
++    always @(posedge clk) begin
++        ioctl_wr <= 1'b0;
++        pace <= fire ? 5'd0 : pace + {4'd0, pace != 5'd31};
++
++        if (fire) begin
++            if (!hcnt[4]) begin
++                hcnt <= hcnt + 5'd1;
++                case (hcnt[3:0])
++                    4'd0:  if (l_data != "J") hbad <= 1'b1;
++                    4'd1:  if (l_data != "T") hbad <= 1'b1;
++                    4'd2:  if (l_data != "K") hbad <= 1'b1;
++                    4'd3:  if (l_data != "N") hbad <= 1'b1;
++                    4'd4, 4'd5, 4'd6, 4'd7: len <= {len[23:0], l_data};
++                    4'd8:  dipsw[7:0] <= l_data;
++                    4'd9:  dipsw[15:8] <= l_data;
++                    4'd10: snd_vol <= l_data;
++                    4'd11: flags <= l_data[1:0];
++                    4'd15: begin
++                        if (len_bad)
++                            hbad <= 1'b1;
++                        left <= len[21:0];
++                        step <= {len[20:5]};        // len / 32: 32 blocks
++                    end
++                    default: ;
++                endcase
++            end else if (!hbad && left != 22'd0) begin
++                ioctl_rom <= 1'b1;
++                ioctl_dout <= l_data;
++                ioctl_addr <= ioctl_rom ? ioctl_addr + 21'd1 : 21'd0;
++                ioctl_wr <= 1'b1;
++                left <= left - 22'd1;
++                if (left == 22'd1) got_all <= 1'b1;
++                if (bar_cnt + 22'd1 >= {6'd0, step}) begin
++                    bar_cnt <= 22'd0;
++                    if (progress != 6'd32) progress <= progress + 6'd1;
++                end else
++                    bar_cnt <= bar_cnt + 22'd1;
++            end
++        end
++
++        // The file has been delivered: end the download, let the last writes
++        // reach the SDRAM, then say whether there is a game.
++        if (busy && !l_loading && !l_start && l_loaded) begin
++            ioctl_rom <= 1'b0;
++            if (ioctl_rom || dwnld_busy) tail <= 12'd0;
++            else if (!(&tail)) tail <= tail + 12'd1;
++            else begin
++                busy <= 1'b0;
++                loading <= 1'b0;
++                ready <= got_all && !hbad;
++                bad <= !(got_all && !hbad);
++            end
++        end
++
++        if (l_rejected && !busy && !ready) bad <= 1'b1;
++
++        // A new file, at any time: start over. The old game is gone.
++        if (l_start) begin
++            busy <= 1'b1;
++            loading <= 1'b1;
++            ready <= 1'b0;
++            bad <= 1'b0;
++            ioctl_rom <= 1'b0;
++            ioctl_wr <= 1'b0;
++            hcnt <= 5'd0;
++            hbad <= 1'b0;
++            got_all <= 1'b0;
++            progress <= 6'd0;
++            bar_cnt <= 22'd0;
++            tail <= 12'd0;
++        end
++        if (reset) begin
++            busy <= 1'b0;
++            loading <= 1'b0;
++            ready <= 1'b0;
++            bad <= 1'b0;
++            ioctl_rom <= 1'b0;
++            ioctl_wr <= 1'b0;
++            ioctl_addr <= 21'd0;
++            ioctl_dout <= 8'd0;
++            dipsw <= 16'hffff;
++            snd_vol <= 8'h80;
++            flags <= 2'd0;
++            progress <= 6'd0;
++            hcnt <= 5'd0;
++            pace <= 5'd0;
++        end
++    end
++endmodule
+diff --git a/cores/nanodeco/rtl/nd_osd.v b/cores/nanodeco/rtl/nd_osd.v
+new file mode 100644
+index 0000000..a23b4b9
+--- /dev/null
++++ b/cores/nanodeco/rtl/nd_osd.v
+@@ -0,0 +1,75 @@
++// The system menu over the 640x480 picture: 128x64 pixels, one bit each,
++// doubled to 256x128 and centred, with a border and a shadow. SPI target 2:
++// command 1 = show / hide, command 2 = tile number then bytes (each byte is 8
++// pixels downwards), as MiSTeryNano's osd_u8g2.v. This project's
++// uzebox/rtl/uze_osd.v with the 640x480 position: the buffer is written on the
++// game clock and read on the pixel clock.
++// SPDX-License-Identifier: GPL-3.0-only
++module nd_osd (
++    input  wire        clk,            // system (game) clock
++    input  wire        data_in_strobe,
++    input  wire        data_in_start,
++    input  wire [7:0]  data_in,
++
++    input  wire        clk_pixel,
++    input  wire [9:0]  cx,             // the encoder's counters
++    input  wire [9:0]  cy,
++    input  wire [23:0] rgb_in,         // belongs to pixel cx - 1
++    output wire [23:0] rgb_out
++);
++    localparam [9:0] X0 = (640 - 256) / 2, Y0 = (480 - 128) / 2;
++
++    reg       enabled = 1'b0;
++    reg [7:0] command = 8'hff;
++    reg       first;
++    reg [9:0] wr_addr;
++    reg [7:0] buffer [0:1023];
++
++    wire we = data_in_strobe && !data_in_start && command == 8'd2 && !first;
++
++    always @(posedge clk) begin
++        if (data_in_strobe) begin
++            if (data_in_start) begin
++                command <= data_in;
++                first <= 1'b1;
++            end else begin
++                first <= 1'b0;
++                if (command == 8'd1 && first) enabled <= data_in[0];
++                if (command == 8'd2) begin
++                    if (first) wr_addr <= {data_in[6:0], 3'b000};
++                    else wr_addr <= wr_addr + 10'd1;
++                end
++            end
++        end
++    end
++
++    always @(posedge clk)
++        if (we) buffer[wr_addr] <= data_in;
++
++    // The byte for the pixel that will be shown next (pixel cx) is read now.
++    wire [9:0] nx = cx - X0;
++    wire [9:0] ny = cy - Y0;
++    reg  [7:0] column;
++    always @(posedge clk_pixel)
++        column <= buffer[{ny[6:4], nx[7:1]}];
++
++    reg [1:0] en_s = 2'b00;
++    always @(posedge clk_pixel) en_s <= {en_s[0], enabled};
++
++    wire [9:0] px = cx - 10'd1;        // the pixel rgb_in belongs to
++    wire text   = px >= X0 && px < X0 + 10'd256 && cy >= Y0 && cy < Y0 + 10'd128;
++    wire box    = px >= X0 - 10'd4 && px < X0 + 10'd260 &&
++                  cy >= Y0 - 10'd4 && cy < Y0 + 10'd132;
++    wire shadow = px >= X0 + 10'd4 && px < X0 + 10'd268 &&
++                  cy >= Y0 + 10'd4 && cy < Y0 + 10'd140;
++    wire dot = text && column[ny[3:1]];
++
++    wire [23:0] dim    = {1'b0, rgb_in[23:17], 1'b0, rgb_in[15:9], 1'b0, rgb_in[7:1]};
++    wire [23:0] back   = {3'b000, rgb_in[23:19], 3'b010, rgb_in[15:11],
++                          3'b000, rgb_in[7:3]};
++
++    assign rgb_out = !en_s[1] ? rgb_in :
++                     dot ? 24'hffffff :
++                     box ? back :
++                     shadow ? dim : rgb_in;
++endmodule
+diff --git a/cores/nanodeco/rtl/nd_pll.v b/cores/nanodeco/rtl/nd_pll.v
+new file mode 100644
+index 0000000..21b3b2e
+--- /dev/null
++++ b/cores/nanodeco/rtl/nd_pll.v
+@@ -0,0 +1,124 @@
++// Clocks for the Data East (NanoDeco) core on the Tang Nano 20K, 27 MHz crystal.
++// From upstream's src/tang_pll.v (GPL-3.0), without the unused 24 MHz output.
++// The SDRAM chip clock is clk48 inverted (180 degrees, the phase upstream's
++// sdram_cal.v holds), made by the clock pin's output DDR cell as pce/ and
++// MiSTer do, instead of the PLL's shifted output: its delay to the pad is then
++// the one the constraints use and that pce/ has proved on this board.
++//
++// PLL A: 27 * 16/9 = 48 MHz (VCO 768 MHz): game, SDRAM controller, system side.
++// PLL B: 27 * 14/3 = 126 MHz (VCO 1008 MHz) HDMI serial clock, / 5 = 25.2 MHz
++//        pixel clock (640x480 at 60 Hz).
++// 25.2 MHz / 48 MHz = 21/40 exactly: the game's pixel enable locks to HDMI.
++module nd_pll(
++    input  clk27,
++    output clk48,
++    output clk48_sdram,
++    output clk_tmds,
++    output clk_pixel,
++    output locked
++);
++
++wire lock_a, lock_b;
++wire gnd = 1'b0;
++assign locked = lock_a & lock_b;
++
++rPLL #(
++    .FCLKIN         ( "27"      ),
++    .DYN_IDIV_SEL   ( "false"   ),
++    .IDIV_SEL       ( 8         ),  // /9
++    .DYN_FBDIV_SEL  ( "false"   ),
++    .FBDIV_SEL      ( 15        ),  // *16
++    .DYN_ODIV_SEL   ( "false"   ),
++    .ODIV_SEL       ( 16        ),
++    .PSDA_SEL       ( "0000"    ),
++    .DYN_DA_EN      ( "false"   ),
++    .DUTYDA_SEL     ( "1000"    ),  // 50 % duty
++    .CLKOUT_FT_DIR  ( 1'b1      ),
++    .CLKOUTP_FT_DIR ( 1'b1      ),
++    .CLKOUT_DLY_STEP( 0         ),
++    .CLKOUTP_DLY_STEP(0         ),
++    .CLKFB_SEL      ( "internal"),
++    .CLKOUT_BYPASS  ( "false"   ),
++    .CLKOUTP_BYPASS ( "false"   ),
++    .CLKOUTD_BYPASS ( "false"   ),
++    .DYN_SDIV_SEL   ( 2         ),
++    .CLKOUTD_SRC    ( "CLKOUT"  ),
++    .CLKOUTD3_SRC   ( "CLKOUT"  ),
++    .DEVICE         ( "GW2AR-18C")
++) u_pll_game (
++    .CLKOUT  ( clk48        ),
++    .LOCK    ( lock_a       ),
++    .CLKOUTP (              ),
++    .CLKOUTD (              ),
++    .CLKOUTD3(              ),
++    .RESET   ( gnd          ),
++    .RESET_P ( gnd          ),
++    .CLKIN   ( clk27        ),
++    .CLKFB   ( gnd          ),
++    .FBDSEL  ( 6'd0         ),
++    .IDSEL   ( 6'd0         ),
++    .ODSEL   ( 6'd0         ),
++    .PSDA    ( 4'd0         ),
++    .DUTYDA  ( 4'd0         ),
++    .FDLY    ( 4'd0         )
++);
++
++// D0 goes out while clk48 is high, D1 while it is low
++ODDR u_ck(
++    .Q0 ( clk48_sdram ),
++    .Q1 (             ),
++    .D0 ( 1'b0        ),
++    .D1 ( 1'b1        ),
++    .TX ( 1'b0        ),
++    .CLK( clk48       )
++);
++
++rPLL #(
++    .FCLKIN         ( "27"      ),
++    .DYN_IDIV_SEL   ( "false"   ),
++    .IDIV_SEL       ( 2         ),  // /3
++    .DYN_FBDIV_SEL  ( "false"   ),
++    .FBDIV_SEL      ( 13        ),  // *14
++    .DYN_ODIV_SEL   ( "false"   ),
++    .ODIV_SEL       ( 8         ),
++    .PSDA_SEL       ( "0000"    ),
++    .DYN_DA_EN      ( "false"   ),
++    .DUTYDA_SEL     ( "1000"    ),
++    .CLKOUT_FT_DIR  ( 1'b1      ),
++    .CLKOUTP_FT_DIR ( 1'b1      ),
++    .CLKOUT_DLY_STEP( 0         ),
++    .CLKOUTP_DLY_STEP(0         ),
++    .CLKFB_SEL      ( "internal"),
++    .CLKOUT_BYPASS  ( "false"   ),
++    .CLKOUTP_BYPASS ( "false"   ),
++    .CLKOUTD_BYPASS ( "false"   ),
++    .DYN_SDIV_SEL   ( 2         ),
++    .CLKOUTD_SRC    ( "CLKOUT"  ),
++    .CLKOUTD3_SRC   ( "CLKOUT"  ),
++    .DEVICE         ( "GW2AR-18C")
++) u_pll_hdmi (
++    .CLKOUT  ( clk_tmds     ),
++    .LOCK    ( lock_b       ),
++    .CLKOUTP (              ),
++    .CLKOUTD (              ),
++    .CLKOUTD3(              ),
++    .RESET   ( gnd          ),
++    .RESET_P ( gnd          ),
++    .CLKIN   ( clk27        ),
++    .CLKFB   ( gnd          ),
++    .FBDSEL  ( 6'd0         ),
++    .IDSEL   ( 6'd0         ),
++    .ODSEL   ( 6'd0         ),
++    .PSDA    ( 4'd0         ),
++    .DUTYDA  ( 4'd0         ),
++    .FDLY    ( 4'd0         )
++);
++
++CLKDIV #(.DIV_MODE("5"), .GSREN("false")) u_div5(
++    .CLKOUT ( clk_pixel ),
++    .HCLKIN ( clk_tmds  ),
++    .RESETN ( lock_b    ),
++    .CALIB  ( 1'b0      )
++);
++
++endmodule
+diff --git a/cores/nanodeco/rtl/nd_tn20k_top.v b/cores/nanodeco/rtl/nd_tn20k_top.v
+new file mode 100644
+index 0000000..e05ea55
+--- /dev/null
++++ b/cores/nanodeco/rtl/nd_tn20k_top.v
+@@ -0,0 +1,451 @@
++// Data East arcade core (Karnov, Chelnov, Wonder Planet) for this project's Tang
++// Nano 20K with its external controller. Derived from upstream NanoDeco's
++// src/nanodeco.v (Dan MacDonald, GPL-3.0), which wraps Jotego's jtkarnov.
++//
++// Against upstream: the games arrive as files mounted on the SD card (not from
++// the configuration flash), input comes from the system over SPI (not SNES pads
++// on the board's pins), there is no menu of its own and no I2S speaker output
++// (its pins are the SPI link on this system). The game, the SDRAM controller
++// and the video timing are upstream's.
++// SPDX-License-Identifier: GPL-3.0-only
++
++module nd_tn20k_top #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter SD_SIMULATE = 0,
++    parameter integer SETTLE_BITS = 16
++)(
++    input         sys_clk,      // 27 MHz
++
++    // HDMI
++    output  [2:0] tmds_d_p, tmds_d_n,
++    output        tmds_clk_p, tmds_clk_n,
++
++    // system controller, SPI
++    input         spi_csn,
++    input         spi_sck,
++    input         spi_mosi,
++    output        spi_miso,
++    output        spi_irqn,
++
++    // SD card
++    output        sd_clk,
++    inout         sd_cmd,
++    inout   [3:0] sd_dat,
++
++    output  [5:0] led,          // active low, see the end of this file
++
++    // Embedded SDRAM
++    output        O_sdram_clk,
++    output        O_sdram_cke,
++    output        O_sdram_cs_n,
++    output        O_sdram_cas_n,
++    output        O_sdram_ras_n,
++    output        O_sdram_wen_n,
++    inout  [31:0] IO_sdram_dq,
++    output [10:0] O_sdram_addr,
++    output  [1:0] O_sdram_ba,
++    output  [3:0] O_sdram_dqm
++`ifdef VERILATOR
++   ,output [15:0] sim_sdram_din     // simulation only, see tang_sdram.v
++`endif
++);
++
++// ---------------------------------------------------------------------------
++// Clocks and resets
++wire clk, clk_sdram, clk_tmds, clk_pixel, locked;
++
++nd_pll u_pll(
++    .clk27      ( sys_clk   ),
++    .clk48      ( clk       ),
++    .clk48_sdram( clk_sdram ),
++    .clk_tmds   ( clk_tmds  ),
++    .clk_pixel  ( clk_pixel ),
++    .locked     ( locked    )
++);
++
++assign O_sdram_clk = clk_sdram;
++
++// The reset only waits for the first PLL lock.
++reg [7:0] por_cnt = 0;
++reg       rst_sys = 1;
++reg       locked_once = 0;
++always @(posedge clk) begin
++    if( locked ) locked_once <= 1;
++    if( !locked && !locked_once ) begin
++        por_cnt <= 0;
++        rst_sys <= 1;
++    end else begin
++        if( !(&por_cnt) ) por_cnt <= por_cnt + 8'd1;
++        rst_sys <= ~&por_cnt;
++    end
++end
++
++reg [2:0] hrst_s = 3'b111;
++always @(posedge clk_pixel) hrst_s <= { hrst_s[1:0], ~locked_once };
++
++// Pixel clock enable for the game. The arcade runs at 6 MHz (48 MHz / 8),
++// 384x272 pixels a frame: 57.44 Hz. To match the 60 Hz HDMI output exactly,
++// the pixel clock is 48 MHz * 408/3125 = 6.2669 MHz instead, so one arcade
++// frame takes 104448 * 3125/408 = 800000 clocks of 48 MHz = 16.667 ms, the
++// same as the HDMI frame (800x525 at 25.2 MHz, which comes from the same
++// 27 MHz crystal). Only the video timing (and so the game's speed, which
++// follows the frames) is 4.4% faster; the CPUs and sound chips keep their
++// own clocks. pxl2_cen is not used by jtkarnov.
++reg  [11:0] pxl_acc = 0;
++reg         pxl_cen = 0;
++wire [12:0] pxl_nx  = { 1'b0, pxl_acc } + 13'd408;
++always @(posedge clk) begin
++    pxl_cen <= pxl_nx >= 13'd3125;
++    pxl_acc <= pxl_nx >= 13'd3125 ? pxl_nx[11:0] - 12'd3125 : pxl_nx[11:0];
++end
++wire pxl2_cen = pxl_cen;
++
++// ---------------------------------------------------------------------------
++// The system: SPI, menu, input, SD card
++wire        sd_rstart, sd_rbusy, sd_rdone, sd_outen;
++wire [31:0] sd_rsector;
++wire  [8:0] sd_outaddr;
++wire  [7:0] sd_outbyte, sd_image_mounted;
++wire [63:0] sd_image_size;
++wire        osd_strobe, mcu_start, config_read;
++wire  [7:0] mcu_data;
++wire  [6:0] joy1, joy2;
++wire  [1:0] start_btn, coin_btn;
++wire        cfg_reset;
++wire  [2:0] cfg_lives, cfg_difficulty;
++wire  [1:0] cfg_volume;
++wire  [1:0] sys_leds;
++
++companion_nd #(
++    .CONFIG_FILE( CONFIG_FILE ),
++    .SD_SIMULATE( SD_SIMULATE )
++) u_system(
++    .clk            ( clk              ),
++    .reset          ( rst_sys          ),
++    .spi_csn        ( spi_csn          ),
++    .spi_sck        ( spi_sck          ),
++    .spi_mosi       ( spi_mosi         ),
++    .spi_miso       ( spi_miso         ),
++    .spi_irqn       ( spi_irqn         ),
++    .sd_clk         ( sd_clk           ),
++    .sd_cmd         ( sd_cmd           ),
++    .sd_dat         ( sd_dat           ),
++    .sd_rstart      ( sd_rstart        ),
++    .sd_rsector     ( sd_rsector       ),
++    .sd_rbusy       ( sd_rbusy         ),
++    .sd_rdone       ( sd_rdone         ),
++    .sd_outen       ( sd_outen         ),
++    .sd_outaddr     ( sd_outaddr       ),
++    .sd_outbyte     ( sd_outbyte       ),
++    .sd_image_mounted( sd_image_mounted ),
++    .sd_image_size  ( sd_image_size    ),
++    .osd_strobe     ( osd_strobe       ),
++    .mcu_start      ( mcu_start        ),
++    .mcu_data       ( mcu_data         ),
++    .joy1           ( joy1             ),
++    .joy2           ( joy2             ),
++    .start_btn      ( start_btn        ),
++    .coin_btn       ( coin_btn         ),
++    .cfg_reset      ( cfg_reset        ),
++    .cfg_lives      ( cfg_lives        ),
++    .cfg_difficulty ( cfg_difficulty   ),
++    .cfg_volume     ( cfg_volume       ),
++    .config_read    ( config_read      ),
++    .leds           ( sys_leds         )
++);
++
++// ---------------------------------------------------------------------------
++// The game file
++wire [20:0] file_addr;
++wire  [7:0] ioctl_dout;
++wire        ioctl_wr, ioctl_rom, dwnld_busy, sdram_init;
++wire        loading, game_ready, game_bad;
++wire [15:0] file_dips;
++wire  [7:0] file_vol;
++wire  [1:0] file_flags;
++wire  [5:0] progress;
++wire [25:0] ioctl_addr = { 5'd0, file_addr };
++
++nd_loader #(.SETTLE_BITS(SETTLE_BITS)) u_loader(
++    .clk        ( clk                 ),
++    .reset      ( rst_sys             ),
++    .mem_ready  ( ~sdram_init         ),
++    .mounted    ( sd_image_mounted[0] ),
++    .image_size ( sd_image_size       ),
++    .sd_rstart  ( sd_rstart           ),
++    .sd_rsector ( sd_rsector          ),
++    .sd_rbusy   ( sd_rbusy            ),
++    .sd_rdone   ( sd_rdone            ),
++    .sd_outen   ( sd_outen            ),
++    .sd_outaddr ( sd_outaddr          ),
++    .sd_outbyte ( sd_outbyte          ),
++    .ioctl_addr ( file_addr           ),
++    .ioctl_dout ( ioctl_dout          ),
++    .ioctl_wr   ( ioctl_wr            ),
++    .ioctl_rom  ( ioctl_rom           ),
++    .dwnld_busy ( dwnld_busy          ),
++    .loading    ( loading             ),
++    .ready      ( game_ready          ),
++    .bad        ( game_bad            ),
++    .dipsw      ( file_dips           ),
++    .snd_vol    ( file_vol            ),
++    .flags      ( file_flags          ),
++    .progress   ( progress            )
++);
++
++// The board's DIP switches: the file's defaults with the menu's choices laid
++// over them. Lives are bits 9:8 in all three games (3: 11, 5: 10, 1: 01,
++// infinite: 00), difficulty (easy 10, normal 11, hard 01, hardest 00) is bits
++// 13:12 in Karnov and 11:10 in the other two. Registered: the game reads them
++// as a port.
++function [1:0] lives_bits(input [2:0] v);
++    lives_bits = v == 3'd1 ? 2'b01 : v == 3'd2 ? 2'b11 : v == 3'd3 ? 2'b10 : 2'b00;
++endfunction
++function [1:0] diff_bits(input [2:0] v);
++    diff_bits = v == 3'd1 ? 2'b10 : v == 3'd2 ? 2'b11 : v == 3'd3 ? 2'b01 : 2'b00;
++endfunction
++
++wire       lives_set = cfg_lives != 3'd0, diff_set = cfg_difficulty != 3'd0;
++wire       diff_low  = file_flags[1];
++reg [15:0] dipsw = 16'hffff;
++reg  [7:0] snd_vol = 0;
++always @(posedge clk) begin
++    dipsw[7:0]   <= file_dips[7:0];
++    dipsw[9:8]   <= lives_set ? lives_bits(cfg_lives) : file_dips[9:8];
++    dipsw[11:10] <= (diff_set && diff_low)  ? diff_bits(cfg_difficulty) : file_dips[11:10];
++    dipsw[13:12] <= (diff_set && !diff_low) ? diff_bits(cfg_difficulty) : file_dips[13:12];
++    dipsw[15:14] <= file_dips[15:14];
++    case( cfg_volume )
++        2'd0:    snd_vol <= 8'd0;
++        2'd1:    snd_vol <= { 2'd0, file_vol[7:2] };
++        2'd2:    snd_vol <= { 1'd0, file_vol[7:1] };
++        default: snd_vol <= file_vol;
++    endcase
++end
++
++// The game runs when there is one and the system has let go of reset.
++reg game_rst = 1;
++always @(posedge clk) game_rst <= rst_sys | cfg_reset | ~game_ready | loading;
++
++// The "24 MHz" part of the game (MCU, sound CPU, FM chips) runs on the 48 MHz
++// clock too, with its clock enables halved in jtkarnov_game_sdram.v (upstream).
++reg [2:0] rst24_s = 3'b111;
++always @(posedge clk) rst24_s <= { rst24_s[1:0], game_rst };
++wire rst24 = rst24_s[2];
++
++// JTFRAME joystick format with JTFRAME_JOY_RLDU, active low:
++//   [6:4] buttons 3..1, [3:0] = R L D U
++wire [7:0] joystick1 = { 1'b1, ~joy1 }, joystick2 = { 1'b1, ~joy2 };
++wire [3:0] cab_1p    = { 2'b11, ~start_btn };
++// Chelnov's coin A slot can only be set to 2 or more credits a coin, so both
++// coin buttons go to its second slot (as upstream does).
++wire [3:0] coin      = file_flags[0] ? { 2'b11, ~|coin_btn, 1'b1 }
++                                     : { 2'b11, ~coin_btn };
++
++// ---------------------------------------------------------------------------
++// Game + JTFRAME memory glue
++wire [21:0] ba0_addr, ba1_addr, ba2_addr, ba3_addr, prog_addr;
++wire  [3:0] ba_rd, ba_wr, ba_dst, ba_dok, ba_rdy, ba_ack;
++wire [15:0] ba0_din, ba1_din, ba2_din, ba3_din, prog_data, sdram_dout;
++wire  [1:0] ba0_dsn, ba1_dsn, ba2_dsn, ba3_dsn, prog_ba, prog_mask;
++wire        prog_we, prog_rd, prog_rdy, prog_ack, prog_dst, prog_dok;
++wire  [3:0] red, green, blue;
++wire        LHBL, LVBL, HS, VS, dip_flip, sample, snd_peak;
++wire signed [15:0] snd;
++wire  [5:0] snd_vu;
++wire  [7:0] debug_view;
++
++// RAM_OFFSET moved from 0x100000 to 0x40000 words so that every bank fits in
++// the 1 MB (2^19 words) available per bank on the 16-bit half of the SDRAM.
++jtkarnov_game_sdram #(.RAM_OFFSET(32'h40000)) u_game(
++    .rst        ( game_rst      ),
++    .clk        ( clk           ),
++    .rst24      ( rst24         ),
++    .clk24      ( clk           ),
++    .rst96      ( game_rst      ),
++    .clk96      ( clk           ),
++    .pxl2_cen   ( pxl2_cen      ),
++    .pxl_cen    ( pxl_cen       ),
++    .red        ( red           ),
++    .green      ( green         ),
++    .blue       ( blue          ),
++    .LHBL       ( LHBL          ),
++    .LVBL       ( LVBL          ),
++    .HS         ( HS            ),
++    .VS         ( VS            ),
++    .cab_1p     ( cab_1p        ),
++    .coin       ( coin          ),
++    .joystick1  ( joystick1     ),
++    .joystick2  ( joystick2     ),
++    .joystick3  ( 8'hff         ),
++    .joystick4  ( 8'hff         ),
++    .dial_x     ( 2'd0          ),
++    .dial_y     ( 2'd0          ),
++    .joyana_l1  ( 16'd0         ), .joyana_l2( 16'd0 ), .joyana_l3( 16'd0 ), .joyana_l4( 16'd0 ),
++    .joyana_r1  ( 16'd0         ), .joyana_r2( 16'd0 ), .joyana_r3( 16'd0 ), .joyana_r4( 16'd0 ),
++    .snd_en     ( 6'h3f         ),
++    .snd_vol    ( snd_vol       ),
++    .status     ( 32'd0         ),
++    .dipsw      ( { 16'hffff, dipsw } ),
++    .dip_pause  ( 1'b1          ),
++    .dip_test   ( 1'b1          ),
++    .service    ( 1'b1          ),
++    .tilt       ( 1'b1          ),
++    .dip_flip   ( dip_flip      ),
++    .dip_fxlevel( 2'd0          ),
++    .gfx_en     ( 4'hf          ),
++    .debug_bus  ( 8'd0          ),
++    .debug_view ( debug_view    ),
++
++    .ioctl_addr ( ioctl_addr    ),
++    .ioctl_dout ( ioctl_dout    ),
++    .ioctl_wr   ( ioctl_wr      ),
++    .ioctl_rom  ( ioctl_rom     ),
++    .ioctl_ram  ( 1'b0          ),
++    .dwnld_busy ( dwnld_busy    ),
++    .data_read  ( sdram_dout    ),
++    .ioctl_cart ( 1'b0          ),
++
++    .ba0_addr   ( ba0_addr      ),
++    .ba1_addr   ( ba1_addr      ),
++    .ba2_addr   ( ba2_addr      ),
++    .ba3_addr   ( ba3_addr      ),
++    .ba_rd      ( ba_rd         ),
++    .ba_wr      ( ba_wr         ),
++    .ba_dst     ( ba_dst        ),
++    .ba_dok     ( ba_dok        ),
++    .ba_rdy     ( ba_rdy        ),
++    .ba_ack     ( ba_ack        ),
++    .ba0_din    ( ba0_din       ),
++    .ba1_din    ( ba1_din       ),
++    .ba2_din    ( ba2_din       ),
++    .ba3_din    ( ba3_din       ),
++    .ba0_dsn    ( ba0_dsn       ),
++    .ba1_dsn    ( ba1_dsn       ),
++    .ba2_dsn    ( ba2_dsn       ),
++    .ba3_dsn    ( ba3_dsn       ),
++    .prog_data  ( prog_data     ),
++    .prog_rdy   ( prog_rdy      ),
++    .prog_ack   ( prog_ack      ),
++    .prog_dst   ( prog_dst      ),
++    .prog_dok   ( prog_dok      ),
++    .prog_ba    ( prog_ba       ),
++    .prog_we    ( prog_we       ),
++    .prog_rd    ( prog_rd       ),
++    .prog_mask  ( prog_mask     ),
++    .prog_addr  ( prog_addr     ),
++    .snd        ( snd           ),
++    .snd_vu     ( snd_vu        ),
++    .snd_peak   ( snd_peak      ),
++    .sample     ( sample        )
++);
++
++// The SDRAM controller's reset is the power on reset (upstream registers it
++// once more in its calibration stub).
++reg sdram_rst = 1;
++always @(posedge clk) sdram_rst <= rst_sys;
++
++tang_sdram u_sdram(
++    .rst        ( sdram_rst     ),
++    .clk        ( clk           ),
++    .init       ( sdram_init    ),
++    .prog_en    ( ioctl_rom | dwnld_busy ),
++    .dq_neg     ( 1'b1          ),   // read data on the falling edge
++    .ba0_addr   ( ba0_addr      ),
++    .ba1_addr   ( ba1_addr      ),
++    .ba2_addr   ( ba2_addr      ),
++    .ba3_addr   ( ba3_addr      ),
++    .ba_rd      ( ba_rd         ),
++    .ba_wr      ( ba_wr         ),
++    .ba0_din    ( ba0_din       ),
++    .ba1_din    ( ba1_din       ),
++    .ba2_din    ( ba2_din       ),
++    .ba3_din    ( ba3_din       ),
++    .ba0_dsn    ( ba0_dsn       ),
++    .ba1_dsn    ( ba1_dsn       ),
++    .ba2_dsn    ( ba2_dsn       ),
++    .ba3_dsn    ( ba3_dsn       ),
++    .ba_ack     ( ba_ack        ),
++    .ba_rdy     ( ba_rdy        ),
++    .ba_dst     ( ba_dst        ),
++    .ba_dok     ( ba_dok        ),
++    .dout       ( sdram_dout    ),
++    .prog_addr  ( prog_addr     ),
++    .prog_data  ( prog_data     ),
++    .prog_dsn   ( prog_mask     ),
++    .prog_ba    ( prog_ba       ),
++    .prog_we    ( prog_we       ),
++    .prog_rd    ( prog_rd       ),
++    .prog_dok   ( prog_dok      ),
++    .prog_rdy   ( prog_rdy      ),
++    .prog_dst   ( prog_dst      ),
++    .prog_ack   ( prog_ack      ),
++    .IO_sdram_dq( IO_sdram_dq   ),
++    .O_sdram_addr(O_sdram_addr  ),
++    .O_sdram_ba ( O_sdram_ba    ),
++    .O_sdram_dqm( O_sdram_dqm   ),
++    .O_sdram_wen_n(O_sdram_wen_n),
++    .O_sdram_cas_n(O_sdram_cas_n),
++    .O_sdram_ras_n(O_sdram_ras_n),
++    .O_sdram_cs_n( O_sdram_cs_n ),
++    .O_sdram_cke( O_sdram_cke   )
++`ifdef VERILATOR
++   ,.sim_sdram_din( sim_sdram_din )
++`endif
++);
++
++// ---------------------------------------------------------------------------
++// Video and audio out
++wire [1:0] status = loading ? 2'd1 : game_bad ? 2'd2 : !game_rst ? 2'd3 : 2'd0;
++reg signed [15:0] snd_out = 0;
++always @(posedge clk) snd_out <= game_rst ? 16'sd0 : snd;
++
++nd_video u_video(
++    .clk        ( clk           ),
++    .pxl_cen    ( pxl_cen       ),
++    .red        ( red           ),
++    .green      ( green         ),
++    .blue       ( blue          ),
++    .LHBL       ( LHBL          ),
++    .LVBL       ( LVBL          ),
++    .snd        ( snd_out       ),
++    .status     ( status        ),
++    .progress   ( progress      ),
++    .osd_strobe ( osd_strobe    ),
++    .osd_start  ( mcu_start     ),
++    .osd_data   ( mcu_data      ),
++    .clk_pixel  ( clk_pixel     ),
++    .clk_tmds   ( clk_tmds      ),
++    .hdmi_rst   ( hrst_s[2]     ),
++    .tmds_d_p   ( tmds_d_p      ),
++    .tmds_d_n   ( tmds_d_n      ),
++    .tmds_clk_p ( tmds_clk_p    ),
++    .tmds_clk_n ( tmds_clk_n    )
++);
++
++// LEDs (active low), for the board:
++//   0 = loading, 1 = game running,
++//   2 = blinks with the game's frames (every 32 frames),
++//   3 = the 68000 read its program from the SDRAM in the last frame,
++//   4 = the last game frame had a pixel that wasn't black,
++//   5 = the system has read the core's menu
++reg  [4:0] dbg_frames = 0;
++reg        dbg_main = 0, dbg_main_frame = 0;
++reg        dbg_lit = 0, dbg_lit_frame = 0, dbg_lvbl_l = 0;
++always @(posedge clk) begin
++    dbg_lvbl_l <= LVBL;
++    if( LVBL & ~dbg_lvbl_l ) begin
++        dbg_frames    <= dbg_frames + 5'd1;
++        dbg_lit_frame <= dbg_lit;
++        dbg_lit       <= 0;
++        dbg_main_frame <= dbg_main;
++        dbg_main       <= 0;
++    end
++    if( pxl_cen && LHBL && LVBL && (red != 0 || green != 0 || blue != 0) ) dbg_lit <= 1;
++    if( ba_rd[0] && ba_ack[0] ) dbg_main <= 1;
++end
++assign led = ~{ config_read, dbg_lit_frame && !game_rst,
++                dbg_main_frame && !game_rst, dbg_frames[4] && !game_rst,
++                !game_rst, loading };
++
++endmodule
+diff --git a/cores/nanodeco/rtl/nd_video.v b/cores/nanodeco/rtl/nd_video.v
+new file mode 100644
+index 0000000..525a1a4
+--- /dev/null
++++ b/cores/nanodeco/rtl/nd_video.v
+@@ -0,0 +1,220 @@
++// HDMI output of the Data East core: upstream's src/tang_video.v (GPL-3.0) with
++// its text menu replaced by a plain status screen and the system's overlay.
++//
++// * 640x480 at 60 Hz (800x525, 25.2 MHz, CEA-861 VIC 1).
++// * The game's pixel enable is set by the top level so that one arcade frame
++//   lasts exactly one HDMI frame (60 Hz, the game runs 4.4 % faster than the
++//   board). A 16 line buffer is enough; there is no frame buffer.
++// * 2.5x horizontally (256 -> 640), 2x vertically (240 -> 480).
++// * Status screen while no game runs: blue = waiting for a game, a white bar =
++//   loading, red = the file is not a game for this system.
++// * 48 kHz audio in HDMI data islands (hdmi_lite, from UzeTang).
++
++module nd_video(
++    // game clock domain
++    input             clk,
++    input             pxl_cen,
++    input       [3:0] red, green, blue,
++    input             LHBL, LVBL,
++    input signed [15:0] snd,
++    input       [1:0] status,       // 0 waiting, 1 loading, 2 bad file, 3 running
++    input       [5:0] progress,     // 0..32 progress bar while loading
++
++    // overlay bytes from the system (game clock domain)
++    input             osd_strobe,
++    input             osd_start,
++    input       [7:0] osd_data,
++
++    // HDMI clocks
++    input             clk_pixel,
++    input             clk_tmds,
++    input             hdmi_rst,
++
++    output      [2:0] tmds_d_p, tmds_d_n,
++    output            tmds_clk_p, tmds_clk_n
++);
++
++// ---------------------------------------------------------------------------
++// Game side: write the current line into the line buffer
++reg  [7:0] wr_x      = 0;
++reg  [3:0] wr_line   = 0;   // arcade line number, mod 16
++reg        lhbl_l    = 0, lvbl_l = 0;
++reg        frame_tog = 0;   // toggles at the start of each active frame
++wire       wr_en = pxl_cen & LHBL & LVBL;
++
++always @(posedge clk) begin
++    if( pxl_cen ) begin
++        lhbl_l <= LHBL;
++        lvbl_l <= LVBL;
++        if( LHBL ) wr_x <= wr_x + 8'd1;
++        if( LHBL & ~lhbl_l ) wr_x <= 8'd1;             // first pixel written with x=0 below
++        if( ~LHBL & lhbl_l & LVBL ) wr_line <= wr_line + 4'd1;
++        if( LVBL & ~lvbl_l ) begin
++            wr_line   <= 0;
++            frame_tog <= ~frame_tog;
++        end
++    end
++end
++
++wire [7:0] wr_xe = (LHBL & ~lhbl_l) ? 8'd0 : wr_x;
++
++reg  [11:0] linebuf[0:4095];    // 16 lines of 256 pixels, 4:4:4 RGB
++reg  [11:0] lb_q;
++reg  [11:0] lb_ra;
++
++always @(posedge clk) if( wr_en ) linebuf[{wr_line, wr_xe}] <= { red, green, blue };
++always @(posedge clk_pixel) lb_q <= linebuf[lb_ra];
++
++// ---------------------------------------------------------------------------
++// HDMI side
++wire [9:0] cx, cy;
++
++// synchronisers
++reg [2:0] ftog_s = 0;
++reg [1:0] stat_s0 = 0, stat_s = 0;
++reg [5:0] prog_s0 = 0, prog_s = 0;
++always @(posedge clk_pixel) begin
++    ftog_s  <= { ftog_s[1:0], frame_tog };
++    stat_s0 <= status;
++    stat_s  <= stat_s0;
++    prog_s0 <= progress;
++    prog_s  <= prog_s0;
++end
++
++// At LVBL rising, the first arcade line is about to be drawn. It is complete
++// about 2.1 HDMI lines later; the HDMI picture starts 5 lines later, which
++// leaves a margin of ~1.5 arcade lines, and the writer stays less than 16
++// lines ahead of the reader through the frame.
++localparam [9:0] SYNC_X = 10'd4,      // ~synchroniser latency in pixels
++                 SYNC_Y = 10'd520;    // five output lines before the active area
++
++reg align_rst = 0;
++always @(posedge clk_pixel) begin
++    align_rst <= 0;
++    // only while a game runs: the picture is left alone while one loads
++    if( ftog_s[2] != ftog_s[1] && stat_s == 2'd3 ) begin
++        // cx must be within SYNC_X +/- 2, i.e. 2..6 (bit tests, no adders)
++        if( cy != SYNC_Y || cx[9:3] != 0 || cx[2:0] == 3'd0 || cx[2:0] == 3'd1 || cx[2:0] == 3'd7 )
++            align_rst <= 1;
++    end
++end
++
++// Pipeline: hdmi_lite registers rgb one clock after it decodes cx, so it
++// expects the colour of pixel cx-1. Stage 0 works on pixel cx+1 and the
++// result comes out two clocks later, i.e. for pixel cx-1 at that time.
++// At cx = 799, stage 0 works on pixel 0 of the next line.
++wire       wrap = cx == 10'd799;
++wire [9:0] xa = wrap ? 10'd0 : cx + 10'd1;
++wire [9:0] ya = cy + { 9'd0, wrap };
++// xa < 640 and ya < 480, written as bit tests
++wire       in_game = !(xa[9] & (xa[8] | xa[7])) && !ya[9] && ya[8:5] != 4'b1111;
++
++// 2.5x horizontal scaling: arcade pixel src for output pixel xa, with ph
++// counting 0..4 over each 5 output pixels (2 arcade pixels)
++reg  [7:0] src = 0;
++reg  [2:0] ph  = 0;
++always @(posedge clk_pixel) begin
++    if( cx == 10'd798 ) begin
++        src <= 8'd0;
++        ph  <= 3'd0;
++    end else begin
++        ph  <= ph == 3'd4 ? 3'd0 : ph + 3'd1;
++        if( ph == 3'd2 || ph == 3'd4 ) src <= src + 8'd1;
++    end
++end
++
++// progress bar: up to 32 blocks of 8 pixels in the middle of the screen
++reg s1_game, s2_game, s1_bar, s2_bar;
++always @(posedge clk_pixel) begin
++    // stage 1
++    lb_ra   <= { ya[4:1], src };
++    s1_game <= in_game;
++    s1_bar  <= ya[9:4] == 6'd15 && xa[9:3] >= 7'd24 && xa[9:3] < {1'b0, prog_s} + 7'd24;
++    // stage 2
++    s2_game <= s1_game;
++    s2_bar  <= s1_bar;
++end
++
++reg [23:0] rgb;
++always @(*) begin
++    case( stat_s )
++        2'd3:    rgb = s2_game ? { {2{lb_q[11:8]}}, {2{lb_q[7:4]}}, {2{lb_q[3:0]}} } : 24'd0;
++        2'd2:    rgb = 24'h601010;
++        2'd1:    rgb = s2_bar ? 24'hffffff : 24'h102040;
++        default: rgb = 24'h102040;
++    endcase
++end
++
++wire [23:0] rgb_osd;
++nd_osd u_osd(
++    .clk            ( clk        ),
++    .data_in_strobe ( osd_strobe ),
++    .data_in_start  ( osd_start  ),
++    .data_in        ( osd_data   ),
++    .clk_pixel      ( clk_pixel  ),
++    .cx             ( cx         ),
++    .cy             ( cy         ),
++    .rgb_in         ( rgb        ),
++    .rgb_out        ( rgb_osd    )
++);
++
++// ---------------------------------------------------------------------------
++// Audio over HDMI: 48 kHz clock in the pixel domain (25.2 MHz / 525, exact,
++// so the ACR values N 6144 / CTS 25200 are exact too), sample handshake with
++// the game domain
++reg  [9:0] adiv = 0;
++reg        clk_audio = 0;
++always @(posedge clk_pixel) begin
++    adiv <= adiv == 10'd524 ? 10'd0 : adiv + 10'd1;  // 25.2 MHz / 525 = 48 kHz
++    if( adiv == 10'd0   ) clk_audio <= 1'b1;
++    if( adiv == 10'd262 ) clk_audio <= 1'b0;
++end
++
++reg        areq = 0, aack = 0;
++reg  [2:0] areq_s = 0, aack_s = 0;
++reg signed [15:0] snd_hold, snd_px;
++always @(posedge clk) begin
++    areq_s <= { areq_s[1:0], areq };
++    if( areq_s[2] != aack ) begin
++        snd_hold <= snd;
++        aack     <= areq_s[2];
++    end
++end
++always @(posedge clk_pixel) begin
++    aack_s <= { aack_s[1:0], aack };
++    if( adiv == 10'd0 && aack_s[2] == areq ) areq <= ~areq;
++    if( aack_s[2] == areq ) snd_px <= snd_hold;
++end
++
++wire [2:0] tmds;
++wire       tmds_clock;
++
++wire [9:0] frame_width, frame_height, screen_width, screen_height;
++
++// HDMI encoder from UzeTang (plain Verilog)
++hdmi_lite #(.START_X(SYNC_X), .START_Y(SYNC_Y)) u_hdmi(
++    .clk_pixel_x5       ( clk_tmds      ),
++    .clk_pixel          ( clk_pixel     ),
++    .clk_audio          ( clk_audio     ),
++    .reset              ( hdmi_rst | align_rst ),
++    .rgb                ( rgb_osd       ),
++    .audio_sample_word0 ( snd_px        ),
++    .audio_sample_word1 ( snd_px        ),
++    .tmds               ( tmds          ),
++    .tmds_clock         ( tmds_clock    ),
++    .cx                 ( cx            ),
++    .cy                 ( cy            ),
++    .frame_width        ( frame_width   ),
++    .frame_height       ( frame_height  ),
++    .screen_width       ( screen_width  ),
++    .screen_height      ( screen_height )
++);
++
++// As NESTang and every core here on this board
++ELVDS_OBUF u_tmds_buf[3:0](
++    .I  ( { tmds_clock, tmds }          ),
++    .O  ( { tmds_clk_p, tmds_d_p }      ),
++    .OB ( { tmds_clk_n, tmds_d_n }      )
++);
++
++endmodule
+diff --git a/cores/nanodeco/rtl/sysctrl_nd.v b/cores/nanodeco/rtl/sysctrl_nd.v
+new file mode 100644
+index 0000000..69118f5
+--- /dev/null
++++ b/cores/nanodeco/rtl/sysctrl_nd.v
+@@ -0,0 +1,123 @@
++// System control target (SPI target 0) of the MiSTle companion protocol for
++// the Data East core. Written for this project: arcade/rtl/sysctrl_arcade.v
++// with this core's settings, which follows MiSTeryNano's sysctrl.v and the
++// Pico's sysctrl.c.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Byte timing: a strobe delivers each byte after the target byte. The first has
++// data_in_start set and is the command. What is put in data_out on one strobe
++// is returned to the Pico during the following byte.
++module sysctrl_nd #(
++    parameter CONFIG_FILE  = "config.hex",
++    parameter CONFIG_BYTES = 1024
++) (
++    input  wire       clk,
++    input  wire       reset,
++
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++
++    output wire       int_out_n,      // to the Pico, low = something pending
++    input  wire [7:0] int_in,         // bit 3: SD card
++    output reg  [7:0] int_ack,
++
++    output reg  [1:0] leds,
++    output reg        config_read,    // the Pico has read the core's config
++
++    // settings from the on screen menu (ids are those of config.xml)
++    output reg        cfg_reset,      // R: hold the machine in reset
++    output reg  [2:0] cfg_lives,      // L: default, 1, 3, 5, infinite
++    output reg  [2:0] cfg_difficulty, // D: default, easy, normal, hard, hardest
++    output reg  [1:0] cfg_volume      // A: 0 mute, 1 25%, 2 50%, 3 100%
++);
++    localparam CMD_STATUS = 8'd0, CMD_LEDS = 8'd1, CMD_BUTTONS = 8'd3,
++               CMD_SET = 8'd4, CMD_IRQ_CTRL = 8'd5, CMD_IRQ_SRC = 8'd6,
++               CMD_CONFIG = 8'd8;
++
++    // The XML (gzip compressed) the Pico reads to learn the core's name and
++    // menu. Zero padded.
++    reg [7:0] config_rom [0:CONFIG_BYTES-1];
++    initial $readmemh(CONFIG_FILE, config_rom);
++
++    reg [$clog2(CONFIG_BYTES)-1:0] rom_addr;
++    reg [7:0] rom_data;
++    always @(posedge clk) rom_data <= config_rom[rom_addr];
++
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] id;
++    reg       coldboot;       // set until the Pico has seen this fresh core
++    reg       sys_int;
++
++    assign int_out_n = !(int_in != 8'h00 || sys_int);
++
++    always @(posedge clk) begin
++        if (reset) begin
++            command <= 8'hff;
++            state <= 4'd0;
++            id <= 8'h00;
++            data_out <= 8'h00;
++            int_ack <= 8'h00;
++            leds <= 2'b00;
++            coldboot <= 1'b1;
++            sys_int <= 1'b1;      // announce the power-on
++            config_read <= 1'b0;
++            rom_addr <= 0;
++            // defaults; the Pico sends the menu's values soon after start
++            cfg_reset <= 1'b1;    // held until the Pico says otherwise
++            cfg_volume <= 2'd3;
++            cfg_lives <= 3'd0;
++            cfg_difficulty <= 3'd0;
++        end else begin
++            int_ack <= 8'h00;
++            if (int_ack[0]) sys_int <= 1'b0;
++
++            if (data_in_strobe) begin
++                if (data_in_start) begin
++                    command <= data_in;
++                    state <= 4'd0;
++                    rom_addr <= 0;
++                    data_out <= 8'h00;
++                end else begin
++                    if (state != 4'd15) state <= state + 4'd1;
++                    data_out <= 8'h00;
++                    case (command)
++                        CMD_STATUS: begin
++                            // magic bytes, then core id 0 (generic core)
++                            if (state == 4'd0) data_out <= 8'h5c;
++                            if (state == 4'd1) data_out <= 8'h42;
++                        end
++                        CMD_LEDS:
++                            if (state == 4'd0) leds <= data_in[1:0];
++                        CMD_BUTTONS: ;                    // none wired: 0
++                        CMD_SET: begin
++                            if (state == 4'd0) id <= data_in;
++                            if (state == 4'd1) begin
++                                if (id == "R") cfg_reset <= data_in[1:0] != 2'd0;
++                                if (id == "L") cfg_lives <= data_in[2:0];
++                                if (id == "D") cfg_difficulty <= data_in[2:0];
++                                if (id == "A") cfg_volume <= data_in[1:0];
++                            end
++                        end
++                        CMD_IRQ_CTRL: begin
++                            if (state == 4'd0) int_ack <= data_in;
++                            data_out <= {int_in[7:1], sys_int};
++                        end
++                        CMD_IRQ_SRC: begin
++                            data_out <= {7'd0, coldboot};
++                            if (state == 4'd0) coldboot <= 1'b0;
++                        end
++                        CMD_CONFIG: begin
++                            data_out <= rom_data;
++                            rom_addr <= rom_addr + 1'b1;
++                            config_read <= 1'b1;
++                        end
++                        default: ;                        // ignored
++                    endcase
++                end
++            end
++        end
++    end
++endmodule
+diff --git a/cores/nanodeco/tools/assemble.sh b/cores/nanodeco/tools/assemble.sh
+new file mode 100755
+index 0000000..0bc1752
+--- /dev/null
++++ b/cores/nanodeco/tools/assemble.sh
+@@ -0,0 +1,31 @@
++#!/bin/sh
++# Copies every source of a file list into one flat folder with the memory
++# images beside them (Gowin resolves $readmem paths relative to the source).
++# usage: assemble.sh LIST DEST        LIST lines: "v path", paths relative to
++#        nanodeco/, with $JTCORES meaning vendor/jtcores
++set -eu
++N=$(cd "$(dirname "$0")/.." && pwd)
++LIST=$1 DEST=$2
++rm -rf "$DEST"; mkdir -p "$DEST/inc"
++: > "$DEST/list.txt"
++grep '^v ' "$LIST" | while read -r _ f; do
++    case $f in \$JTCORES/*) p="$N/vendor/jtcores/${f#\$JTCORES/}";; *) p="$N/$f";; esac
++    b=$(basename "$p")
++    [ -e "$DEST/$b" ] && { echo "assemble: two sources called $b" >&2; exit 1; }
++    cp "$p" "$DEST/$b"
++    echo "$b" >> "$DEST/list.txt"
++done
++cp "$N"/vendor/jtcores/modules/jtframe/hdl/inc/* "$DEST/inc/"
++cp "$N"/upstream/gen/*.vh "$N"/upstream/gen/*.inc "$DEST/inc/"
++cp "$N"/upstream/gen/*.hex "$N"/upstream/gen/*.uc "$DEST/"
++cp "$N"/vendor/jtcores/modules/fx68k/hdl/*.mem "$DEST/"
++# this port's generated files take the place of upstream's
++cp "$N"/gen/*.vh "$DEST/inc/"
++cp "$N"/gen/*.uc "$N"/gen/config.hex "$DEST/"
++# changes to upstream sources
++for q in "$N"/patches/*.patch; do
++    [ -e "$q" ] || continue
++    b=$(sed -n '2s#^+++ b/\([^[:space:]]*\).*#\1#p' "$q")
++    [ -n "$b" ] && [ -e "$DEST/$b" ] || { echo "assemble: patch for a source not listed: $q" >&2; exit 1; }
++    patch -s --binary -d "$DEST" -p1 < "$q"
++done
+diff --git a/cores/nanodeco/tools/check_timing.py b/cores/nanodeco/tools/check_timing.py
+new file mode 100755
+index 0000000..96d6695
+--- /dev/null
++++ b/cores/nanodeco/tools/check_timing.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Prints Gowin's clock speeds and fails if any timing path is violated.
++check_timing.py impl/pnr/loader_tr_content.html"""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
++         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
++        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
++
++violations = {}
++for cells in rows:
++    # clock speeds: number, clock name, constraint, actual, levels, entity
++    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
++        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
++    for kind in ("Setup", "Hold"):
++        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
++            violations[kind.lower()] = int(cells[1])
++if len(violations) != 2:
++    sys.exit("timing report not understood")
++print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
++sys.exit(1 if any(violations.values()) else 0)
+diff --git a/cores/nanodeco/tools/defines.txt b/cores/nanodeco/tools/defines.txt
+new file mode 100644
+index 0000000..042c4af
+--- /dev/null
++++ b/cores/nanodeco/tools/defines.txt
+@@ -0,0 +1,43 @@
++JTFRAME_MCLK=48000000
++JTFRAME_DIALEMU_LEFT=5
++JTFRAME_SHIFT=0
++JTFRAME_CLK24=1
++JTFRAME_DIPBASE=16
++JTFRAME_SIGNED_SND=1
++JTFRAME_MEMGEN
++JTFRAME_LF_VW=8
++JTFRAME_BA2_START='h070000
++JTFRAME_VERTICAL=1
++KARNOV
++JTFRAME_NTSC_LEN=50346
++JTFRAME_BA1_START='h060000
++JTFRAME_HSIZE_DEPTH=64
++JTFRAME_RFSH_N=11'd1
++JTFRAME_PAL=396713490
++JTFRAME_HSIZE_DIV=8
++JTFRAME_HSIZE_STEP=64
++JTFRAME_COLORW=4
++JTFRAME_PROM_START='h138000
++JTFRAME_RFSH_WC=11
++JTFRAME_CREDITS_PAGES=4
++JTFRAME_PAL_LEN=41097
++JTFRAME_JOY_RLDU=1
++JTFRAME_BA3_START='h0B8000
++JTFRAME_WIDTH=256
++NOPCM=1
++JTFRAME_180SHIFT=0
++JTFRAME_MR_FASTIO=0
++JTFRAME_DEBUG_VPOS=4
++JTFRAME_NTSC=320292305
++JTFRAME_ARX=5
++JTFRAME_BUTTONS=4
++JTFRAME_LF_HW=9
++SCR_START='h078000
++JTFRAME_PXLCLK=6
++JTFRAME_ARY=4
++JTFRAME_RFSH_M=11'd1536
++JTFRAME_RELEASE=1
++JTFRAME_HEIGHT=240
++JTFRAME_BA3_WEN=1
++JTFRAME_PLL6000
++NANODECO_LEANMIX=1
+diff --git a/cores/nanodeco/tools/files.txt b/cores/nanodeco/tools/files.txt
+new file mode 100644
+index 0000000..7e347d6
+--- /dev/null
++++ b/cores/nanodeco/tools/files.txt
+@@ -0,0 +1,187 @@
++# sources: upstream NanoDeco's list (build/files.txt) less its top level, menu,
++# flash loader, pads and speaker, plus this port. "v path", from nanodeco/.
++v $JTCORES/modules/jtframe/hdl/ram/jtframe_ram.v
++v upstream/src/tang_sdram.v
++v upstream/src/jtframe_patch/jtframe_board_sdram.v
++v upstream/src/jtframe_patch/jtframe_sdram64.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_sdram64_bank.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_sdram64_rfsh.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_sdram64_init.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_sdram64_latch.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_burst_sdram.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_burst_io.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_burst_mux.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_burst_ctrl.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_burst_mode.v
++v $JTCORES/modules/jtframe/hdl/clocking/jtframe_frac_cen.v
++v upstream/gen/jtkarnov_game_sdram.v
++v $JTCORES/modules/jtframe/hdl/sound/jtframe_rcmix.v
++v $JTCORES/modules/jtframe/hdl/sound/jtframe_pole.v
++v $JTCORES/modules/jtframe/hdl/sound/jtframe_limmul.v
++v $JTCORES/modules/jtframe/hdl/sound/jtframe_limsum.v
++v $JTCORES/modules/jtframe/hdl/sound/jtframe_sndchain.v
++v $JTCORES/modules/jtframe/hdl/sound/jtframe_fir.v
++v $JTCORES/modules/jtframe/hdl/sound/jtframe_dcrm.v
++v $JTCORES/modules/jtframe/hdl/sound/jtframe_st2mono.v
++v $JTCORES/modules/jtframe/hdl/clocking/jtframe_gated_cen.v
++v $JTCORES/modules/jtframe/hdl/clocking/jtframe_freqinfo.v
++v $JTCORES/modules/jtframe/hdl/jtframe_bcd_cnt.v
++v $JTCORES/modules/jtframe/hdl/ram/jtframe_dual_ram16.v
++v $JTCORES/modules/jtframe/hdl/ram/jtframe_dual_ram.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_ram1_2slots.v
++v upstream/src/jtframe_patch/jtframe_ramslot_ctrl.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_romrq.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_romrq_xscache.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_ucache.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_romrq_bcache.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_romrq_lcache.v
++v upstream/src/jtframe_patch/jtframe_rpwp_ram.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_ram_rq.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_rom_2slots.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_rom_1slot.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_headerbyte.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_dwnld.v
++v $JTCORES/cores/karnov/hdl/jtkarnov_game.v
++v $JTCORES/cores/cop/hdl/jtcop_snd.v
++v $JTCORES/cores/cop/hdl/jtcop_ongen.v
++v $JTCORES/modules/jt12/hdl/jt03.v
++v $JTCORES/modules/jt12/hdl/jt12_top.v
++v $JTCORES/modules/jt12/hdl/jt03_acc.v
++v $JTCORES/modules/jt12/hdl/jt12_single_acc.v
++v $JTCORES/modules/jt12/hdl/jt12_acc.v
++v $JTCORES/modules/jt12/hdl/jt12_pcm_interpol.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcm_div.v
++v $JTCORES/modules/jt12/hdl/jt12_rst.v
++v $JTCORES/modules/jt12/hdl/jt12_op.v
++v $JTCORES/modules/jt12/hdl/jt12_exprom.v
++v $JTCORES/modules/jt12/hdl/jt12_logsin.v
++v $JTCORES/modules/jt12/hdl/jt12_sh.v
++v $JTCORES/modules/jt12/hdl/jt12_eg.v
++v $JTCORES/modules/jt12/hdl/jt12_sh_rst.v
++v $JTCORES/modules/jt12/hdl/jt12_eg_comb.v
++v $JTCORES/modules/jt12/hdl/jt12_eg_final.v
++v $JTCORES/modules/jt12/hdl/jt12_eg_pure.v
++v $JTCORES/modules/jt12/hdl/jt12_eg_step.v
++v $JTCORES/modules/jt12/hdl/jt12_eg_ctrl.v
++v $JTCORES/modules/jt12/hdl/jt12_eg_cnt.v
++v $JTCORES/modules/jt12/hdl/jt12_pg.v
++v $JTCORES/modules/jt12/hdl/jt12_pg_comb.v
++v $JTCORES/modules/jt12/hdl/jt12_pg_sum.v
++v $JTCORES/modules/jt12/hdl/jt12_pg_inc.v
++v $JTCORES/modules/jt12/hdl/jt12_pg_dt.v
++v $JTCORES/modules/jt12/hdl/jt12_pm.v
++v $JTCORES/modules/jt12/jt49/hdl/jt49.v
++v $JTCORES/modules/jt12/jt49/hdl/jt49_exp.v
++v $JTCORES/modules/jt12/jt49/hdl/jt49_eg.v
++v $JTCORES/modules/jt12/jt49/hdl/jt49_div.v
++v $JTCORES/modules/jt12/jt49/hdl/jt49_noise.v
++v $JTCORES/modules/jt12/jt49/hdl/jt49_cen.v
++v $JTCORES/modules/jt12/hdl/jt12_lfo.v
++v $JTCORES/modules/jt12/hdl/jt12_timers.v
++v $JTCORES/modules/jt12/hdl/jt12_mmr.v
++v $JTCORES/modules/jt12/hdl/jt12_reg.v
++v $JTCORES/modules/jt12/hdl/jt12_reg_ch.v
++v $JTCORES/modules/jt12/hdl/jt12_csr.v
++v $JTCORES/modules/jt12/hdl/jt12_mod.v
++v $JTCORES/modules/jt12/hdl/jt12_kon.v
++v $JTCORES/modules/jt12/hdl/jt12_sumch.v
++v $JTCORES/modules/jt12/hdl/jt12_div.v
++v $JTCORES/modules/jt12/hdl/jt12_dout.v
++v $JTCORES/modules/jt12/hdl/jt10_acc.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcm_drvB.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcmb_gain.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcmb_interpol.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcmb.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcmb_cnt.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcm_drvA.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcm_acc.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcm_gain.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcm.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcma_lut.v
++v $JTCORES/modules/jt12/hdl/adpcm/jt10_adpcm_cnt.v
++v $JTCORES/modules/jtopl/hdl/jtopl2.v
++v $JTCORES/modules/jtopl/hdl/jtopl.v
++v $JTCORES/modules/jtopl/hdl/jtopl_acc.v
++v $JTCORES/modules/jtopl/hdl/jtopl_single_acc.v
++v $JTCORES/modules/jtopl/hdl/jtopl_op.v
++v $JTCORES/modules/jtopl/hdl/jtopl_exprom.v
++v $JTCORES/modules/jtopl/hdl/jtopl_logsin.v
++v $JTCORES/modules/jtopl/hdl/jtopl_sh.v
++v $JTCORES/modules/jtopl/hdl/jtopl_eg.v
++v $JTCORES/modules/jtopl/hdl/jtopl_sh_rst.v
++v $JTCORES/modules/jtopl/hdl/jtopl_eg_comb.v
++v $JTCORES/modules/jtopl/hdl/jtopl_eg_final.v
++v $JTCORES/modules/jtopl/hdl/jtopl_eg_pure.v
++v $JTCORES/modules/jtopl/hdl/jtopl_eg_step.v
++v $JTCORES/modules/jtopl/hdl/jtopl_eg_ctrl.v
++v $JTCORES/modules/jtopl/hdl/jtopl_eg_cnt.v
++v $JTCORES/modules/jtopl/hdl/jtopl_pg.v
++v $JTCORES/modules/jtopl/hdl/jtopl_pg_comb.v
++v $JTCORES/modules/jtopl/hdl/jtopl_pg_rhy.v
++v $JTCORES/modules/jtopl/hdl/jtopl_pg_sum.v
++v $JTCORES/modules/jtopl/hdl/jtopl_pg_inc.v
++v $JTCORES/modules/jtopl/hdl/jtopl_pm.v
++v $JTCORES/modules/jtopl/hdl/jtopl_noise.v
++v $JTCORES/modules/jtopl/hdl/jtopl_lfo.v
++v $JTCORES/modules/jtopl/hdl/jtopl_timers.v
++v $JTCORES/modules/jtopl/hdl/jtopl_mmr.v
++v $JTCORES/modules/jtopl/hdl/jtopl_reg.v
++v $JTCORES/modules/jtopl/hdl/jtopl_reg_ch.v
++v $JTCORES/modules/jtopl/hdl/jtopl_csr.v
++v $JTCORES/modules/jtopl/hdl/jtopl_slot_cnt.v
++v $JTCORES/modules/jtopl/hdl/jtopl_div.v
++v $JTCORES/modules/jt680x/hdl/jt65c02.v
++v $JTCORES/modules/jt680x/hdl/jt65c02_regs.v
++v $JTCORES/modules/jt680x/hdl/jt65c02_alu.v
++v $JTCORES/modules/jt680x/hdl/jt65c02_ctrl.v
++v $JTCORES/cores/karnov/hdl/jtkarnov_video.v
++v $JTCORES/modules/jtframe/hdl/video/jtframe_prom_colmix.v
++v $JTCORES/modules/jtframe/hdl/ram/jtframe_prom.v
++v $JTCORES/cores/karnov/hdl/jtkarnov_obj.v
++v $JTCORES/modules/jtframe/hdl/ram/jtframe_bram_dma.v
++v $JTCORES/modules/jtframe/hdl/video/jtframe_objdraw.v
++v $JTCORES/modules/jtframe/hdl/video/jtframe_objdraw_gate.v
++v $JTCORES/modules/jtframe/hdl/ram/jtframe_obj_buffer.v
++v $JTCORES/modules/jtframe/hdl/video/jtframe_draw.v
++v $JTCORES/modules/jtframe/hdl/jtframe_sh.v
++v $JTCORES/modules/jtframe/hdl/video/tilemap/jtframe_scroll.v
++v $JTCORES/modules/jtframe/hdl/video/tilemap/jtframe_tilemap.v
++v $JTCORES/modules/jtframe/hdl/video/tilemap/jtframe_scroll_offset.v
++v $JTCORES/modules/jtframe/hdl/video/jtframe_vtimer.v
++v $JTCORES/modules/jtframe/hdl/cpu/jtframe_8751mcu.v
++v $JTCORES/modules/jt8051/hdl/jt8051.v
++v $JTCORES/modules/jt8051/hdl/jt8051_periph.v
++v upstream/src/jt8051_patch/jt8051_serial.v
++v $JTCORES/modules/jt8051/hdl/jt8051_regs.v
++v $JTCORES/modules/jt8051/hdl/jt8051_alu.v
++v upstream/src/jt8051_patch/jt8051_ctrl.v
++v $JTCORES/modules/jtframe/hdl/ram/jtframe_ram_rst.v
++v $JTCORES/modules/jtframe/hdl/clocking/jtframe_sync.v
++v $JTCORES/modules/jtframe/hdl/jtframe_ff.v
++v $JTCORES/modules/jtframe/hdl/jtframe_edge.v
++v $JTCORES/cores/karnov/hdl/jtkarnov_main.v
++v $JTCORES/modules/jtframe/hdl/debug/jtframe_simdumper.v
++v $JTCORES/modules/jtframe/hdl/cpu/jtframe_m68k.v
++v upstream/src/nd_rom9.v
++v upstream/src/nd_mix.v
++v upstream/gen/fx68k.sv
++v upstream/gen/uaddrPla.sv
++v upstream/gen/fx68kAlu.sv
++v $JTCORES/modules/jtframe/hdl/cpu/jtframe_68kdtack_cen.v
++v $JTCORES/modules/jtframe/hdl/sdram/jtframe_okdly.v
++v $JTCORES/modules/jtframe/hdl/jtframe_rsthold.v
++v upstream/src/hdmi_lite.v
++v rtl/nd_tn20k_top.v
++v rtl/nd_pll.v
++v rtl/nd_video.v
++v rtl/nd_osd.v
++v rtl/nd_loader.v
++v rtl/companion_nd.v
++v rtl/sysctrl_nd.v
++v rtl/hid_nd.v
++v vendor/porting/companion_rom_loader.v
++v vendor/mistle/mcu_spi.v
++v vendor/mistle/sd_card.v
++v vendor/mistle/sd_rw.v
++v vendor/mistle/sdcmd_ctrl.v
++v vendor/mistle/sector_dpram.v
+diff --git a/cores/nanodeco/tools/iocheck.py b/cores/nanodeco/tools/iocheck.py
+new file mode 100644
+index 0000000..2cfa4ff
+--- /dev/null
++++ b/cores/nanodeco/tools/iocheck.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++"""iocheck.py impl/pnr/nanodeco_tr_content.html: lists, for the SDRAM pin paths
++in Gowin's timing report (the report_timing lines of nanodeco.sdc), whether the
++register at the other end of each pad sits in that pad's I/O cell. Information
++only: whether the pins meet timing is the report's slack. Method from
++pce/tools/iocheck.py of this project."""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++text = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"</tr>", "\n", page)))
++lines = [re.sub(r"\s+", " ", l).strip() for l in text.split("\n") if l.strip()]
++found = {}          # (pad, kind) -> set of (register, register site, pad site)
++i = 0
++while i < len(lines):
++    if lines[i] != "Path Summary:":
++        i += 1
++        continue
++    j = i
++    while lines[j] != "From":
++        j += 1
++    src = lines[j + 1]
++    dst = lines[j + 3]
++    k = j
++    while not lines[k].startswith("Data Arrival Path"):
++        k += 1
++    rows = []
++    while not lines[k].startswith("Data Required Path"):
++        rows.append(lines[k])
++        k += 1
++    blk = " ".join(rows)
++    nodes = re.findall(r"(IO[TBLR]\d+\[\w\]|R\d+C\d+\[\d\]\[\w\]) (\S+)", blk)
++    if "sdram" in dst and "buf" in dst:           # register -> pad
++        reg = [(n, s) for s, n in nodes if n.startswith(src + "/")]
++        pad = [s for s, n in nodes if n.startswith(dst + "/")]
++        if reg and pad:
++            found.setdefault((dst, "out"), set()).add((src, reg[0][1], pad[-1]))
++    elif "sdram" in src and "buf" in src:         # pad -> register
++        reg = [(n, s) for s, n in nodes if n.startswith(dst + "/")]
++        pad = [s for s, n in nodes if n.startswith(src + "/")]
++        if reg and pad:
++            found.setdefault((src, "in"), set()).add((dst, reg[-1][1], pad[0]))
++    i = k
++
++inside = total = 0
++for key in sorted(found):
++    for reg, rs, ps in sorted(found[key]):
++        total += 1
++        inside += rs == ps
++        if len(sys.argv) > 2:
++            print("%-24s %-3s %-40s at %-10s pad %-8s" % (key[0], key[1], reg, rs, ps))
++print("SDRAM pin paths in the report: %d, with the register in the pad's I/O cell: %d"
++      % (total, inside))
+diff --git a/cores/nanodeco/tools/make_config.py b/cores/nanodeco/tools/make_config.py
+new file mode 100644
+index 0000000..eb05f70
+--- /dev/null
++++ b/cores/nanodeco/tools/make_config.py
+@@ -0,0 +1,20 @@
++#!/usr/bin/env python3
++"""config/nanodeco.xml -> gen/config.hex: gzip compressed, one byte per line,
++zero padded to the size of the ROM in rtl/sysctrl_nd.v."""
++import gzip
++import pathlib
++import sys
++import xml.dom.minidom
++
++root = pathlib.Path(__file__).resolve().parent.parent
++size = 1024
++text = (root / "config/nanodeco.xml").read_bytes()
++xml.dom.minidom.parseString(text)          # must be well formed
++packed = gzip.compress(text, compresslevel=9, mtime=0)
++if len(packed) >= size:
++    sys.exit(f"nanodeco.xml packs to {len(packed)} bytes, the ROM holds {size - 1}")
++if len(text) >= 8191:
++    sys.exit("nanodeco.xml is longer than the system reads")
++data = packed + bytes(size - len(packed))
++(root / "gen/config.hex").write_text("".join(f"{b:02x}\n" for b in data))
++print(f"gen/config.hex: {len(text)} bytes of XML, {len(packed)} packed")
+diff --git a/cores/nanodeco/tools/make_games.py b/cores/nanodeco/tools/make_games.py
+new file mode 100644
+index 0000000..d2267c9
+--- /dev/null
++++ b/cores/nanodeco/tools/make_games.py
+@@ -0,0 +1,151 @@
++#!/usr/bin/env python3
++"""Makes the game files of the Data East core from the user's own MAME sets.
++
++    python3 -I tools/make_games.py ROMDIR [--out DIR] [--check]
++                                   [--test-without-mcu]
++
++ROMDIR holds karnov.zip, chelnov.zip and/or wndrplnt.zip. For each, the ROM
++image is assembled as the MRA in upstream/tools/mra describes it (JTFRAME's
++format: parts found by CRC, byte interleaving), compared with the MRA's MD5 and
++written as "<Game>.deco": a 16 byte header (rtl/nd_loader.v) and the image.
++A game with a missing or different file is not written.
++
++--check             only report which files are present
++--test-without-mcu  for simulation only: write the image even though the
++                    microcontroller program is missing (filled with 0xFF), as
++                    "<Game> NO-MCU TEST.deco". Such a game cannot be played.
++
++Written for this project (upstream has its own tools/mra2rom.py, same rules).
++Reads the zips, runs nothing from them."""
++import argparse
++import hashlib
++import pathlib
++import struct
++import sys
++import xml.etree.ElementTree as ET
++import zipfile
++import zlib
++
++root = pathlib.Path(__file__).resolve().parent.parent
++MRA = root / "upstream/tools/mra"
++# set name: file name, MRA, header flags (bit 0 coins to slot B, bit 1
++# difficulty in DIP bits 11:10)
++GAMES = {
++    "karnov": ("Karnov", "Karnov (US, rev 6).mra", 0),
++    "chelnov": ("Chelnov", "Atomic Runner Chelnov (World).mra", 3),
++    "wndrplnt": ("Wonder Planet", "Wonder Planet (Japan).mra", 2),
++}
++MCU_CRC = {"karnov": 0xD056DE4E, "chelnov": 0xB7045395, "wndrplnt": 0xB481F6A9}
++PROM_START = 0x138000          # the microcontroller program is the first 4 KB
++
++
++def hexbytes(text):
++    return bytes(int(t, 16) for t in (text or "").split())
++
++
++def parts_of(rom):
++    seen = {}
++    for p in rom.iter("part"):
++        if p.get("crc"):
++            seen.setdefault(int(p.get("crc"), 16), p.get("name"))
++    return seen
++
++
++def interleave(node, get):
++    width = int(node.get("output")) // 8
++    fingers = []
++    for p in node.findall("part"):
++        m = p.get("map")
++        fingers.append([get(p), m, max(int(c) for c in m), 0])
++    order = [next(f for f in fingers if f[1][j] != "0") for j in range(width)]
++    out = bytearray()
++    while True:
++        for j in range(width - 1, -1, -1):     # rightmost map character first
++            data, m, _, pos = order[j]
++            out.append(data[pos + int(m[j]) - 1])
++        done = False
++        for f in fingers:
++            f[3] += f[2]
++            done = done or f[3] >= len(f[0])
++        if done:
++            return bytes(out)
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__,
++                                 formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("romdir", type=pathlib.Path)
++    ap.add_argument("--out", type=pathlib.Path, default=root / "deploy/Data East/disk")
++    ap.add_argument("--check", action="store_true")
++    ap.add_argument("--test-without-mcu", action="store_true")
++    args = ap.parse_args()
++    failed = 0
++    for setname, (title, mraname, flags) in GAMES.items():
++        zpath = args.romdir / f"{setname}.zip"
++        if not zpath.is_file():
++            print(f"{setname}: no {zpath.name}")
++            failed += 1
++            continue
++        mra = ET.parse(MRA / mraname).getroot()
++        rom = next(r for r in mra.findall("rom") if r.get("index") == "0")
++        zf = zipfile.ZipFile(zpath)
++        have = {i.CRC: i for i in zf.infolist() if not i.is_dir()}
++        wanted = parts_of(rom)
++        missing = {c: n for c, n in wanted.items() if c not in have}
++        for c, n in missing.items():
++            print(f"{setname}: missing {n} (CRC32 {c:08x}"
++                  f"{', the microcontroller program, 4096 bytes' if c == MCU_CRC[setname] else ''})")
++        stub = args.test_without_mcu and set(missing) == {MCU_CRC[setname]}
++        if args.check or (missing and not stub):
++            if missing:
++                failed += 1
++                print(f"{setname}: not written")
++            else:
++                print(f"{setname}: all {len(wanted)} files present")
++            continue
++
++        def get(p):
++            crc = int(p.get("crc"), 16)
++            if crc not in have:
++                data = b"\xff" * 4096
++            else:
++                data = zf.read(have[crc])
++                if zlib.crc32(data) != crc:
++                    sys.exit(f"{setname}: {p.get('name')} is damaged in the zip")
++            off = int(p.get("offset", "0"), 0)
++            ln = int(p.get("length", "0"), 0)
++            return data[off:off + ln] if ln else data[off:]
++
++        image = bytearray()
++        for node in rom:
++            if node.tag == "part":
++                if node.get("crc"):
++                    image += get(node)
++                else:
++                    image += hexbytes(node.text) * int(node.get("repeat", "1"), 0)
++            elif node.tag == "interleave":
++                image += interleave(node, get)
++            else:
++                sys.exit(f"{mraname}: <{node.tag}> is not handled")
++        md5 = hashlib.md5(image).hexdigest()
++        if not stub and md5 != rom.get("asm_md5"):
++            print(f"{setname}: the image's MD5 {md5} is not the MRA's {rom.get('asm_md5')}: not written")
++            failed += 1
++            continue
++        dips = [int(x, 16) for x in mra.find("switches").get("default").split(",")]
++        core = next(r for r in mra.findall("rom") if r.get("index") == "1")
++        volume = hexbytes(core.find("part").text)[1]
++        header = (b"JTKN" + struct.pack(">I", len(image)) + bytes(dips[:2]) +
++                  bytes([volume, flags]) + bytes(4))
++        args.out.mkdir(parents=True, exist_ok=True)
++        name = f"{title}{' NO-MCU TEST' if stub else ''}.deco"
++        data = header + image
++        (args.out / name).write_bytes(data)
++        print(f"{setname}: {name}, {len(data)} bytes, image MD5 {md5}"
++              f"{' (WITHOUT the microcontroller: not playable)' if stub else ' (matches the MRA)'}"
++              f"\n    SHA-256 {hashlib.sha256(data).hexdigest()}")
++    sys.exit(1 if failed else 0)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/cores/nanodeco/tools/pack_ucode.py b/cores/nanodeco/tools/pack_ucode.py
+new file mode 100644
+index 0000000..5881016
+--- /dev/null
++++ b/cores/nanodeco/tools/pack_ucode.py
+@@ -0,0 +1,139 @@
++#!/usr/bin/env python3
++"""The 65C02 sound processor's microcode, in fewer block RAMs.
++
++upstream/gen/65c02.uc is 4096 words of 42 bits, which Gowin puts into 11 block
++RAMs. The columns fall into groups that only ever take 16 combinations or
++fewer, so each group can be stored as a 4 bit code and turned back into its
++columns by one LUT4 per column: 19 stored bits, 5 block RAMs, same timing in
++clocks, same value for every address (checked here, and by sim/ucode.sh).
++
++Writes gen/65c02_pack.uc and gen/65c02.vh (upstream's 65c02.vh with the memory
++replaced)."""
++import pathlib
++import sys
++
++root = pathlib.Path(__file__).resolve().parent.parent
++upstream = root / "upstream/gen"
++words = [l.split("//")[0].strip().replace("_", "")
++         for l in (upstream / "65c02.uc").read_text().split("\n")]
++words = [w for w in words if w]
++assert len(words) == 4096 and all(len(w) == 42 and set(w) <= {"0", "1"} for w in words)
++W = 42
++
++
++def bit(word, b):
++    return word[W - 1 - b]
++
++
++def combos(cols):
++    return sorted({tuple(bit(w, c) for c in cols) for w in set(words)})
++
++
++def group_columns(seed):
++    """Greedy: grow a group while it still has 16 combinations or fewer."""
++    state = seed
++
++    def rnd(n):
++        nonlocal state
++        state = (state * 1103515245 + 12345) & 0x7FFFFFFF
++        return (state >> 8) % n
++
++    rest = list(range(W))
++    for i in range(W - 1, 0, -1):
++        j = rnd(i + 1)
++        rest[i], rest[j] = rest[j], rest[i]
++    groups = []
++    while rest:
++        g = [rest.pop(0)]
++        while True:
++            cands = [(len(combos(g + [c])), rnd(1000), c) for c in rest]
++            cands = [x for x in cands if x[0] <= 16]
++            if not cands:
++                break
++            c = min(cands)[2]
++            g.append(c)
++            rest.remove(c)
++        groups.append(g)
++    return groups
++
++
++def width(g):
++    return min(len(g), max(1, (len(combos(g)) - 1).bit_length()))
++
++
++best = None
++for seed in (48,):       # the best of seeds 1..400
++    gs = group_columns(seed)
++    bits = sum(width(g) for g in gs)
++    if best is None or bits < best[0]:
++        best = (bits, gs, seed)
++bits, groups, seed = best
++
++lines, decode, off = [], [], 0
++tables = []
++for g in groups:
++    k = width(g)
++    if k == len(g):                      # stored as they are
++        tables.append((off, k, None))
++        for i, c in enumerate(g):
++            decode.append(f"assign ucode_data[{c:2d}] = ucode_q[{off + i}];")
++    else:
++        cs = combos(g)
++        code = {v: i for i, v in enumerate(cs)}
++        tables.append((off, k, code))
++        for i, c in enumerate(g):
++            table = sum(int(cs[n][i]) << n for n in range(len(cs)))
++            decode.append(f"wire [15:0] uct{c} = 16'h{table:04x};")
++            decode.append(f"assign ucode_data[{c:2d}] = uct{c}[ucode_q[{off + k - 1}:{off}]];"
++                          if k == 4 else
++                          f"assign ucode_data[{c:2d}] = uct{c}[{{{4 - k}'d0, ucode_q[{off + k - 1}:{off}]}}];")
++    off += k
++assert off == bits
++
++for w in words:
++    v = 0
++    for g, (o, k, code) in zip(groups, tables):
++        key = tuple(bit(w, c) for c in g)
++        field = sum(int(key[i]) << i for i in range(k)) if code is None else code[key]
++        v |= field << o
++    lines.append(format(v, f"0{bits}b"))
++    # the proof: decoding gives back the original word
++    back = [None] * W
++    for g, (o, k, code) in zip(groups, tables):
++        field = (v >> o) & ((1 << k) - 1)
++        if code is None:
++            for i, c in enumerate(g):
++                back[c] = str((field >> i) & 1)
++        else:
++            vals = combos(g)[field]
++            for i, c in enumerate(g):
++                back[c] = vals[i]
++    assert "".join(back[W - 1 - j] for j in range(W)) == w
++
++vh = (upstream / "65c02.vh").read_text()
++a = vh.index("reg  [41:0] ucode_rom")
++end = "assign ucode_data = ucode_rom[uaddr];"
++b = vh.index(end) + len(end)
++block = f"""// Packed by tools/pack_ucode.py: {bits} stored bits for 42, groups of
++// columns with 16 combinations or fewer decoded by one LUT per column.
++reg  [{bits - 1}:0] ucode_rom[0:2**12-1];
++wire [{bits - 1}:0] ucode_q;
++wire [41:0] ucode_data;
++
++initial begin
++    $readmemb("65c02_pack.uc",ucode_rom);
++end
++
++assign ucode_q = ucode_rom[uaddr];
++""" + "\n".join(decode)
++(root / "gen").mkdir(exist_ok=True)
++(root / "gen/65c02_pack.uc").write_text("\n".join(lines) + "\n")
++(root / "gen/65c02.vh").write_text(vh[:a] + block + vh[b:])
++# the 8051's index ROMs as 9 bit binary: Gowin does not take 12 bit hex
++# entries into a 9 bit memory without complaint (patches/nd_rom9.v.patch)
++for n in "01":
++    v = [int(x, 16) for x in (upstream / f"pidx9_{n}.hex").read_text().split()]
++    assert len(v) == 2048 and max(v) < 512
++    (root / f"gen/pidx9_{n}.uc").write_text("".join(f"{x:09b}\n" for x in v))
++print(f"65C02 microcode: 42 -> {bits} bits, groups {[len(g) for g in groups]}, "
++      f"4096 words checked (seed {seed})")
+diff --git a/cores/nanodeco/tools/ppm2png.py b/cores/nanodeco/tools/ppm2png.py
+new file mode 100644
+index 0000000..4b36b22
+--- /dev/null
++++ b/cores/nanodeco/tools/ppm2png.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python3
++"""ppm2png.py [--scale N] [--sheet out.png] in.ppm|in.hex ...
++
++Converts the pictures the simulations write (the framebuffer words of
++sim/tb_game.v, or binary PPM) to PNG; --sheet puts them side by side in
++one image, four across, in the order given.
++"""
++import struct
++import sys
++import zlib
++
++
++def read(path):
++    data = open(path, "rb").read()
++    if data.startswith(b"P6"):
++        parts = data.split(b"\n", 3)
++        w, h = map(int, parts[1].split())
++        return w, h, parts[3]
++    lines = data.split()
++    gbc = int(lines[0])
++    grey = (0xF8, 0xA8, 0x58, 0x10)
++    out = bytearray()
++    for word in lines[1:]:
++        value = int(word.replace(b"x", b"0"), 16)
++        for p in (value & 0x7FFF, (value >> 16) & 0x7FFF):
++            if gbc:
++                out += bytes(((p >> s) & 31) * 255 // 31 for s in (0, 5, 10))
++            else:
++                out += bytes((grey[p & 3],) * 3)
++    return 160, 144, bytes(out)
++
++
++def write(path, w, h, rgb):
++    def chunk(kind, body):
++        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++    rows = b"".join(b"\0" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
++    open(path, "wb").write(b"\x89PNG\r\n\x1a\n"
++                           + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
++                           + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
++
++
++def scale(w, h, rgb, n):
++    out = bytearray()
++    for y in range(h):
++        row = b"".join(rgb[(y * w + x) * 3:(y * w + x) * 3 + 3] * n for x in range(w))
++        out += row * n
++    return w * n, h * n, bytes(out)
++
++
++def main():
++    args = sys.argv[1:]
++    n, sheet = 1, None
++    while args and args[0].startswith("--"):
++        if args[0] == "--scale":
++            n = int(args[1])
++        elif args[0] == "--sheet":
++            sheet = args[1]
++        else:
++            sys.exit(__doc__)
++        args = args[2:]
++    pictures = [scale(*read(p), n) for p in args]
++    if not sheet:
++        for path, (w, h, rgb) in zip(args, pictures):
++            write(path.rsplit(".", 1)[0] + ".png", w, h, rgb)
++        return
++    w, h = pictures[0][0], pictures[0][1]
++    across = min(4, len(pictures))
++    down = (len(pictures) + across - 1) // across
++    gap = 4
++    W, H = across * (w + gap) - gap, down * (h + gap) - gap
++    canvas = bytearray((200, 30, 30) * (W * H))
++    for i, (_, _, rgb) in enumerate(pictures):
++        ox, oy = (i % across) * (w + gap), (i // across) * (h + gap)
++        for y in range(h):
++            at = ((oy + y) * W + ox) * 3
++            canvas[at:at + w * 3] = rgb[y * w * 3:(y + 1) * w * 3]
++    write(sheet, W, H, bytes(canvas))
++    print("%s: %d pictures, %dx%d" % (sheet, len(pictures), W, H))
++
++
++main()
+diff --git a/cores/nanodeco/tools/wait_load.sh b/cores/nanodeco/tools/wait_load.sh
+new file mode 100755
+index 0000000..569ce7e
+--- /dev/null
++++ b/cores/nanodeco/tools/wait_load.sh
+@@ -0,0 +1,10 @@
++#!/bin/sh
++# Waits until the shared Mac has room for a Gowin build: one minute load below
++# the limit (default 7, so the build does not take it above 9).
++lim=${1:-7}
++while :; do
++    l=$(sysctl -n vm.loadavg | awk '{print $2}')
++    awk -v l="$l" -v m="$lim" 'BEGIN{exit !(l < m)}' && break
++    sleep 30
++done
++echo "load $l, going"
+diff --git a/cores/nanodeco/vendor/porting/companion_rom_loader.v b/cores/nanodeco/vendor/porting/companion_rom_loader.v
+new file mode 100644
+index 0000000..4f47323
+--- /dev/null
++++ b/cores/nanodeco/vendor/porting/companion_rom_loader.v
+@@ -0,0 +1,174 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Loads one cartridge or ROM file that the FPGA Companion has mounted as a
++// drive, and delivers it as a byte stream with flow control. For a core with no
++// menu processor of its own (see porting notes, section 2).
++//
++// Connect to one slot of NanoMig's sd_card.v (rstart[n], image_mounted[n]).
++// The file is read one 512 byte sector at a time into a block RAM and handed on
++// from there, so the consumer may take as long as it likes per byte. Works with
++// contiguous files (the card is read directly) and with fragmented ones (the
++// Companion translates every sector).
++//
++// Written for this project; simulated by porting/sim/run.sh, NOT yet run on a
++// board.
++module companion_rom_loader #(
++    parameter [31:0]  MAX_BYTES   = 32'd4194304,  // larger files are refused
++    // clocks to wait after a mount before the first request, as 2^SETTLE_BITS.
++    // The Companion sends "inserted" and then, separately, the start sector of a
++    // contiguous file; asking in between would take the slow path needlessly.
++    parameter integer SETTLE_BITS = 16,
++    // clocks `loading` stays high after the last byte was taken, so that the
++    // consumer's last memory write can finish in load mode (1..255)
++    parameter [7:0]   TAIL_CLOCKS = 8'd16
++) (
++    input  wire        clk,            // the clock of sd_card.v
++    input  wire        reset,          // configuration or PLL reset only, never
++                                       // the console's reset
++
++    // sd_card.v, one slot
++    input  wire        mounted,        // image_mounted[slot]
++    input  wire [63:0] image_size,     // sd_card's image_size
++    output wire        sd_rstart,      // rstart[slot]
++    output reg  [31:0] sd_rsector,     // rsector
++    input  wire        sd_rbusy,
++    input  wire        sd_rdone,
++    input  wire        sd_outen,
++    input  wire [8:0]  sd_outaddr,
++    input  wire [7:0]  sd_outbyte,
++    output wire        sd_active,      // owns the card interface (for a second user)
++
++    // the core
++    output reg         loading,        // a file is on its way; falls only when
++                                       // the whole file has been delivered
++    output reg         loaded,         // the last file arrived completely
++    output reg         start,          // one clock: reset your write pointer
++    output reg  [31:0] size,           // bytes of the file, valid from `start`
++    output reg         rejected,       // the last file was larger than MAX_BYTES
++    output wire [7:0]  data,
++    output reg         valid,          // `data` is the next byte of the file
++    input  wire        ready           // taken when valid and ready
++);
++    localparam [2:0] IDLE = 3'd0, SETTLE = 3'd1, REQUEST = 3'd2, TRANSFER = 3'd3,
++                     FETCH = 3'd4, SEND = 3'd5, TAIL = 3'd6;
++
++    reg [2:0]             state;
++    reg                   dirty;   // an abandoned request may still complete: the
++                                   // next completion must be thrown away
++    reg [SETTLE_BITS-1:0] wait_cnt;
++    reg [31:0]            left;    // bytes still to deliver
++    reg [8:0]             index;   // position in the sector buffer
++    reg [7:0]             tail_cnt;
++
++    assign sd_rstart = state == REQUEST;
++    assign sd_active = state == REQUEST || state == TRANSFER || dirty;
++
++    // the sector buffer, one block RAM
++    reg [7:0] sector_buf [0:511];
++    reg [7:0] buf_q;
++    wire      buf_we = sd_outen && (state == REQUEST || state == TRANSFER) && !dirty;
++    always @(posedge clk) begin
++        if (buf_we) sector_buf[sd_outaddr] <= sd_outbyte;
++        buf_q <= sector_buf[index];
++    end
++    assign data = buf_q;
++
++    wire size_zero = image_size == 64'd0;
++    wire size_big  = image_size > {32'd0, MAX_BYTES};
++
++    always @(posedge clk) begin
++        if (reset) begin
++            state <= IDLE;
++            dirty <= 1'b0;
++            loading <= 1'b0;
++            loaded <= 1'b0;
++            start <= 1'b0;
++            rejected <= 1'b0;
++            size <= 32'd0;
++            left <= 32'd0;
++            valid <= 1'b0;
++            index <= 9'd0;
++            sd_rsector <= 32'd0;
++            wait_cnt <= {SETTLE_BITS{1'b0}};
++            tail_cnt <= 8'd0;
++        end else begin
++            start <= 1'b0;
++
++            if (mounted) begin
++                // Whatever was going on is over. A request already made may
++                // have been accepted by sd_card and will then still complete.
++                if (state == REQUEST || state == TRANSFER) dirty <= 1'b1;
++                valid <= 1'b0;
++                index <= 9'd0;
++                sd_rsector <= 32'd0;
++                wait_cnt <= {SETTLE_BITS{1'b0}};
++                if (!size_zero && !size_big) begin
++                    state <= SETTLE;
++                    size <= image_size[31:0];
++                    left <= image_size[31:0];
++                    loading <= 1'b1;
++                    loaded <= 1'b0;
++                    rejected <= 1'b0;
++                    start <= 1'b1;
++                end else begin
++                    // Ejected (size 0) or too large. A finished game keeps
++                    // running. A load that was cut short leaves `loading` high,
++                    // so half a game is never started; the next file restarts.
++                    state <= state == TAIL ? TAIL : IDLE;
++                    if (size_big) rejected <= 1'b1;
++                end
++            end else case (state)
++                SETTLE: begin
++                    wait_cnt <= wait_cnt + 1'b1;
++                    if (&wait_cnt) state <= REQUEST;
++                end
++                // Hold the request until the card starts on it. There is no
++                // time limit: the Companion may be busy for a long time.
++                // (sd_rdone here can only be the end of an abandoned transfer
++                // that was already running: stay and keep asking)
++                REQUEST:
++                    if (sd_rdone) dirty <= 1'b0;
++                    else if (sd_rbusy) state <= TRANSFER;
++                TRANSFER:
++                    if (sd_rdone) begin
++                        if (dirty) begin
++                            dirty <= 1'b0;
++                            state <= REQUEST;          // now the one wanted
++                        end else begin
++                            index <= 9'd0;
++                            state <= FETCH;
++                        end
++                    end
++                FETCH: begin                           // block RAM read
++                    valid <= 1'b1;
++                    state <= SEND;
++                end
++                SEND:
++                    if (ready) begin
++                        valid <= 1'b0;
++                        left <= left - 32'd1;
++                        if (left == 32'd1) begin
++                            tail_cnt <= 8'd1;
++                            state <= TAIL;
++                        end else if (index == 9'd511) begin
++                            index <= 9'd0;
++                            sd_rsector <= sd_rsector + 32'd1;
++                            state <= REQUEST;
++                        end else begin
++                            index <= index + 9'd1;
++                            state <= FETCH;
++                        end
++                    end
++                TAIL: begin
++                    tail_cnt <= tail_cnt + 8'd1;
++                    if (tail_cnt >= TAIL_CLOCKS) begin
++                        loading <= 1'b0;
++                        loaded <= 1'b1;
++                        state <= IDLE;
++                    end
++                end
++                default: ;
++            endcase
++        end
++    end
++endmodule
+diff --git a/gen/fx68kAlu.sv b/gen/fx68kAlu.sv
+index 189f6ac..a71669f 100644
+--- a/gen/fx68kAlu.sv
++++ b/gen/fx68kAlu.sv
+@@ -642,7 +642,10 @@ module rowDecoder( input [15:0] ird,
+ 		endcase
+ 	end
+ 
++	// NanoDeco: declared here and given a value on every path, so no latch
++	reg [1:0] stype;
+ 	always_comb begin
++		stype = ird[ 4:3];
+ 		unique case( ird[15:12])
+ 
+ 		'h4:  begin
+@@ -718,7 +721,6 @@ module rowDecoder( input [15:0] ird,
+ 				row = `ALU_ROW_02;			// add/adda
+ 		'he:
+ 			begin
+-				reg [1:0] stype;
+ 				
+ 				if( size11)					// memory shift/rotate
+ 					stype = ird[ 10:9];
+@@ -778,6 +780,7 @@ module ccrTable(
+ 	logic [MASK_NBITS-1:0] ccrMask1;
+ 
+ 	always_comb begin
++		ccrMask = CUNUSED;	// NanoDeco: no latch for the unused cells
+ 		unique case( col)
+ 		1:			ccrMask = ccrMask1;
+ 		
+diff --git a/gen/jt8051_dict.vh b/gen/jt8051_dict.vh
+index 79fe1e5..af54f16 100644
+--- a/gen/jt8051_dict.vh
++++ b/gen/jt8051_dict.vh
+@@ -355,8 +355,8 @@ end
+ 
+ wire [11:0] pidx_a = ucode_base + {6'd0, nx_uaddr[5:0]};
+ always @(posedge clk) pidx_hi <= pidx_a[11];
+-nd_rom9x1 #(.FILE("pidx9_0.hex")) u_pidx0( .clk(clk), .a(pidx_a[10:0]), .q(pidx_q0) );
+-nd_rom9x1 #(.FILE("pidx9_1.hex")) u_pidx1( .clk(clk), .a(pidx_a[10:0]), .q(pidx_q1) );
++nd_rom9x1 #(.FILE("pidx9_0.uc")) u_pidx0( .clk(clk), .a(pidx_a[10:0]), .q(pidx_q0) );
++nd_rom9x1 #(.FILE("pidx9_1.uc")) u_pidx1( .clk(clk), .a(pidx_a[10:0]), .q(pidx_q1) );
+ assign ucode_iq = pidx_hi ? pidx_q1[7:0] : pidx_q0[7:0];
+ always @(posedge clk) ucode_q <= ucode_dict[ ucode_iq ];
+ assign ucode_data = ucode_q;
+diff --git a/src/nd_rom9.v b/src/nd_rom9.v
+index 724b91e..323d4ac 100644
+--- a/src/nd_rom9.v
++++ b/src/nd_rom9.v
+@@ -10,7 +10,7 @@ module nd_rom9x2 #(parameter FILE="pidx9_0.hex") (
+     output reg [8:0] q1
+ );
+     reg [8:0] mem[0:2047];
+-    initial $readmemh(FILE, mem);
++    initial $readmemb(FILE, mem);   // NanoDeco: 9 bit binary (Gowin)
+     always @(posedge clk) q0 <= mem[a0];
+     always @(posedge clk) q1 <= mem[a1];
+ endmodule
+@@ -21,6 +21,6 @@ module nd_rom9x1 #(parameter FILE="pidx9_0.hex") (
+     output reg [8:0] q
+ );
+     reg [8:0] mem[0:2047];
+-    initial $readmemh(FILE, mem);
++    initial $readmemb(FILE, mem);   // NanoDeco: 9 bit binary (Gowin)
+     always @(posedge clk) q <= mem[a];
+ endmodule

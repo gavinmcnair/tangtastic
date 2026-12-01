@@ -1,0 +1,13 @@
+Core: pdp11
+Origin: https://github.com/MiSTle-Dev/PDP2011Nano  (built on Sytse van Slooten's pdp2011, https://pdp2011.sytse.net)
+Commit: 25e71c679bdac8b7254f37ce2d1ce0985586d82a  ("addr fix", 2026-11-29), branch tn20k-improve-and-tc11. NOT a release.
+Licence: personal, non-commercial use only (Sytse van Slooten's header: "solely for personal, non-commercial purposes"; changes allowed provided the notice is kept); the repository's LICENSE is that text. Contains DEC boot code.
+How known: build.sh in the this repository hardcodes this full hash and the public shared/fetch.py pins it (CLONES['pdp11']); the development README names the same branch and date. I fetched exactly that commit and applied the shipped patches/0001-0003 to it with `patch -p1`: all apply.
+
+LICENCE RULE APPLIED: restrictive origin, so the origin's text is NOT in the patch. pdp11-since-25e71c679bda.delta holds only OUR lines, in the same block format as shared/fetch.py apply_delta:
+   "# file PATH"  then blocks  "@ first end count" followed by `count` lines that replace original lines first..end-1 (0-based).
+Lines we removed appear only as their position (first..end). apply_delta.py (this folder, a copy of the rule in fetch.py) applies it:
+   python3 -I apply_delta.py ORIGIN_CHECKOUT pdp11-since-25e71c679bda.delta
+Paths are relative to the origin root: src/hdmi/hdmi.sv, src/misc/pdp2011nano.xml, src/rtl/sdram.vhd, src/rtl/top.vhd, src/scripts/build.tcl, src/tang/tn20k/pdp11nano.{cst,sdc,vhd}, src/vt52/keyboard.v (modified); src/misc/disk_guard.v (new, SPDX 0BSD, ours); cores/pdp11/build.sh and cores/pdp11/tools/*.py (new, ours). Not included: README.md, LICENSE, LICENCES.md.
+Verification: applied the delta to a fresh copy of the origin's src/ at that commit and compared with (origin + the three shipped patches + our new files): byte-identical (diff -r). `git apply --check` is not applicable to a delta; this reconstruction test is the equivalent. No binary files.
+Caveat: the mixed-in changed lines can contain fragments of origin text where we edited a line in place (unavoidable in this format); whole unchanged origin lines are not copied.

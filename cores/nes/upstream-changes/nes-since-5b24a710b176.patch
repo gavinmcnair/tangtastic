@@ -1,0 +1,3852 @@
+diff --git a/port/build.sh b/port/build.sh
+new file mode 100755
+index 0000000..f2994cf
+--- /dev/null
++++ b/port/build.sh
+@@ -0,0 +1,54 @@
++#!/bin/sh
++# Builds the NES core with Gowin and checks the result. Writes out/nes.bin (the
++# form cores/*.bin and a server's boot.core use) and out/reports/.
++# Nothing here touches any hardware.
++#
++#   ./build.sh            prepare work/, run Gowin, check, convert
++#   KEEP_IMPL=1 ./build.sh    keep Gowin's impl/ (about 100 MB)
++#
++# Run sim/run_all.sh first; it is the other half of the checks.
++set -e
++cd "$(dirname "$0")"
++TOOLS=${TANG_TOOLS:-../../shared/tang/tools}
++
++# Gowin's tool is a Qt program inside an app bundle: macOS naps it and, on a busy
++# machine, it then gets no processor at all. Run it without a window system.
++QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-offscreen}
++export QT_QPA_PLATFORM
++
++# SKIP_PREPARE=1 builds work/ and gen/ as they stand (prepare_work.sh already run)
++[ -n "$SKIP_PREPARE" ] || scripts/prepare_work.sh
++rm -rf impl
++mkdir -p out/reports
++# (-NSAppSleepDisabled is read by macOS for this process only and ignored by the
++# script: it is a second guard against the napping above)
++"$TOOLS/gw_sh.sh" build.tcl -NSAppSleepDisabled YES < /dev/null > out/reports/build.log 2>&1 || {
++    grep -E '^ERROR' out/reports/build.log | head -20 >&2
++    echo "build failed, see nes/out/reports/build.log" >&2; exit 1; }
++
++# Gowin only warns when a memory file is missing, and goes on without it
++if grep -E '^ERROR|Cannot open file' out/reports/build.log; then
++    echo "build log has errors" >&2; exit 1
++fi
++[ -f impl/pnr/nes.fs ] || { echo "no bitstream" >&2; exit 1; }
++
++cp impl/pnr/nes.rpt.txt out/reports/
++cp impl/pnr/nes_tr_content.html out/reports/
++cp impl/gwsynthesis/nes_syn.rpt.html out/reports/ 2>/dev/null || true
++
++# and it does not fail on timing violations either
++python3 scripts/check_timing.py impl/pnr/nes_tr_content.html > out/reports/timing.txt || {
++    cat out/reports/timing.txt; echo "timing not met" >&2; exit 1; }
++cat out/reports/timing.txt
++
++python3 "$TOOLS/fs_to_bin.py" impl/pnr/nes.fs out/nes.bin.tmp
++python3 scripts/check_memories.py out/nes.bin.tmp gen/config.hex work/src/background.txt
++mv out/nes.bin.tmp out/nes.bin
++if [ -f impl/pnr/nes.bin ]; then
++    cmp -s impl/pnr/nes.bin out/nes.bin || echo "note: differs from Gowin's own .bin"
++fi
++grep -m1 -a '^//Compress' impl/pnr/nes.fs | tr -d '/\r' || true
++sed -n '/Resource Usage Summary/,/I\/O Bank Usage Summary/p' impl/pnr/nes.rpt.txt \
++    > out/reports/usage.txt
++[ -n "$KEEP_IMPL" ] || rm -rf impl
++echo "built out/nes.bin ($(wc -c < out/nes.bin | tr -d ' ') bytes)"
+diff --git a/port/build.tcl b/port/build.tcl
+new file mode 100644
+index 0000000..f8599f7
+--- /dev/null
++++ b/port/build.tcl
+@@ -0,0 +1,49 @@
++# Gowin script for the NES core. Run through build.sh, which prepares work/ and
++# checks the result.
++set_device GW2AR-LV18QN88C8/I7 -device_version C
++
++# board, companion and cartridge handling (this project)
++add_file -type verilog "rtl/config.v"
++add_file -type verilog "rtl/top.sv"
++add_file -type verilog "rtl/nes_system.v"
++add_file -type verilog "rtl/companion_nes.v"
++add_file -type verilog "rtl/sysctrl_nes.v"
++add_file -type verilog "rtl/hid_nes.v"
++add_file -type verilog "rtl/osd_u8g2_xy.v"
++add_file -type verilog "rtl/media.v"
++
++# MiSTle's modules, unchanged
++add_file -type verilog "work/third_party/mcu_spi.v"
++add_file -type verilog "work/third_party/sd_card.v"
++add_file -type verilog "work/third_party/sd_rw.v"
++add_file -type verilog "work/third_party/sdcmd_ctrl.v"
++add_file -type verilog "work/third_party/sector_dpram.v"
++
++# NESTang (patched copies)
++foreach f {nes.v cart.sv ppu.v apu.v compat.v dpram.v EEPROM_24C0x.sv
++           game_loader.v autofire.v sdram_nes.v nes2hdmi.sv
++           t65/T65_Pack.v t65/T65_ALU.v t65/T65_MCode.v t65/T65.v
++           pllr/gowin_pll_nes.v pllr/gowin_pll_hdmi.v} {
++    add_file -type verilog "work/src/$f"
++}
++foreach f [lsort [glob work/src/mappers/*.sv work/src/mappers/*.v]] {
++    add_file -type verilog $f
++}
++foreach f [lsort [glob work/src/hdmi2/*.sv]] {
++    add_file -type verilog $f
++}
++
++add_file -type cst "nes.cst"
++add_file -type sdc "nes.sdc"
++
++set_option -synthesis_tool gowinsynthesis
++set_option -output_base_name nes
++set_option -top_module top
++set_option -verilog_std sysv2017
++set_option -rw_check_on_ram 1
++set_option -place_option 2
++# the SD card and some flash pins are dual purpose; the JTAG pins are left alone
++set_option -use_sspi_as_gpio 1
++set_option -use_mspi_as_gpio 1
++
++run all
+diff --git a/port/config/nes.xml b/port/config/nes.xml
+new file mode 100644
+index 0000000..845c9ff
+--- /dev/null
++++ b/port/config/nes.xml
+@@ -0,0 +1,71 @@
++<?xml version="1.0" encoding="utf-8"?>
++<config name="NES" version="0">
++  <actions>
++    <action name="init">
++      <load file="nes.ini"/>
++      <set id="R" value="1"/>
++    </action>
++    <action name="ready">
++      <set id="R" value="0"/>
++    </action>
++    <action name="save">
++      <save file="nes.ini"/>
++    </action>
++    <action name="reset_hide">
++      <set id="R" value="1"/>
++      <delay ms="10"/>
++      <set id="R" value="0"/>
++      <hide/>
++    </action>
++    <action name="savram">
++      <set id="W" value="1"/>
++      <delay ms="10"/>
++      <set id="W" value="0"/>
++      <hide/>
++    </action>
++    <action name="hide">
++      <hide/>
++    </action>
++  </actions>
++  <menu label="NES">
++    <fileselector label="Cartridge:" ext="nes" index="0" action="hide"/>
++    <fileselector label="Save file:" ext="sav" index="1"/>
++    <button label="Reset" action="reset_hide"/>
++    <button label="Write save now" action="savram"/>
++    <menu label="Settings">
++      <list label="Screen:" id="Z" default="0">
++        <listentry label="1280x720" value="0"/>
++        <listentry label="1024x768" value="1"/>
++        <listentry label="1024x600" value="2"/>
++        <listentry label="800x480" value="3"/>
++      </list>
++      <list label="Region:" id="N" default="0">
++        <listentry label="NTSC" value="0"/>
++        <listentry label="PAL" value="1"/>
++      </list>
++      <list label="A/B:" id="B" default="0">
++        <listentry label="Normal" value="0"/>
++        <listentry label="Swapped" value="1"/>
++      </list>
++      <list label="X/Y turbo:" id="U" default="1">
++        <listentry label="Off" value="0"/>
++        <listentry label="On" value="1"/>
++      </list>
++      <list label="Sel+Start:" id="M" default="1">
++        <listentry label="Game" value="0"/>
++        <listentry label="Menu" value="1"/>
++      </list>
++      <list label="Autosave:" id="A" default="1">
++        <listentry label="Off" value="0"/>
++        <listentry label="Menu" value="1"/>
++      </list>
++      <list label="Volume:" id="V" default="3">
++        <listentry label="Off" value="0"/>
++        <listentry label="25%" value="1"/>
++        <listentry label="50%" value="2"/>
++        <listentry label="100%" value="3"/>
++      </list>
++    </menu>
++    <button label="Save settings" action="save"/>
++  </menu>
++</config>
+diff --git a/port/nes.cst b/port/nes.cst
+new file mode 100644
+index 0000000..7b8bbc0
+--- /dev/null
++++ b/port/nes.cst
+@@ -0,0 +1,62 @@
++// Tang Nano 20K. Companion, SD, HDMI and LED pins as in this project's
++// loader/loader.cst (verified on the board). The SDRAM is inside the FPGA
++// package and is connected by the port names in rtl/top.sv.
++
++IO_LOC "sys_clk" 4;
++IO_PORT "sys_clk" IO_TYPE=LVCMOS33 PULL_MODE=UP;
++
++// buttons, high when pressed
++IO_LOC "s1" 88;
++IO_PORT "s1" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
++IO_LOC "s2" 87;
++IO_PORT "s2" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
++
++// companion (Pico) SPI: MiSTle M0S pins 0..4
++IO_LOC "spi_miso" 42;
++IO_PORT "spi_miso" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_mosi" 41;
++IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_csn" 56;
++IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_sck" 54;
++IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_irqn" 51;
++IO_PORT "spi_irqn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++
++// SD card
++IO_LOC "sd_clk" 83;
++IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_cmd" 82;
++IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[0]" 84;
++IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[1]" 85;
++IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[2]" 80;
++IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[3]" 81;
++IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++
++// the six LEDs, lit when low
++IO_LOC "leds_n[0]" 15;
++IO_LOC "leds_n[1]" 16;
++IO_LOC "leds_n[2]" 17;
++IO_LOC "leds_n[3]" 18;
++IO_LOC "leds_n[4]" 19;
++IO_LOC "leds_n[5]" 20;
++IO_PORT "leds_n[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++
++// HDMI
++IO_LOC "tmds_clk_p" 33,34;
++IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[0]" 35,36;
++IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[1]" 37,38;
++IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[2]" 39,40;
++IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
+diff --git a/port/nes.sdc b/port/nes.sdc
+new file mode 100644
+index 0000000..4fcebee
+--- /dev/null
++++ b/port/nes.sdc
+@@ -0,0 +1,21 @@
++// Clocks of the NES core. The NES clock and SDRAM settings are NESTang's
++// src/boards/nano20k.sdc.
++create_clock -name sys_clk -period 37.04 [get_ports {sys_clk}]
++create_clock -name fclk -period 15.43 [get_nets {fclk}]
++create_generated_clock -name clk -source [get_nets {fclk}] -divide_by 3 [get_nets {clk}]
++
++// HDMI: 371.25 MHz and the 74.25 MHz pixel clock divided from it
++create_clock -name hclk5 -period 2.6936 [get_nets {hclk5}]
++create_generated_clock -name hclk -source [get_nets {hclk5}] -divide_by 5 [get_nets {hclk}]
++
++// the SPI clock from the Pico (20 MHz)
++create_clock -name clk_spi -period 50 [get_ports {spi_sck}]
++set_clock_groups -asynchronous -group [get_clocks {clk_spi}] -group [get_clocks {clk fclk}] -group [get_clocks {hclk hclk5}] -group [get_clocks {sys_clk}]
++
++// NES to SDRAM, 3 fclk cycles
++set_multicycle_path 3 -end -setup -from [get_clocks {clk}] -to [get_clocks {fclk}]
++set_multicycle_path 2 -end -hold -from [get_clocks {clk}] -to [get_clocks {fclk}]
++
++// SDRAM to NES, 2 fclk cycles
++set_multicycle_path 2 -start -setup -from [get_clocks {fclk}] -to [get_clocks {clk}]
++set_multicycle_path 1 -start -hold -from [get_clocks {fclk}] -to [get_clocks {clk}]
+diff --git a/port/rtl/companion_nes.v b/port/rtl/companion_nes.v
+new file mode 100644
+index 0000000..77cfd12
+--- /dev/null
++++ b/port/rtl/companion_nes.v
+@@ -0,0 +1,131 @@
++// The whole Pico side of the NES core: SPI receiver, system control, input,
++// overlay and SD card. mcu_spi and sd_card are MiSTle's modules, used
++// unchanged (from NanoMig); the others are this project's.
++module companion_nes #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter SD_CLK_DIV = 3'd0,        // about 10.8 MHz from 21.6 MHz
++    parameter SD_SIMULATE = 0
++) (
++    input  wire       clk,
++    input  wire       reset,
++
++    input  wire       spi_csn,
++    input  wire       spi_sck,
++    input  wire       spi_mosi,
++    output wire       spi_miso,
++    output wire       spi_irqn,
++
++    output wire       sd_clk,
++    inout  wire       sd_cmd,
++    inout  wire [3:0] sd_dat,
++
++    input  wire [1:0] buttons,          // [1] S1: overlay, [0] S2
++
++    // the core's own sector access (media.v), drives 0 and 1
++    input  wire [1:0]  sd_rstart,
++    input  wire [1:0]  sd_wstart,
++    input  wire [31:0] sd_rsector,
++    output wire        sd_rbusy,
++    output wire        sd_rdone,
++    output wire        sd_outen,
++    output wire [8:0]  sd_outaddr,
++    output wire [7:0]  sd_outbyte,
++    input  wire [7:0]  sd_inbyte,
++    output wire [7:0]  sd_image_mounted,
++    output wire [63:0] sd_image_size,
++
++    // input
++    output wire [7:0] pad1,
++    output wire [7:0] pad2,
++    output wire [1:0] turbo1,
++    output wire [1:0] turbo2,
++
++    // settings
++    output wire       set_reset,
++    output wire       set_pal,
++    output wire       set_turbo,
++    output wire       set_autosave,
++    output wire [1:0] set_volume,
++    output wire       set_save_now,
++    output wire [1:0] set_screen,
++
++    // overlay
++    output wire        osd_open,
++    input  wire        osd_clk,
++    input  wire [7:0]  osd_x,
++    input  wire [7:0]  osd_y,
++    output wire        osd_enable,
++    output wire [14:0] osd_color,
++
++    output wire       config_read
++);
++    wire       sys_strobe, hid_strobe, osd_strobe, sdc_strobe, start;
++    wire [7:0] mcu_data, sys_data, hid_data, sdc_data;
++
++    mcu_spi mcu (
++        .clk(clk), .reset(reset),
++        .spi_io_ss(spi_csn), .spi_io_clk(spi_sck),
++        .spi_io_din(spi_mosi), .spi_io_dout(spi_miso),
++        .mcu_sys_strobe(sys_strobe), .mcu_hid_strobe(hid_strobe),
++        .mcu_osd_strobe(osd_strobe), .mcu_sdc_strobe(sdc_strobe),
++        .mcu_start(start), .mcu_dout(mcu_data),
++        .mcu_sys_din(sys_data), .mcu_hid_din(hid_data),
++        .mcu_osd_din(8'h00),    .mcu_sdc_din(sdc_data)
++    );
++
++    wire set_swap_ab, set_pad_menu, menu_combo;
++
++    hid_nes hid (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(hid_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(hid_data),
++        .osd_open(osd_open), .swap_ab(set_swap_ab),
++        .pad1(pad1), .pad2(pad2), .turbo1(turbo1), .turbo2(turbo2),
++        .menu_combo(menu_combo)
++    );
++
++    wire       sdc_int;
++    wire [7:0] int_ack;
++
++    sysctrl_nes #(.CONFIG_FILE(CONFIG_FILE)) sysctrl (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(sys_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(sys_data),
++        .int_out_n(spi_irqn),
++        .int_in({4'b0000, sdc_int, 3'b000}), .int_ack(int_ack),
++        // S1, or Select+Start on the first gamepad, opens the overlay
++        .buttons({buttons[1] | (menu_combo & set_pad_menu), buttons[0]}),
++        .set_reset(set_reset), .set_pal(set_pal), .set_swap_ab(set_swap_ab),
++        .set_turbo(set_turbo), .set_pad_menu(set_pad_menu),
++        .set_autosave(set_autosave), .set_volume(set_volume),
++        .set_save_now(set_save_now), .set_screen(set_screen),
++        .config_read(config_read)
++    );
++
++    osd_u8g2_xy osd (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(osd_strobe), .data_in_start(start), .data_in(mcu_data),
++        .visible(osd_open),
++        .osd_clk(osd_clk), .x(osd_x), .y(osd_y),
++        .enable(osd_enable), .color(osd_color)
++    );
++
++    wire [7:0] rstart = {6'd0, sd_rstart};
++    wire [7:0] wstart = {6'd0, sd_wstart};
++
++    sd_card #(
++        .CLK_DIV(SD_CLK_DIV),
++        .SIMULATE(SD_SIMULATE)          // 1 only in simulation: short start-up
++    ) card (
++        .rstn(!reset), .clk(clk),
++        .sdclk(sd_clk), .sdcmd(sd_cmd), .sddat(sd_dat),
++        .data_strobe(sdc_strobe), .data_start(start),
++        .data_in(mcu_data), .data_out(sdc_data),
++        .irq(sdc_int), .iack(int_ack[3]),
++        .image_size(sd_image_size), .image_mounted(sd_image_mounted),
++        .rstart(rstart), .wstart(wstart), .rsector(sd_rsector),
++        .rsrc(), .rbusy(sd_rbusy), .rdone(sd_rdone),
++        .inbyte(sd_inbyte), .outen(sd_outen), .outaddr(sd_outaddr),
++        .outbyte(sd_outbyte)
++    );
++endmodule
+diff --git a/port/rtl/config.v b/port/rtl/config.v
+new file mode 100644
+index 0000000..71a11f2
+--- /dev/null
++++ b/port/rtl/config.v
+@@ -0,0 +1,13 @@
++// Board settings for the Tang Nano 20K, read by NESTang's sdram_nes.v.
++// From NESTang's src/boards/nano20k.v, without its controller ports.
++`define RES_720P
++`define GW_IDE
++`define NANO
++
++package configPackage;
++    // total space: 4B * 2K * 256 * 4 = 8MB
++    localparam SDRAM_DATA_WIDTH = 32;     // 4 bytes per word
++    localparam SDRAM_ROW_WIDTH = 11;      // 2K rows
++    localparam SDRAM_COL_WIDTH = 8;       // 256 cols
++    localparam SDRAM_BANK_WIDTH = 2;      // 4 banks
++endpackage
+diff --git a/port/rtl/hid_nes.v b/port/rtl/hid_nes.v
+new file mode 100644
+index 0000000..c024aab
+--- /dev/null
++++ b/port/rtl/hid_nes.v
+@@ -0,0 +1,137 @@
++// The companion's input target (SPI target 1) for the NES core. Written for
++// this project, following the Pico firmware's hid.c.
++//
++//   command 0  status: replies version 1.0
++//   command 1  key: bit 7 set = released, bits 6:0 = USB HID usage code
++//              (modifier key n arrives as 0x68+n)
++//   command 3  joystick: device, then byte 1 = {Y,X,B,A,up,down,left,right},
++//              two bytes of analog position, byte 4 = {..,start,select,R,L}
++//   command 4  local joystick port: none, replies 0
++//
++// Pads are given in the NES's own order: bit 0 A, 1 B, 2 Select, 3 Start,
++// 4 Up, 5 Down, 6 Left, 7 Right. "turbo" is {B, A} held on the auto-fire
++// buttons. Device 0 and the keyboard play player 1, device 1 player 2.
++//
++// Keyboard: cursor keys; X or left Ctrl = A; Z or left Alt = B; S / A =
++// turbo A / turbo B; Enter = Start; Space or right Shift = Select.
++//
++// While the overlay is open the Pico keeps the reports to itself, so anything
++// held is let go here when it opens: nothing stays stuck afterwards.
++module hid_nes (
++    input  wire       clk,
++    input  wire       reset,
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++
++    input  wire       osd_open,
++    input  wire       swap_ab,        // pad buttons A and B (and X and Y) exchanged
++
++    output wire [7:0] pad1,
++    output wire [7:0] pad2,
++    output wire [1:0] turbo1,
++    output wire [1:0] turbo2,
++    output wire       menu_combo      // Select + Start alone on the first gamepad
++);
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] device;
++
++    // per gamepad: buttons as received {Y,X,B,A,up,down,left,right} and
++    // {start, select}
++    reg [7:0] joy0, joy1;
++    reg [1:0] extra0, extra1;
++
++    // held keys
++    reg k_right, k_left, k_down, k_up, k_x, k_z, k_lctrl, k_lalt, k_s, k_a;
++    reg k_enter, k_kpenter, k_space, k_rshift;
++
++    wire pressed = !data_in[7];
++
++    always @(posedge clk) begin
++        if (reset) begin
++            command <= 8'hff;
++            state <= 4'd0;
++            device <= 8'hff;
++            data_out <= 8'h00;
++        end else if (data_in_strobe) begin
++            if (data_in_start) begin
++                command <= data_in;
++                state <= 4'd0;
++                data_out <= 8'h00;
++            end else begin
++                if (state != 4'd15) state <= state + 4'd1;
++                data_out <= 8'h00;
++                if (command == 8'd0 && state == 4'd0) data_out <= 8'h01;
++                if (command == 8'd3 && state == 4'd0) device <= data_in;
++            end
++        end
++
++        if (reset || osd_open) begin
++            joy0 <= 8'd0; joy1 <= 8'd0;
++            extra0 <= 2'd0; extra1 <= 2'd0;
++            {k_right, k_left, k_down, k_up} <= 4'd0;
++            {k_x, k_z, k_lctrl, k_lalt, k_s, k_a} <= 6'd0;
++            {k_enter, k_kpenter, k_space, k_rshift} <= 4'd0;
++        end else if (data_in_strobe && !data_in_start) begin
++            if (command == 8'd1 && state == 4'd0)
++                case (data_in[6:0])
++                    7'h4f: k_right   <= pressed;
++                    7'h50: k_left    <= pressed;
++                    7'h51: k_down    <= pressed;
++                    7'h52: k_up      <= pressed;
++                    7'h1b: k_x       <= pressed;
++                    7'h1d: k_z       <= pressed;
++                    7'h68: k_lctrl   <= pressed;
++                    7'h6a: k_lalt    <= pressed;
++                    7'h16: k_s       <= pressed;
++                    7'h04: k_a       <= pressed;
++                    7'h28: k_enter   <= pressed;
++                    7'h58: k_kpenter <= pressed;
++                    7'h2c: k_space   <= pressed;
++                    7'h6d: k_rshift  <= pressed;
++                    default: ;
++                endcase
++            if (command == 8'd3) begin
++                if (state == 4'd1 && device == 8'd0) joy0 <= data_in;
++                if (state == 4'd1 && device == 8'd1) joy1 <= data_in;
++                if (state == 4'd4 && device == 8'd0) extra0 <= data_in[3:2];
++                if (state == 4'd4 && device == 8'd1) extra1 <= data_in[3:2];
++            end
++        end
++    end
++
++    // directions {right, left, down, up}; opposite ones held together are
++    // dropped, which a real pad cannot send and some games mishandle
++    function [3:0] clean(input [3:0] d);
++        clean = {d[3] & ~d[2], d[2] & ~d[3], d[1] & ~d[0], d[0] & ~d[1]};
++    endfunction
++
++    // a gamepad byte in NES order
++    function [7:0] nes_pad(input [7:0] j, input [1:0] extra, input swap,
++                           input [7:0] keys);
++        reg [3:0] d;
++        reg a, b;
++        begin
++            d = clean({j[0] | keys[7], j[1] | keys[6], j[2] | keys[5], j[3] | keys[4]});
++            a = (swap ? j[5] : j[4]) | keys[0];
++            b = (swap ? j[4] : j[5]) | keys[1];
++            nes_pad = {d[3], d[2], d[1], d[0],
++                       extra[1] | keys[3], extra[0] | keys[2], b, a};
++        end
++    endfunction
++
++    wire [7:0] keys = {k_right, k_left, k_down, k_up,
++                       k_enter | k_kpenter, k_space | k_rshift,
++                       k_z | k_lalt, k_x | k_lctrl};
++
++    assign pad1 = nes_pad(joy0, extra0, swap_ab, keys);
++    assign pad2 = nes_pad(joy1, extra1, swap_ab, 8'd0);
++    assign turbo1 = {(swap_ab ? joy0[6] : joy0[7]) | k_a,
++                     (swap_ab ? joy0[7] : joy0[6]) | k_s};
++    assign turbo2 = {swap_ab ? joy1[6] : joy1[7],
++                     swap_ab ? joy1[7] : joy1[6]};
++
++    assign menu_combo = joy0 == 8'd0 && extra0 == 2'b11;
++endmodule
+diff --git a/port/rtl/media.v b/port/rtl/media.v
+new file mode 100644
+index 0000000..53567fa
+--- /dev/null
++++ b/port/rtl/media.v
+@@ -0,0 +1,552 @@
++// Cartridge and save RAM: everything between the Companion's two drives and
++// the console's memory. Written for this project; the SD request handshake is
++// the one of MiSTle's sd_card.v.
++//
++// Drive 0 is the cartridge (.nes), drive 1 the battery save file (.sav, a raw
++// copy of the cartridge RAM). The Pico only ever "mounts" a file: it reports
++// the size (0 = ejected) and this module reads and writes the file's sectors.
++//
++// Cartridge change:  console held in reset, file read sector by sector into a
++//   buffer and fed to NESTang's GameLoader, cartridge RAM cleared, save file
++//   (if the game has a battery and a file is mounted) copied into it, then the
++//   console is released.
++// Save writing:      on request (overlay opened, menu button, or a cartridge
++//   change with unwritten saves) the cartridge RAM is copied back to the file
++//   while the game keeps running.
++//
++// A save file belongs to the first battery cartridge that is started after it
++// was mounted. Starting a different cartridge leaves it alone, until a save
++// file is mounted again: choosing another game can then never overwrite it.
++//
++// Only sectors that lie wholly inside the mounted file are ever written.
++module media #(
++    // clock cycles of quiet after a mount before acting on it: the Pico sends
++    // "ejected" and "inserted" in turn, and maps the file just after
++    parameter [31:0] DEBOUNCE = 32'd2_160_000,          // 100 ms
++    // a cancelled card request that the card never takes up is dropped after this
++    parameter [31:0] STUCK = 32'd32_400_000,            // 1.5 s
++    parameter [3:0]  FEED_GAP = 4'd8,                   // cycles per ROM byte
++    parameter [16:0] CLEAR_BYTES = 17'd65536,           // cartridge RAM
++    parameter [7:0]  MAX_SAVE_SECTORS = 8'd128          // 64 KB
++) (
++    input  wire        clk,
++    input  wire        reset,
++    input  wire        ram_ready,        // SDRAM has been set up
++
++    // sd_card, drives 0 and 1
++    input  wire [1:0]  image_mounted,
++    input  wire [31:0] image_size,
++    output reg  [1:0]  sd_rstart,
++    output reg  [1:0]  sd_wstart,
++    output reg  [31:0] sd_rsector,
++    input  wire        sd_rbusy,
++    input  wire        sd_rdone,
++    input  wire        sd_outen,
++    input  wire [8:0]  sd_outaddr,
++    input  wire [7:0]  sd_outbyte,
++    output wire [7:0]  sd_inbyte,
++
++    // NESTang GameLoader
++    output reg         ld_reset,
++    output reg         loading,          // GameLoader owns the CPU memory port
++    output reg  [7:0]  ld_data,
++    output reg         ld_strobe,
++    input  wire        ld_done,
++    input  wire        ld_error,
++    input  wire [63:0] ld_flags,
++
++    // SDRAM, extra port: toggle dma_req, wait for dma_ack to follow
++    output reg         dma_req,
++    output reg         dma_we,
++    output reg  [21:0] dma_addr,
++    output reg  [7:0]  dma_din,
++    input  wire        dma_ack,
++    input  wire [7:0]  dma_dout,
++
++    // the console
++    input  wire        cart_ram_write,   // the game wrote into cartridge RAM
++    output reg         cart_ready,       // may leave reset
++    output reg  [63:0] mapper_flags,
++
++    // requests
++    input  wire        osd_open,
++    input  wire        autosave,
++    input  wire        save_now,
++
++    // state, for the picture border and the LEDs
++    output wire        busy_loading,
++    output wire        busy_saving,
++    output reg         load_error,
++    output reg         save_attached,    // saves go to the mounted file
++    output reg         save_dirty        // cartridge RAM not yet written back
++);
++    localparam [21:0] CART_RAM = 22'h3C0000;
++
++    // ---- what is mounted ------------------------------------------------
++    reg [31:0] rom_size, sav_size;
++    reg        rom_changed, sav_changed;
++    reg [31:0] quiet;
++
++    // sectors of the save file that may be used: whole ones, at least 8 KB
++    wire [22:0] sav_whole = sav_size[31:9];
++    wire        sav_usable = sav_size >= 32'd8192;
++    wire [7:0]  sav_sectors = (sav_whole >= {15'd0, MAX_SAVE_SECTORS}) ?
++                              MAX_SAVE_SECTORS : sav_whole[7:0];
++
++    wire has_battery = mapper_flags[25];
++
++    // ---- the sector buffer ----------------------------------------------
++    reg [7:0] buffer [0:511] /* synthesis syn_ramstyle="block_ram" */;
++    reg [7:0] buffer_q;
++    reg [9:0] index;                  // 0..512
++    reg       buffer_from_dma;        // write dma_dout at index
++    reg       card_reading, card_writing;
++
++    wire       buffer_we = card_reading ? sd_outen : buffer_from_dma;
++    wire [8:0] buffer_a = card_reading ? sd_outaddr :
++                          card_writing ? sd_outaddr : index[8:0];
++    always @(posedge clk) begin
++        if (buffer_we)
++            buffer[buffer_a] <= card_reading ? sd_outbyte : dma_dout;
++        buffer_q <= buffer[buffer_a];
++    end
++    assign sd_inbyte = buffer_q;
++
++    // ---- one card request at a time --------------------------------------
++    localparam C_IDLE = 2'd0, C_REQUEST = 2'd1, C_WAIT = 2'd2;
++    reg [1:0]  card;
++    reg        card_go_read, card_go_write;   // one cycle: start a request
++    reg        card_drive;
++    reg [31:0] card_sector;
++    reg        card_cancel;                   // one cycle: give up
++    reg        cancelled;
++    reg        card_done;                     // one cycle: finished, data good
++    reg [31:0] stuck;
++
++    wire card_idle = card == C_IDLE;
++
++    always @(posedge clk) begin
++        card_done <= 1'b0;
++        if (reset) begin
++            card <= C_IDLE;
++            sd_rstart <= 2'b00;
++            sd_wstart <= 2'b00;
++            sd_rsector <= 32'd0;
++            card_reading <= 1'b0;
++            card_writing <= 1'b0;
++            cancelled <= 1'b0;
++            stuck <= 32'd0;
++        end else begin
++            case (card)
++                C_IDLE: begin
++                    cancelled <= 1'b0;
++                    stuck <= 32'd0;
++                    if (card_go_read || card_go_write) begin
++                        sd_rsector <= card_sector;
++                        if (card_go_read) sd_rstart[card_drive] <= 1'b1;
++                        else sd_wstart[card_drive] <= 1'b1;
++                        card_reading <= card_go_read;
++                        card_writing <= card_go_write;
++                        card <= C_REQUEST;
++                    end
++                end
++                C_REQUEST: begin
++                    if (sd_rbusy || sd_rdone) begin
++                        sd_rstart <= 2'b00;
++                        sd_wstart <= 2'b00;
++                        card <= C_WAIT;
++                    end
++                    // A write that is given up is withdrawn at once, so that it
++                    // cannot be carried out against a newly mounted file. A read
++                    // is left standing: if the card takes it up the data is
++                    // thrown away. Either way a request nobody answers (the
++                    // Pico has closed the file) is dropped after a while.
++                    if (card_cancel) begin
++                        cancelled <= 1'b1;
++                        sd_wstart <= 2'b00;
++                    end
++                    if (cancelled || card_cancel) begin
++                        stuck <= stuck + 32'd1;
++                        if (stuck >= STUCK && !sd_rbusy) begin
++                            sd_rstart <= 2'b00;
++                            sd_wstart <= 2'b00;
++                            card_reading <= 1'b0;
++                            card_writing <= 1'b0;
++                            card <= C_IDLE;
++                        end
++                    end
++                end
++                C_WAIT: begin
++                    if (card_cancel) cancelled <= 1'b1;
++                    if (sd_rdone) begin
++                        card_done <= !(cancelled || card_cancel);
++                        card_reading <= 1'b0;
++                        card_writing <= 1'b0;
++                        card <= C_IDLE;
++                    end
++                end
++                default: card <= C_IDLE;
++            endcase
++        end
++    end
++
++    // ---- requests to write the save -------------------------------------
++    reg osd_open_d, save_now_d;
++    reg flush_wanted;
++
++    // attached only between a successful start and the next change of files
++    wire can_flush = save_attached;
++    wire ask_flush = (osd_open && !osd_open_d && autosave && save_dirty) ||
++                     (save_now && !save_now_d);
++
++    // ---- cartridge signature, to tell games apart ------------------------
++    reg [15:0] crc;
++    reg [39:0] bound_to;
++    reg        bound;
++    wire [39:0] signature = {rom_size[23:0], crc};
++
++    function [15:0] crc16(input [15:0] c, input [7:0] d);
++        integer i;
++        reg [15:0] v;
++        begin
++            v = c ^ {d, 8'h00};
++            for (i = 0; i < 8; i = i + 1)
++                v = v[15] ? {v[14:0], 1'b0} ^ 16'h1021 : {v[14:0], 1'b0};
++            crc16 = v;
++        end
++    endfunction
++
++    // ---- the main sequence ------------------------------------------------
++    localparam S_IDLE = 4'd0,  S_ABORT = 4'd1,
++               S_ROM_REQ = 4'd2, S_ROM_FEED = 4'd3, S_ROM_END = 4'd4,
++               S_CLEAR = 4'd5, S_SAVE_PICK = 4'd6, S_SAVE_REQ = 4'd7,
++               S_SAVE_COPY = 4'd8, S_START = 4'd9,
++               S_FLUSH_FETCH = 4'd10, S_FLUSH_WRITE = 4'd11;
++    reg [3:0]  state;
++    reg [22:0] rom_left;              // bytes of the file not yet fed
++    reg [9:0]  chunk;                 // bytes of this sector to use
++    reg [3:0]  gap;
++    reg [7:0]  sector_n;              // save file sector
++    reg [31:0] rom_sector;
++    reg [16:0] clear_n;
++    reg        dma_busy;
++    reg        waiting;               // a card request is on its way
++    reg [1:0]  feed_step;
++    reg [3:0]  settle;
++
++    wire dma_idle = dma_ack == dma_req;
++
++    assign busy_loading = state != S_IDLE && state != S_FLUSH_FETCH &&
++                          state != S_FLUSH_WRITE;
++    assign busy_saving = state == S_FLUSH_FETCH || state == S_FLUSH_WRITE;
++
++    wire in_load = state >= S_ROM_REQ && state <= S_START;
++
++    always @(posedge clk) begin
++        ld_reset <= 1'b0;
++        ld_strobe <= 1'b0;
++        card_go_read <= 1'b0;
++        card_go_write <= 1'b0;
++        card_cancel <= 1'b0;
++        buffer_from_dma <= 1'b0;
++        osd_open_d <= osd_open;
++        save_now_d <= save_now;
++
++        if (reset) begin
++            rom_size <= 32'd0; sav_size <= 32'd0;
++            rom_changed <= 1'b0; sav_changed <= 1'b0;
++            quiet <= 32'd0;
++            state <= S_IDLE;
++            loading <= 1'b0;
++            ld_data <= 8'd0;
++            dma_req <= 1'b0; dma_we <= 1'b0; dma_addr <= 22'd0; dma_din <= 8'd0;
++            cart_ready <= 1'b0;
++            mapper_flags <= 64'd0;
++            load_error <= 1'b0;
++            save_attached <= 1'b0;
++            save_dirty <= 1'b0;
++            flush_wanted <= 1'b0;
++            bound <= 1'b0; bound_to <= 40'd0;
++            dma_busy <= 1'b0;
++            waiting <= 1'b0;
++            index <= 10'd0;
++            crc <= 16'hffff;
++        end else begin
++            if (quiet != 32'd0) quiet <= quiet - 32'd1;
++
++            if (cart_ram_write && cart_ready && has_battery) save_dirty <= 1'b1;
++            if (ask_flush) flush_wanted <= 1'b1;
++
++            case (state)
++                S_IDLE: begin
++                    waiting <= 1'b0;
++                    if (flush_wanted) begin
++                        flush_wanted <= 1'b0;
++                        // never in the very cycle the save file is replaced
++                        if (can_flush && !image_mounted[1]) begin
++                            save_dirty <= cart_ram_write;
++                            sector_n <= 8'd0;
++                            index <= 10'd0;
++                            dma_busy <= 1'b0;
++                            state <= S_FLUSH_FETCH;
++                        end
++                    end else if (ram_ready && quiet == 32'd0 && card_idle && dma_idle &&
++                                 image_mounted == 2'b00) begin
++                        // (a mount arriving now is seen first: nothing may
++                        // start on the size and place of the file before)
++                        if (rom_changed) begin
++                            if (save_dirty && can_flush && autosave) begin
++                                cart_ready <= 1'b0;          // stop the old game
++                                flush_wanted <= 1'b1;        // and keep its saves
++                            end else begin
++                                rom_changed <= 1'b0;
++                                sav_changed <= 1'b0;
++                                cart_ready <= 1'b0;
++                                save_attached <= 1'b0;
++                                save_dirty <= 1'b0;
++                                load_error <= 1'b0;
++                                if (rom_size == 32'd0) begin
++                                    mapper_flags <= 64'd0;   // cartridge removed
++                                end else if (rom_size < 32'd16 || rom_size > 32'h400200) begin
++                                    load_error <= 1'b1;
++                                end else begin
++                                    loading <= 1'b1;
++                                    ld_reset <= 1'b1;
++                                    crc <= 16'hffff;
++                                    rom_left <= rom_size[22:0];
++                                    rom_sector <= 32'd0;
++                                    state <= S_ROM_REQ;
++                                end
++                            end
++                        end else if (sav_changed) begin
++                            sav_changed <= 1'b0;
++                            save_attached <= 1'b0;
++                            save_dirty <= 1'b0;
++                            // a save file for the running battery game: start the
++                            // game again with it
++                            if (cart_ready && has_battery && sav_usable) begin
++                                cart_ready <= 1'b0;
++                                clear_n <= 17'd0;
++                                dma_busy <= 1'b0;
++                                state <= S_CLEAR;
++                            end
++                        end
++                    end
++                end
++
++                // wait for a cancelled card or memory request to end
++                S_ABORT: begin
++                    loading <= 1'b0;
++                    if (card_idle && dma_idle) state <= S_IDLE;
++                end
++
++                // ---- the cartridge ----
++                S_ROM_REQ: begin
++                    if (!waiting && card_idle && !card_go_read) begin
++                        card_drive <= 1'b0;
++                        card_sector <= rom_sector;
++                        card_go_read <= 1'b1;
++                        waiting <= 1'b1;
++                    end else if (card_done) begin
++                        waiting <= 1'b0;
++                        chunk <= (rom_left > 23'd512) ? 10'd512 : rom_left[9:0];
++                        index <= 10'd0;
++                        gap <= 4'd0;
++                        feed_step <= 2'd0;
++                        state <= S_ROM_FEED;
++                    end
++                end
++
++                S_ROM_FEED: begin
++                    // one byte every FEED_GAP cycles: GameLoader writes it to
++                    // memory in the two cycles after the strobe
++                    gap <= gap + 4'd1;
++                    if (gap == 4'd2) begin
++                        ld_data <= buffer_q;
++                        ld_strobe <= 1'b1;
++                        crc <= crc16(crc, buffer_q);
++                    end
++                    if (gap == FEED_GAP - 4'd1) begin
++                        gap <= 4'd0;
++                        if (index == chunk - 10'd1) begin
++                            rom_left <= rom_left - {13'd0, chunk};
++                            rom_sector <= rom_sector + 32'd1;
++                            settle <= 4'd15;
++                            state <= S_ROM_END;
++                        end else
++                            index <= index + 10'd1;
++                    end
++                end
++
++                S_ROM_END: begin
++                    if (settle != 4'd0) settle <= settle - 4'd1;
++                    else if (ld_error) begin
++                        loading <= 1'b0;
++                        load_error <= 1'b1;
++                        state <= S_IDLE;
++                    end else if (ld_done) begin
++                        loading <= 1'b0;
++                        mapper_flags <= ld_flags;
++                        clear_n <= 17'd0;
++                        dma_busy <= 1'b0;
++                        state <= S_CLEAR;
++                    end else if (rom_left != 23'd0) begin
++                        state <= S_ROM_REQ;
++                    end else begin
++                        loading <= 1'b0;             // the file is too short
++                        load_error <= 1'b1;
++                        state <= S_IDLE;
++                    end
++                end
++
++                // ---- cartridge RAM: cleared, then filled from the save ----
++                S_CLEAR: begin
++                    if (!dma_busy && dma_idle) begin
++                        if (clear_n == CLEAR_BYTES) state <= S_SAVE_PICK;
++                        else begin
++                            dma_we <= 1'b1;
++                            dma_addr <= CART_RAM + {5'd0, clear_n};
++                            dma_din <= 8'h00;
++                            dma_req <= !dma_req;
++                            dma_busy <= 1'b1;
++                        end
++                    end else if (dma_busy && dma_idle) begin
++                        dma_busy <= 1'b0;
++                        clear_n <= clear_n + 17'd1;
++                    end
++                end
++
++                S_SAVE_PICK: begin
++                    waiting <= 1'b0;
++                    sector_n <= 8'd0;
++                    if (has_battery && sav_usable && (!bound || bound_to == signature))
++                        state <= S_SAVE_REQ;
++                    else
++                        state <= S_START;
++                end
++
++                S_SAVE_REQ: begin
++                    if (!waiting && card_idle && !card_go_read) begin
++                        card_drive <= 1'b1;
++                        card_sector <= {24'd0, sector_n};
++                        card_go_read <= 1'b1;
++                        waiting <= 1'b1;
++                    end else if (card_done) begin
++                        waiting <= 1'b0;
++                        index <= 10'd0;
++                        dma_busy <= 1'b0;
++                        feed_step <= 2'd0;
++                        state <= S_SAVE_COPY;
++                    end
++                end
++
++                S_SAVE_COPY: begin
++                    if (feed_step != 2'd2) feed_step <= feed_step + 2'd1;  // buffer_q
++                    else if (!dma_busy && dma_idle) begin
++                        dma_we <= 1'b1;
++                        dma_addr <= CART_RAM + {5'd0, sector_n, index[8:0]};
++                        dma_din <= buffer_q;
++                        dma_req <= !dma_req;
++                        dma_busy <= 1'b1;
++                    end else if (dma_busy && dma_idle) begin
++                        dma_busy <= 1'b0;
++                        feed_step <= 2'd0;
++                        if (index == 10'd511) begin
++                            if (sector_n + 8'd1 == sav_sectors) begin
++                                save_attached <= 1'b1;
++                                bound <= 1'b1;
++                                bound_to <= signature;
++                                state <= S_START;
++                            end else begin
++                                sector_n <= sector_n + 8'd1;
++                                state <= S_SAVE_REQ;
++                            end
++                        end else
++                            index <= index + 10'd1;
++                    end
++                end
++
++                S_START: begin
++                    cart_ready <= 1'b1;
++                    save_dirty <= 1'b0;
++                    state <= S_IDLE;
++                end
++
++                // ---- writing the save back ----
++                S_FLUSH_FETCH: begin
++                    if (buffer_from_dma) begin
++                        // the byte is being stored this cycle
++                        if (index == 10'd511) begin
++                            waiting <= 1'b0;
++                            state <= S_FLUSH_WRITE;
++                        end else
++                            index <= index + 10'd1;
++                    end else if (!dma_busy && dma_idle) begin
++                        dma_we <= 1'b0;
++                        dma_addr <= CART_RAM + {5'd0, sector_n, index[8:0]};
++                        dma_req <= !dma_req;
++                        dma_busy <= 1'b1;
++                    end else if (dma_busy && dma_idle) begin
++                        dma_busy <= 1'b0;
++                        buffer_from_dma <= 1'b1;
++                    end
++                end
++
++                S_FLUSH_WRITE: begin
++                    if (!waiting && card_idle && !card_go_write) begin
++                        card_drive <= 1'b1;
++                        card_sector <= {24'd0, sector_n};
++                        card_go_write <= 1'b1;
++                        waiting <= 1'b1;
++                    end else if (card_done) begin
++                        waiting <= 1'b0;
++                        if (sector_n + 8'd1 == sav_sectors) state <= S_IDLE;
++                        else begin
++                            sector_n <= sector_n + 8'd1;
++                            index <= 10'd0;
++                            dma_busy <= 1'b0;
++                            state <= S_FLUSH_FETCH;
++                        end
++                    end
++                end
++
++                default: state <= S_IDLE;
++            endcase
++
++            // ---- mounts come last: they overrule whatever was under way ----
++            if (image_mounted[0]) begin
++                rom_size <= image_size;
++                rom_changed <= 1'b1;
++                quiet <= DEBOUNCE;
++                if (in_load) begin
++                    card_cancel <= 1'b1;
++                    card_go_read <= 1'b0;
++                    cart_ready <= 1'b0;
++                    state <= S_ABORT;
++                end
++            end
++            if (image_mounted[1]) begin
++                sav_size <= image_size;
++                sav_changed <= 1'b1;
++                quiet <= DEBOUNCE;
++                bound <= 1'b0;
++                save_attached <= 1'b0;
++                save_dirty <= 1'b0;
++                if (busy_saving) begin
++                    // never carry on writing into a file that has been replaced
++                    card_cancel <= 1'b1;
++                    card_go_write <= 1'b0;
++                    flush_wanted <= 1'b0;
++                    state <= S_ABORT;
++                end else if (in_load) begin
++                    // start the cartridge over, with the new file
++                    card_cancel <= 1'b1;
++                    card_go_read <= 1'b0;
++                    cart_ready <= 1'b0;
++                    rom_changed <= 1'b1;
++                    state <= S_ABORT;
++                end
++            end
++        end
++    end
++endmodule
+diff --git a/port/rtl/nes_system.v b/port/rtl/nes_system.v
+new file mode 100644
+index 0000000..acdeccb
+--- /dev/null
++++ b/port/rtl/nes_system.v
+@@ -0,0 +1,306 @@
++// Everything in the NES core except the clock generators and the HDMI output:
++// the companion link, the cartridge and save handling, the console and its
++// memory. top.v wraps this on the board; sim/tb_system.v runs it as it is.
++//
++// Derived from NESTang's nestang_top.sv (nand2mario, GPL-3.0): the console,
++// loader and memory wiring and the gamepad shift registers are its; the menu
++// processor and the controller ports are replaced by the MiSTle companion.
++module nes_system #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter SD_SIMULATE = 0,
++    parameter [31:0] DEBOUNCE = 32'd2_160_000,
++    parameter [31:0] STUCK = 32'd32_400_000,
++    parameter [16:0] CLEAR_BYTES = 17'd65536,
++    parameter SDRAM_DATA_WIDTH = 32,
++    parameter SDRAM_ROW_WIDTH = 11
++) (
++    input  wire clk,            // 21.6 MHz: console and companion
++    input  wire fclk,           // 64.8 MHz, three times clk: SDRAM
++    input  wire resetn,         // power-on reset, clk domain
++
++    // companion (Pico)
++    input  wire spi_csn,
++    input  wire spi_sck,
++    input  wire spi_mosi,
++    output wire spi_miso,
++    output wire spi_irqn,
++
++    // SD card
++    output wire       sd_clk,
++    inout  wire       sd_cmd,
++    inout  wire [3:0] sd_dat,
++
++    // SDRAM (the clock is driven by the PLL)
++    inout  wire [SDRAM_DATA_WIDTH-1:0]   sdram_dq,
++    output wire [SDRAM_ROW_WIDTH-1:0]    sdram_a,
++    output wire [SDRAM_DATA_WIDTH/8-1:0] sdram_dqm,
++    output wire [1:0]                    sdram_ba,
++    output wire sdram_cs_n,
++    output wire sdram_we_n,
++    output wire sdram_ras_n,
++    output wire sdram_cas_n,
++    output wire sdram_cke,
++
++    input  wire [1:0] buttons,  // [1] S1: overlay, [0] S2: companion reset
++
++    // picture and sound
++    output wire [5:0]  color,
++    output wire [8:0]  cycle,
++    output wire [8:0]  scanline,
++    output reg  [15:0] audio,
++    output reg  [2:0]  status,  // 0 no cart, 1 loading, 2 running, 3 error, 4 saving
++    output wire [1:0]  screen,  // picture size setting (pixel clock domain: quasi static)
++
++    // overlay, in the pixel clock domain
++    input  wire        pclk,
++    input  wire [7:0]  overlay_x,
++    input  wire [7:0]  overlay_y,
++    output wire        overlay,
++    output wire [14:0] overlay_color,
++
++    output wire [5:0]  leds     // 1 = lit
++);
++    // ---- companion -------------------------------------------------------
++    wire [1:0]  sd_rstart, sd_wstart;
++    wire [31:0] sd_rsector;
++    wire        sd_rbusy, sd_rdone, sd_outen;
++    wire [8:0]  sd_outaddr;
++    wire [7:0]  sd_outbyte, sd_inbyte;
++    wire [7:0]  image_mounted;
++    wire [63:0] image_size;
++    wire [7:0]  pad1, pad2;
++    wire [1:0]  turbo1, turbo2;
++    wire        set_reset, set_pal, set_turbo, set_autosave, set_save_now;
++    wire [1:0]  set_volume;
++    wire [1:0]  set_screen;
++    assign screen = set_screen;
++    wire        osd_open, config_read;
++
++    companion_nes #(
++        .CONFIG_FILE(CONFIG_FILE), .SD_SIMULATE(SD_SIMULATE)
++    ) companion (
++        .clk(clk), .reset(!resetn),
++        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++        .buttons(buttons),
++        .sd_rstart(sd_rstart), .sd_wstart(sd_wstart), .sd_rsector(sd_rsector),
++        .sd_rbusy(sd_rbusy), .sd_rdone(sd_rdone), .sd_outen(sd_outen),
++        .sd_outaddr(sd_outaddr), .sd_outbyte(sd_outbyte), .sd_inbyte(sd_inbyte),
++        .sd_image_mounted(image_mounted), .sd_image_size(image_size),
++        .pad1(pad1), .pad2(pad2), .turbo1(turbo1), .turbo2(turbo2),
++        .set_reset(set_reset), .set_pal(set_pal), .set_turbo(set_turbo),
++        .set_autosave(set_autosave), .set_volume(set_volume),
++        .set_save_now(set_save_now), .set_screen(set_screen),
++        .osd_open(osd_open), .osd_clk(pclk), .osd_x(overlay_x), .osd_y(overlay_y),
++        .osd_enable(overlay), .osd_color(overlay_color),
++        .config_read(config_read)
++    );
++
++    // ---- cartridge and save RAM ------------------------------------------
++    wire        ld_reset, loading, ld_strobe, ld_done, ld_error;
++    wire [7:0]  ld_data;
++    wire [63:0] ld_flags;
++    wire        dma_req, dma_we, dma_ack;
++    wire [21:0] dma_addr;
++    wire [7:0]  dma_din, dma_dout;
++    wire        cart_ready, busy_loading, busy_saving, load_error;
++    wire        save_attached, save_dirty;
++    wire [63:0] mapper_flags;
++    wire        cart_ram_write;
++
++    wire sdram_busy;
++    reg  ram_ready_s, ram_ready;
++    always @(posedge clk) begin
++        ram_ready_s <= !sdram_busy;
++        ram_ready <= ram_ready_s;
++    end
++
++    media #(
++        .DEBOUNCE(DEBOUNCE), .STUCK(STUCK), .CLEAR_BYTES(CLEAR_BYTES)
++    ) media (
++        .clk(clk), .reset(!resetn), .ram_ready(ram_ready),
++        .image_mounted(image_mounted[1:0]), .image_size(image_size[31:0]),
++        .sd_rstart(sd_rstart), .sd_wstart(sd_wstart), .sd_rsector(sd_rsector),
++        .sd_rbusy(sd_rbusy), .sd_rdone(sd_rdone), .sd_outen(sd_outen),
++        .sd_outaddr(sd_outaddr), .sd_outbyte(sd_outbyte), .sd_inbyte(sd_inbyte),
++        .ld_reset(ld_reset), .loading(loading), .ld_data(ld_data),
++        .ld_strobe(ld_strobe), .ld_done(ld_done), .ld_error(ld_error),
++        .ld_flags(ld_flags),
++        .dma_req(dma_req), .dma_we(dma_we), .dma_addr(dma_addr),
++        .dma_din(dma_din), .dma_ack(dma_ack), .dma_dout(dma_dout),
++        .cart_ram_write(cart_ram_write), .cart_ready(cart_ready),
++        .mapper_flags(mapper_flags),
++        .osd_open(osd_open), .autosave(set_autosave), .save_now(set_save_now),
++        .busy_loading(busy_loading), .busy_saving(busy_saving),
++        .load_error(load_error), .save_attached(save_attached),
++        .save_dirty(save_dirty)
++    );
++
++    wire [21:0] loader_addr;
++    wire [7:0]  loader_write_data;
++    wire        loader_write;
++
++    GameLoader loader (
++        .clk(clk), .reset(!resetn | ld_reset), .downloading(loading),
++        .filetype(8'b0000_0010), .is_bios(1'b0), .invert_mirroring(1'b0),
++        .indata(ld_data), .indata_clk(ld_strobe),
++        .mem_addr(loader_addr), .mem_data(loader_write_data),
++        .mem_write(loader_write), .bios_download(), .mapper_flags(ld_flags),
++        .busy(), .done(ld_done), .error(ld_error), .rom_loaded()
++    );
++
++    // a loader write is held for two clocks, so that the memory takes it
++    reg        loader_write_mem, loader_write_r;
++    reg [7:0]  loader_write_data_mem;
++    reg [21:0] loader_addr_mem;
++    always @(posedge clk) begin
++        loader_write_r <= loader_write;
++        loader_write_mem <= loader_write || loader_write_r;
++        if (loader_write) begin
++            loader_addr_mem <= loader_addr;
++            loader_write_data_mem <= loader_write_data;
++        end
++    end
++
++    // ---- the console -----------------------------------------------------
++    wire hold = !cart_ready || set_reset;
++    reg  reset_nes;
++    reg  clkref;
++    reg [5:0] release_count;
++    // The console stays in reset for 64 clocks after it may run. In the first
++    // half no mapper is selected, which returns every mapper to its power-on
++    // state; in the second the cartridge's own mapper number is back, which
++    // the discrete mappers (0, 2, 3, 7 ...) need to set themselves up.
++    //
++    // As upstream, requests to the memory are aligned to clkref, restarted as
++    // the console leaves reset.
++    always @(posedge clk) begin
++        clkref <= !clkref;
++        if (!resetn) begin
++            reset_nes <= 1'b1;
++            release_count <= 6'd0;
++            clkref <= 1'b0;
++        end else if (hold) begin
++            reset_nes <= 1'b1;
++            release_count <= 6'd0;
++        end else if (reset_nes) begin
++            release_count <= release_count + 6'd1;
++            if (release_count == 6'd63) begin
++                reset_nes <= 1'b0;
++                clkref <= 1'b1;
++            end
++        end
++    end
++
++    // the other header bits stay: mirroring is taken from them
++    wire flush_mappers = reset_nes && !release_count[5];
++    wire [63:0] core_flags = flush_mappers ?
++        {mapper_flags[63:19], 2'b00, mapper_flags[16:8], 8'd0} : mapper_flags;
++
++    wire [15:0] sample;
++    wire [2:0]  joypad_out;
++    wire [1:0]  joypad_clock;
++    wire [4:0]  joypad1_data, joypad2_data;
++    wire [21:0] memory_addr_cpu, memory_addr_ppu;
++    wire        memory_read_cpu, memory_read_ppu;
++    wire        memory_write_cpu, memory_write_ppu;
++    wire [7:0]  memory_din_cpu, memory_din_ppu;
++    wire [7:0]  memory_dout_cpu, memory_dout_ppu;
++    wire        int_audio = 1'b1;
++    wire        ext_audio = (mapper_flags[7:0] == 8'd19) |
++                            (mapper_flags[7:0] == 8'd24) |
++                            (mapper_flags[7:0] == 8'd26);
++
++    NES nes (
++        .clk(clk), .reset_nes(reset_nes), .cold_reset(1'b0),
++        .sys_type({1'b0, set_pal}), .nes_div(),
++        .mapper_flags(core_flags),
++        .sample(sample), .color(color),
++        .joypad_out(joypad_out), .joypad_clock(joypad_clock),
++        .joypad1_data(joypad1_data), .joypad2_data(joypad2_data),
++        .fds_busy(1'b0), .fds_eject(1'b0), .diskside_req(), .diskside(2'b00),
++        .audio_channels(5'b11111),
++        .cpumem_addr(memory_addr_cpu), .cpumem_read(memory_read_cpu),
++        .cpumem_din(memory_din_cpu), .cpumem_write(memory_write_cpu),
++        .cpumem_dout(memory_dout_cpu),
++        .ppumem_addr(memory_addr_ppu), .ppumem_read(memory_read_ppu),
++        .ppumem_write(memory_write_ppu), .ppumem_din(memory_din_ppu),
++        .ppumem_dout(memory_dout_ppu),
++        .bram_addr(), .bram_din(8'h00), .bram_dout(), .bram_write(),
++        .bram_override(),
++        .cycle(cycle), .scanline(scanline),
++        .int_audio(int_audio), .ext_audio(ext_audio),
++        .apu_ce(), .gg(1'b0), .gg_code(129'd0), .gg_avail(), .gg_reset(1'b0),
++        .emphasis(), .save_written()
++    );
++
++    // cartridge RAM lives at 3C0000-3CFFFF
++    assign cart_ram_write = memory_write_cpu && !reset_nes &&
++                            memory_addr_cpu[21:16] == 6'b111100;
++
++    sdram_nes sdram (
++        .clk(fclk), .clkref(clkref), .resetn(resetn), .busy(sdram_busy),
++        .SDRAM_DQ(sdram_dq), .SDRAM_A(sdram_a), .SDRAM_BA(sdram_ba),
++        .SDRAM_nCS(sdram_cs_n), .SDRAM_nWE(sdram_we_n),
++        .SDRAM_nRAS(sdram_ras_n), .SDRAM_nCAS(sdram_cas_n),
++        .SDRAM_CKE(sdram_cke), .SDRAM_DQM(sdram_dqm),
++        // picture chip
++        .addrA(memory_addr_ppu), .weA(memory_write_ppu),
++        .dinA(memory_dout_ppu), .oeA(memory_read_ppu), .doutA(memory_din_ppu),
++        // processor, or the loader while a cartridge is being read
++        .addrB(loading ? loader_addr_mem : memory_addr_cpu),
++        .weB(loading ? loader_write_mem : memory_write_cpu),
++        .dinB(loading ? loader_write_data_mem : memory_dout_cpu),
++        .oeB(!loading & memory_read_cpu), .doutB(memory_din_cpu),
++        // cartridge RAM clearing, loading and saving
++        .dma_addr(dma_addr), .dma_din(dma_din), .dma_we(dma_we),
++        .dma_req(dma_req), .dma_ack(dma_ack), .dma_dout(dma_dout)
++    );
++
++    // ---- gamepads --------------------------------------------------------
++    wire auto_a, auto_b, auto_a2, auto_b2;
++    Autofire #(.FREQ(21_600_000)) af_a  (.clk(clk), .resetn(resetn), .btn(turbo1[0] & set_turbo), .out(auto_a));
++    Autofire #(.FREQ(21_600_000)) af_b  (.clk(clk), .resetn(resetn), .btn(turbo1[1] & set_turbo), .out(auto_b));
++    Autofire #(.FREQ(21_600_000)) af_a2 (.clk(clk), .resetn(resetn), .btn(turbo2[0] & set_turbo), .out(auto_a2));
++    Autofire #(.FREQ(21_600_000)) af_b2 (.clk(clk), .resetn(resetn), .btn(turbo2[1] & set_turbo), .out(auto_b2));
++
++    reg [7:0] joypad_bits, joypad_bits2;
++    reg [1:0] last_joypad_clock;
++    wire      joypad_strobe = joypad_out[0];
++    always @(posedge clk) begin
++        if (joypad_strobe) begin
++            joypad_bits  <= {pad1[7:2], pad1[1] | auto_b, pad1[0] | auto_a};
++            joypad_bits2 <= {pad2[7:2], pad2[1] | auto_b2, pad2[0] | auto_a2};
++        end
++        if (!joypad_clock[0] && last_joypad_clock[0])
++            joypad_bits <= {1'b1, joypad_bits[7:1]};
++        if (!joypad_clock[1] && last_joypad_clock[1])
++            joypad_bits2 <= {1'b1, joypad_bits2[7:1]};
++        last_joypad_clock <= joypad_clock;
++    end
++    assign joypad1_data = {4'b0000, joypad_bits[0]};
++    assign joypad2_data = {4'b0000, joypad_bits2[0]};
++
++    // ---- sound, state and lamps ------------------------------------------
++    always @(posedge clk) begin
++        // upstream sends sample >> 1; the volume setting shifts further
++        if (reset_nes) audio <= 16'd0;
++        else case (set_volume)
++            2'd3: audio <= {1'b0, sample[15:1]};
++            2'd2: audio <= {2'b0, sample[15:2]};
++            2'd1: audio <= {3'b0, sample[15:3]};
++            default: audio <= 16'd0;
++        endcase
++
++        status <= load_error ? 3'd3 :
++                  busy_loading ? 3'd1 :
++                  busy_saving ? 3'd4 :
++                  cart_ready ? 3'd2 : 3'd0;
++    end
++
++    // 0 companion has read the config, 1 cartridge running, 2 card busy,
++    // 3 load failed, 4 save file attached, 5 saves not yet written
++    assign leds = {save_dirty, save_attached, load_error,
++                   busy_loading | busy_saving, cart_ready, config_read};
++endmodule
+diff --git a/port/rtl/osd_u8g2_xy.v b/port/rtl/osd_u8g2_xy.v
+new file mode 100644
+index 0000000..cc3309b
+--- /dev/null
++++ b/port/rtl/osd_u8g2_xy.v
+@@ -0,0 +1,88 @@
++// The companion's overlay (SPI target 2): a 128x64 one-bit picture laid out
++// like a u8g2 display, shown as a window inside the console's own picture.
++// Written for this project; the command set is that of MiSTle's osd_u8g2.v and
++// the pixel-coordinate interface follows MiSTle-Dev/snescore's version.
++//
++//   command 1  byte: bit 0 shows or hides the overlay
++//   command 2  tile number, then bytes written from that tile on
++//
++// x/y are the position in the console picture of the pixel being drawn
++// (pixel clock domain). enable and color follow one pixel clock later.
++module osd_u8g2_xy #(
++    parameter [7:0] X0 = 8'd64,
++    parameter [7:0] Y0 = 8'd80,
++    parameter [14:0] FOREGROUND = 15'b11111_11111_11111,   // BGR 5:5:5
++    parameter [14:0] BACKGROUND = 15'b01110_00010_00010
++) (
++    input  wire        clk,
++    input  wire        reset,
++
++    input  wire        data_in_strobe,
++    input  wire        data_in_start,
++    input  wire [7:0]  data_in,
++
++    output reg         visible,      // in clk: the overlay is open
++
++    input  wire        osd_clk,
++    input  wire [7:0]  x,
++    input  wire [7:0]  y,
++    output reg         enable,
++    output wire [14:0] color
++);
++    reg [7:0] buffer [0:1023] /* synthesis syn_ramstyle="block_ram" */;
++
++    reg [9:0] data_cnt;
++    reg [7:0] command;
++    reg       first;
++
++    wire write = data_in_strobe && !data_in_start && command == 8'd2 && !first;
++
++    always @(posedge clk) begin
++        if (write) buffer[data_cnt] <= data_in;
++    end
++
++    always @(posedge clk) begin
++        if (reset) begin
++            visible <= 1'b0;
++            command <= 8'hff;
++            first <= 1'b0;
++            data_cnt <= 10'd0;
++        end else if (data_in_strobe) begin
++            if (data_in_start) begin
++                command <= data_in;
++                first <= 1'b1;
++                data_cnt <= 10'd0;
++            end else begin
++                first <= 1'b0;
++                if (command == 8'd1 && first) visible <= data_in[0];
++                if (command == 8'd2) begin
++                    if (first) data_cnt <= {data_in[6:0], 3'b000};
++                    else data_cnt <= data_cnt + 10'd1;
++                end
++            end
++        end
++    end
++
++    // pixel side
++    wire [7:0] hpix = x - X0;
++    wire [7:0] vpix = y - Y0;
++    wire       window = x >= X0 && {1'b0, x} < {1'b0, X0} + 9'd128 &&
++                        y >= Y0 && {1'b0, y} < {1'b0, Y0} + 9'd64;
++
++    reg [7:0] pixel_byte;
++    reg [2:0] pixel_bit;
++    reg       visible_s1, visible_s2;
++
++    always @(posedge osd_clk) begin
++        pixel_byte <= buffer[{vpix[5:3], hpix[6:0]}];
++    end
++
++    always @(posedge osd_clk) begin
++        visible_s1 <= visible;
++        visible_s2 <= visible_s1;
++        pixel_bit <= vpix[2:0];
++        enable <= visible_s2 && window;
++    end
++
++    assign color = pixel_byte[pixel_bit] ? FOREGROUND : BACKGROUND;
++endmodule
+diff --git a/port/rtl/sysctrl_nes.v b/port/rtl/sysctrl_nes.v
+new file mode 100644
+index 0000000..2eb9564
+--- /dev/null
++++ b/port/rtl/sysctrl_nes.v
+@@ -0,0 +1,155 @@
++// System control target (SPI target 0) of the MiSTle companion protocol for
++// the NES core. Based on this project's loader/rtl/sysctrl_loader.v (proven on
++// the board), with the settings of config/nes.xml and the S1/S2 buttons.
++//
++// Byte timing: a strobe delivers each byte after the target byte. The first has
++// data_in_start set and is the command. What is put in data_out on one strobe
++// is returned to the Pico during the following byte.
++module sysctrl_nes #(
++    parameter CONFIG_FILE = "config.hex"
++) (
++    input  wire       clk,
++    input  wire       reset,
++
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++
++    output wire       int_out_n,      // to the Pico, low = something pending
++    input  wire [7:0] int_in,         // bit 3: SD card
++    output reg  [7:0] int_ack,
++
++    input  wire [1:0] buttons,        // [0] S2 (reset), [1] S1 / menu
++
++    // settings, ids as in config/nes.xml; the values here are the XML defaults
++    output reg        set_reset,      // R: hold the console in reset
++    output reg        set_pal,        // N
++    output reg        set_swap_ab,    // B
++    output reg        set_turbo,      // U
++    output reg        set_pad_menu,   // M
++    output reg        set_autosave,   // A
++    output reg [1:0]  set_volume,     // V: 3 full ... 0 off
++    output reg        set_save_now,   // W: rising edge writes the save RAM
++    output reg [1:0]  set_screen,     // Z: picture size 0 1280x720 ... 3 800x480
++
++    output reg        config_read     // the Pico has read the core's config
++);
++    localparam CMD_STATUS = 8'd0, CMD_BUTTONS = 8'd3, CMD_SET = 8'd4,
++               CMD_IRQ_CTRL = 8'd5, CMD_IRQ_SRC = 8'd6, CMD_CONFIG = 8'd8;
++
++    // the XML the Pico reads to learn the core's name and menu, zero padded
++    reg [7:0] config_rom [0:2047];
++    initial $readmemh(CONFIG_FILE, config_rom);
++
++    reg [10:0] rom_addr;
++    reg [7:0]  rom_data;
++    always @(posedge clk) rom_data <= config_rom[rom_addr];
++
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] id;
++    reg       coldboot;       // set until the Pico has seen this fresh core
++    reg       sys_int;
++
++    reg [1:0] buttons_d, buttons_d2, buttons_seen;
++    reg       buttons_irq_enable;
++
++    assign int_out_n = !(int_in != 8'h00 || sys_int);
++
++    always @(posedge clk) begin
++        buttons_d <= buttons;
++        buttons_d2 <= buttons_d;
++        if (reset) begin
++            command <= 8'hff;
++            state <= 4'd0;
++            id <= 8'h00;
++            data_out <= 8'h00;
++            int_ack <= 8'h00;
++            coldboot <= 1'b1;
++            sys_int <= 1'b1;      // announce the power-on
++            config_read <= 1'b0;
++            rom_addr <= 11'd0;
++            buttons_irq_enable <= 1'b1;
++            buttons_seen <= 2'b00;
++            set_reset <= 1'b1;    // in reset until the Pico says otherwise
++            set_pal <= 1'b0;
++            set_swap_ab <= 1'b0;
++            set_turbo <= 1'b1;
++            set_pad_menu <= 1'b1;
++            set_autosave <= 1'b1;
++            set_volume <= 2'd3;
++            set_save_now <= 1'b0;
++            set_screen <= 2'd0;
++        end else begin
++            int_ack <= 8'h00;
++            if (int_ack[0]) sys_int <= 1'b0;
++
++            // a change of the buttons raises the interrupt once; the next one
++            // waits until the Pico has read them
++            if (buttons_irq_enable && buttons_d2 != buttons_seen) begin
++                sys_int <= 1'b1;
++                buttons_seen <= buttons_d2;
++                buttons_irq_enable <= 1'b0;
++            end
++
++            if (data_in_strobe) begin
++                if (data_in_start) begin
++                    command <= data_in;
++                    state <= 4'd0;
++                    rom_addr <= 11'd0;
++                    data_out <= 8'h00;
++                end else begin
++                    if (state != 4'd15) state <= state + 4'd1;
++                    data_out <= 8'h00;
++                    case (command)
++                        CMD_STATUS: begin
++                            // magic bytes, then core id 0 (generic core)
++                            if (state == 4'd0) data_out <= 8'h5c;
++                            if (state == 4'd1) data_out <= 8'h42;
++                        end
++                        CMD_BUTTONS: begin
++                            data_out <= {6'd0, buttons_d2};
++                            if (state == 4'd0) begin
++                                buttons_seen <= buttons_d2;
++                                buttons_irq_enable <= 1'b1;
++                            end
++                        end
++                        CMD_SET: begin
++                            if (state == 4'd0) id <= data_in;
++                            if (state == 4'd1) begin
++                                case (id)
++                                    "R": set_reset    <= data_in[0];
++                                    "N": set_pal      <= data_in[0];
++                                    "B": set_swap_ab  <= data_in[0];
++                                    "U": set_turbo    <= data_in[0];
++                                    "M": set_pad_menu <= data_in[0];
++                                    "A": set_autosave <= data_in[0];
++                                    "V": set_volume   <= data_in[1:0];
++                                    "W": set_save_now <= data_in[0];
++                                    "Z": set_screen   <= data_in[1:0];
++                                    default: ;
++                                endcase
++                            end
++                        end
++                        CMD_IRQ_CTRL: begin
++                            if (state == 4'd0) int_ack <= data_in;
++                            data_out <= {int_in[7:1], sys_int};
++                        end
++                        CMD_IRQ_SRC: begin
++                            // bit 0: cold boot, bit 2: buttons changed
++                            data_out <= {5'd0, !buttons_irq_enable, 1'b0, coldboot};
++                            if (state == 4'd0) coldboot <= 1'b0;
++                        end
++                        CMD_CONFIG: begin
++                            data_out <= rom_data;
++                            rom_addr <= rom_addr + 11'd1;
++                            config_read <= 1'b1;
++                        end
++                        default: ;
++                    endcase
++                end
++            end
++        end
++    end
++endmodule
+diff --git a/port/rtl/top.sv b/port/rtl/top.sv
+new file mode 100644
+index 0000000..d9a2513
+--- /dev/null
++++ b/port/rtl/top.sv
+@@ -0,0 +1,109 @@
++// NES core for the Tang Nano 20K with a MiSTle FPGA Companion.
++// The only file here with Gowin primitives (through NESTang's PLLs and
++// nes2hdmi); everything else is in nes_system.v.
++module top (
++    input  wire sys_clk,            // 27 MHz crystal
++    input  wire s1,                 // button S1 (pin 88), high when pressed
++    input  wire s2,                 // button S2 (pin 87)
++
++    // companion (Pico)
++    input  wire spi_csn,
++    input  wire spi_sck,
++    input  wire spi_mosi,
++    output wire spi_miso,
++    output wire spi_irqn,
++
++    // SD card
++    output wire       sd_clk,
++    inout  wire       sd_cmd,
++    inout  wire [3:0] sd_dat,
++
++    // SDRAM inside the FPGA package; Gowin connects these by name
++    output wire        O_sdram_clk,
++    output wire        O_sdram_cke,
++    output wire        O_sdram_cs_n,
++    output wire        O_sdram_cas_n,
++    output wire        O_sdram_ras_n,
++    output wire        O_sdram_wen_n,
++    inout  wire [31:0] IO_sdram_dq,
++    output wire [10:0] O_sdram_addr,
++    output wire [1:0]  O_sdram_ba,
++    output wire [3:0]  O_sdram_dqm,
++
++    output wire [5:0] leds_n,
++
++    // HDMI
++    output wire       tmds_clk_n,
++    output wire       tmds_clk_p,
++    output wire [2:0] tmds_d_n,
++    output wire [2:0] tmds_d_p
++);
++    wire clk;       // 21.6 MHz: console and companion
++    wire fclk;      // 64.8 MHz: SDRAM
++    wire hclk;      // 74.25 MHz: 720p pixels
++    wire hclk5;     // 371.25 MHz
++    wire lock_nes, lock_hdmi;
++
++    gowin_pll_nes pll_nes (
++        .clkin(sys_clk), .clkoutd3(clk), .clkout(fclk), .clkoutp(O_sdram_clk),
++        .lock(lock_nes)
++    );
++    gowin_pll_hdmi pll_hdmi (.clkin(sys_clk), .clkout(hclk5), .lock(lock_hdmi));
++
++    // reset until both PLLs have locked and 4096 clocks more
++    reg        resetn = 1'b0;
++    reg [11:0] reset_cnt = 12'hfff;
++    always @(posedge clk) begin
++        if (!lock_nes || !lock_hdmi) begin
++            reset_cnt <= 12'hfff;
++            resetn <= 1'b0;
++        end else if (reset_cnt != 12'd0)
++            reset_cnt <= reset_cnt - 12'd1;
++        else
++            resetn <= 1'b1;
++    end
++
++    CLKDIV #(.DIV_MODE(5)) div5 (
++        .CLKOUT(hclk), .HCLKIN(hclk5), .RESETN(resetn), .CALIB(1'b0)
++    );
++
++    wire [5:0]  color;
++    wire [8:0]  cycle, scanline;
++    wire [15:0] audio;
++    wire [2:0]  status;
++    wire [1:0]  screen;
++    wire        overlay;
++    wire [7:0]  overlay_x, overlay_y;
++    wire [14:0] overlay_color;
++    wire [5:0]  leds;
++    assign leds_n = ~leds;
++
++    nes_system #(.CONFIG_FILE("../gen/config.hex")) system (
++        .clk(clk), .fclk(fclk), .resetn(resetn),
++        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++        .sdram_dq(IO_sdram_dq), .sdram_a(O_sdram_addr), .sdram_dqm(O_sdram_dqm),
++        .sdram_ba(O_sdram_ba), .sdram_cs_n(O_sdram_cs_n),
++        .sdram_we_n(O_sdram_wen_n), .sdram_ras_n(O_sdram_ras_n),
++        .sdram_cas_n(O_sdram_cas_n), .sdram_cke(O_sdram_cke),
++        // as in MiSTle's cores: S1 opens the overlay, S2 held 2 s restarts the Pico
++        .buttons({s1, s2}),
++        .color(color), .cycle(cycle), .scanline(scanline), .audio(audio),
++        .status(status), .screen(screen),
++        .pclk(hclk), .overlay_x(overlay_x), .overlay_y(overlay_y),
++        .overlay(overlay), .overlay_color(overlay_color),
++        .leds(leds)
++    );
++
++    nes2hdmi hdmi_out (
++        .clk(clk), .resetn(resetn),
++        .color(color), .cycle(cycle), .scanline(scanline), .sample(audio),
++        .aspect_8x7(1'b0), .status(status), .screen(screen),
++        .overlay(overlay), .overlay_x(overlay_x), .overlay_y(overlay_y),
++        .overlay_color(overlay_color),
++        .clk_pixel(hclk), .clk_5x_pixel(hclk5),
++        .tmds_clk_n(tmds_clk_n), .tmds_clk_p(tmds_clk_p),
++        .tmds_d_n(tmds_d_n), .tmds_d_p(tmds_d_p)
++    );
++endmodule
+diff --git a/port/scripts/check_memories.py b/port/scripts/check_memories.py
+new file mode 100644
+index 0000000..ef9a8d2
+--- /dev/null
++++ b/port/scripts/check_memories.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++"""Fails unless the bitstream's block RAM holds the core's configuration and
++the start-up picture: Gowin only warns when a memory file is missing, and
++builds a core that cannot be seen by the Pico.
++
++After the logic frames come the block RAM frames, 430 bytes each: six 0xff,
++the data, a two byte checksum. One block is 128 such frames in a row ... which
++this script does not assume: it adds up the set bits of every block RAM frame
++and compares with what the memory files and the core's constant tables hold.
++
++    check_memories.py nes.bin config.hex background.txt
++"""
++import re
++import sys
++
++stream = open(sys.argv[1], "rb").read()
++config = bytes(int(line, 16) for line in open(sys.argv[2]).read().split())
++picture = [int(line, 2) for line in open(sys.argv[3]).read().split()]
++
++
++def bits(values):
++    return sum(bin(v).count("1") for v in values)
++
++
++SYNC, FRAME = b"\xff" * 6, 430
++start = None
++for match in re.finditer(SYNC, stream):
++    at = match.start()
++    if at > 400000 and stream[at + FRAME:at + FRAME + 6] == SYNC:
++        start = at
++        break
++if start is None:
++    sys.exit("check_memories: no block RAM frames found in the bitstream")
++counts = [bits(stream[at + 6:at + FRAME - 2])
++          for at in range(start, len(stream) - FRAME, FRAME)
++          if stream[at:at + 6] == SYNC and stream[at + FRAME:at + FRAME + 6] == SYNC]
++found = sum(counts)
++wanted = bits(config) + bits(picture)
++print(f"block RAM frames: {len(counts)}, set bits {found}; "
++      f"configuration {bits(config)} + start-up picture {bits(picture)} = {wanted}")
++if found < wanted:
++    sys.exit("check_memories: the configuration or the picture is missing")
+diff --git a/port/scripts/check_timing.py b/port/scripts/check_timing.py
+new file mode 100644
+index 0000000..96d6695
+--- /dev/null
++++ b/port/scripts/check_timing.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Prints Gowin's clock speeds and fails if any timing path is violated.
++check_timing.py impl/pnr/loader_tr_content.html"""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
++         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
++        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
++
++violations = {}
++for cells in rows:
++    # clock speeds: number, clock name, constraint, actual, levels, entity
++    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
++        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
++    for kind in ("Setup", "Hold"):
++        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
++            violations[kind.lower()] = int(cells[1])
++if len(violations) != 2:
++    sys.exit("timing report not understood")
++print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
++sys.exit(1 if any(violations.values()) else 0)
+diff --git a/port/scripts/fetch.sh b/port/scripts/fetch.sh
+new file mode 100755
+index 0000000..8418530
+--- /dev/null
++++ b/port/scripts/fetch.sh
+@@ -0,0 +1,37 @@
++#!/bin/sh
++# Gets the sources this core is built from, at pinned commits:
++#   upstream/           nand2mario/nestang           (GPL-3.0)
++#   ../atarist/upstream    MiSTle-Dev/MiSTeryNano       (sector buffer block RAM)
++#   ../amiga500/upstream   MiSTle-Dev/NanoMig           (SPI receiver, SD card)
++# The two MiSTle trees are this project's submodules; if they are not there
++# (a copy of this folder on its own) they are cloned into third_party/ instead.
++set -e
++cd "$(dirname "$0")/.."
++
++NESTANG=5b24a710b176fc33575cb7a69d3afabad92f1f7d
++MISTERYNANO=6c641e48691e21371f2e514087345b56ba7c8ce4
++NANOMIG=55628ba7a0ad6c30bd726a732319fb60f2f774ea
++
++get() {     # directory url commit
++    if [ ! -d "$1/.git" ] && [ ! -f "$1/.git" ]; then
++        git clone -q --filter=blob:limit=300k "$2" "$1"
++    fi
++    if [ "$(git -C "$1" rev-parse HEAD)" != "$3" ]; then
++        git -C "$1" checkout -q "$3"
++    fi
++}
++
++get upstream https://github.com/nand2mario/nestang.git $NESTANG
++
++for pair in "MiSTeryNano $MISTERYNANO" "NanoMig $NANOMIG"; do
++    set -- $pair
++    case $1 in MiSTeryNano) tree=../atarist/upstream;; *) tree=../amiga500/upstream;; esac
++    if [ -d "$tree/src" ]; then
++        have=$(git -C "$tree" rev-parse HEAD 2>/dev/null || echo unknown)
++        [ "$have" = "$2" ] || echo "note: $tree is at $have, this core was tested with $2" >&2
++    else
++        mkdir -p third_party
++        get "third_party/$1" "https://github.com/MiSTle-Dev/$1.git" "$2"
++    fi
++done
++echo "sources present"
+diff --git a/port/scripts/make_background.py b/port/scripts/make_background.py
+new file mode 100644
+index 0000000..8f7f1ee
+--- /dev/null
++++ b/port/scripts/make_background.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++"""The picture shown until a cartridge is loaded: 256x240 NES palette indexes,
++one per line in binary, for $readmemb in nes2hdmi.sv. Lines 8..231 are visible.
++
++Font: the public domain "font8x8" shapes, bit 0 leftmost.
++
++Usage: make_background.py out.txt
++"""
++import sys
++
++FONT = {
++    ' ': "0000000000000000", '-': "0000003f00000000", '.': "00000000000c0c00",
++    ':': "000c0c00000c0c00", '+': "000c0c3f0c0c0000", '/': "6030180c06030100",
++    '0': "3e63737b6f673e00", '1': "0c0e0c0c0c0c3f00", '2': "1e33301c06333f00",
++    '3': "1e33301c30331e00", '4': "383c36337f307800", '5': "3f031f3030331e00",
++    '6': "1c06031f33331e00", '7': "3f3330180c0c0c00", '8': "1e33331e33331e00",
++    '9': "1e33333e30180e00",
++    'A': "0c1e33333f333300", 'B': "3f66663e66663f00", 'C': "3c66030303663c00",
++    'D': "1f36666666361f00", 'E': "7f46161e16467f00", 'F': "7f46161e16060f00",
++    'G': "3c66030373667c00", 'H': "3333333f33333300", 'I': "1e0c0c0c0c0c1e00",
++    'J': "7830303033331e00", 'K': "6766361e36666700", 'L': "0f06060646667f00",
++    'M': "63777f7f6b636300", 'N': "63676f7b73636300", 'O': "1c36636363361c00",
++    'P': "3f66663e06060f00", 'Q': "1e3333333b1e3800", 'R': "3f66663e36666700",
++    'S': "1e33070e38331e00", 'T': "3f2d0c0c0c0c1e00", 'U': "3333333333333f00",
++    'V': "33333333331e0c00", 'W': "6363636b7f776300", 'X': "6363361c1c366300",
++    'Y': "3333331e0c0c1e00", 'Z': "7f6331184c667f00",
++}
++BACK, WHITE, BLUE, GREY, RED = 0x0f, 0x30, 0x12, 0x00, 0x16
++
++picture = [BACK] * (256 * 240)
++
++
++def text(line, string, colour, scale=1):
++    y = 8 + line
++    x = (256 - 8 * scale * len(string)) // 2
++    for char in string.upper():
++        rows = bytes.fromhex(FONT[char])
++        for dy in range(8 * scale):
++            for dx in range(8 * scale):
++                if rows[dy // scale] >> (dx // scale) & 1:
++                    picture[(y + dy) * 256 + x + dx] = colour
++        x += 8 * scale
++
++
++for bar, colour in enumerate([0x16, 0x27, 0x28, 0x1a, 0x12, 0x14]):
++    for y in range(8 + 30 + bar * 3, 8 + 33 + bar * 3):
++        for x in range(48, 208):
++            picture[y * 256 + x] = colour
++
++text(60, "NES", WHITE, 4)
++text(104, "FOR THE FPGA COMPANION", GREY)
++text(136, "F12 OR SELECT+START", WHITE)
++text(150, "CHOOSE A CARTRIDGE", WHITE)
++text(182, "BORDER: BLUE LOADING", BLUE)
++text(194, "RED LOAD FAILED  ", RED)
++text(206, "GREEN WRITING SAVE", 0x1a)
++
++with open(sys.argv[1], "w") as f:
++    f.write("".join(f"{p:06b}\n" for p in picture))
+diff --git a/port/scripts/make_config.py b/port/scripts/make_config.py
+new file mode 100644
+index 0000000..48ddb24
+--- /dev/null
++++ b/port/scripts/make_config.py
+@@ -0,0 +1,19 @@
++#!/usr/bin/env python3
++"""config/nes.xml -> config.hex (2048 bytes, zero padded) for sysctrl_nes.
++
++The Pico accepts plain XML when it starts with '<' and is between 100 and 8191
++bytes long, ending at the first zero byte. Comments are not sent.
++
++Usage: make_config.py nes.xml config.hex
++"""
++import sys
++import xml.dom.minidom
++
++data = open(sys.argv[1], "rb").read()
++xml.dom.minidom.parseString(data)                 # at least well formed
++# indentation costs ROM and SPI time, and means nothing
++data = b"".join(line.strip() + b"\n" for line in data.splitlines() if line.strip())
++if not data.startswith(b"<") or not 100 <= len(data) < 2048 or b"\0" in data:
++    sys.exit(f"{sys.argv[1]} must start with '<' and be 100..2047 bytes, is {len(data)}")
++open(sys.argv[2], "w").write("".join(f"{b:02x}\n" for b in data.ljust(2048, b"\0")))
++print(f"{sys.argv[2]}: {len(data)} bytes of XML")
+diff --git a/port/scripts/make_patches.sh b/port/scripts/make_patches.sh
+new file mode 100755
+index 0000000..947f6c5
+--- /dev/null
++++ b/port/scripts/make_patches.sh
+@@ -0,0 +1,16 @@
++#!/bin/sh
++# Writes patches/: the difference between upstream and work/src, one file each.
++set -e
++cd "$(dirname "$0")/.."
++rm -rf patches
++mkdir -p patches
++(cd work/src && find . -type f ! -name background.txt | sed 's|^\./||' | LC_ALL=C sort) |
++while read -r f; do
++    [ -f "upstream/src/$f" ] || { echo "work/src/$f is not an upstream file" >&2; exit 1; }
++    if ! cmp -s "upstream/src/$f" "work/src/$f"; then
++        name=$(echo "$f" | tr '/' '_')
++        diff -u --label "a/src/$f" --label "b/src/$f" "upstream/src/$f" "work/src/$f" \
++            > "patches/$name.patch" || [ $? -eq 1 ]
++        echo "patches/$name.patch"
++    fi
++done
+diff --git a/port/scripts/prepare_work.sh b/port/scripts/prepare_work.sh
+new file mode 100755
+index 0000000..751bf1b
+--- /dev/null
++++ b/port/scripts/prepare_work.sh
+@@ -0,0 +1,38 @@
++#!/bin/sh
++# Rebuilds work/ and gen/ from nothing: the upstream files this core uses, our
++# patches to them, the MiSTle modules, and the generated memory contents.
++# work/ is disposable. To change an upstream file: edit it in work/src, then
++# run scripts/make_patches.sh.
++set -e
++cd "$(dirname "$0")/.."
++[ -d upstream/src ] || scripts/fetch.sh
++
++UPSTREAM_FILES="nes.v cart.sv ppu.v apu.v compat.v dpram.v EEPROM_24C0x.sv
++game_loader.v autofire.v sdram_nes.v nes2hdmi.sv
++t65/T65.v t65/T65_ALU.v t65/T65_MCode.v t65/T65_Pack.v
++pllr/gowin_pll_nes.v pllr/gowin_pll_hdmi.v"
++
++rm -rf work gen
++mkdir -p work/src/t65 work/src/pllr work/third_party gen
++for f in $UPSTREAM_FILES; do cp "upstream/src/$f" "work/src/$f"; done
++cp -R upstream/src/mappers upstream/src/hdmi2 work/src/
++
++for p in patches/*.patch; do
++    patch -s -p1 -d work < "$p" || { echo "patch $p does not apply" >&2; exit 1; }
++done
++
++third() {   # tree
++    case $1 in MiSTeryNano) tree=../atarist/upstream;; *) tree=../amiga500/upstream;; esac
++    if [ -d "$tree/src" ]; then echo "$tree"; else echo "third_party/$1"; fi
++}
++M=$(third MiSTeryNano); G=$(third NanoMig)
++cp "$M/src/tang/nano20k/gowin_dpb/sector_dpram.v" work/third_party/
++# NanoMig's SPI receiver tolerates an earlier chip deselect at a 21 MHz core
++# clock than MiSTeryNano's does (porting notes, trap T2)
++cp "$G/src/misc/mcu_spi.v" "$G/src/misc/sd_card.v" "$G/src/misc/sd_rw.v" \
++    "$G/src/misc/sdcmd_ctrl.v" work/third_party/
++chmod -R u+w work
++
++python3 scripts/make_config.py config/nes.xml gen/config.hex
++python3 scripts/make_background.py work/src/background.txt
++echo "work/ and gen/ ready"
+diff --git a/port/testroms/asm6502.py b/port/testroms/asm6502.py
+new file mode 100644
+index 0000000..c5aefd8
+--- /dev/null
++++ b/port/testroms/asm6502.py
+@@ -0,0 +1,173 @@
++#!/usr/bin/env python3
++"""A small two pass 6502 assembler, enough for this project's test cartridges.
++
++    name = expression          constant (zero page addresses must be defined
++                               this way, before they are used)
++    label:                     label
++    .org e   .byte e,...   .word e,...   .text "..."   .res n[,v]
++    expressions: $hex %bin decimal 'c' names + - * & | ^ and unary < >
++"""
++import re
++
++OPS = {
++    "ADC": dict(imm=0x69, zp=0x65, zpx=0x75, abs=0x6D, absx=0x7D, absy=0x79, indx=0x61, indy=0x71),
++    "AND": dict(imm=0x29, zp=0x25, zpx=0x35, abs=0x2D, absx=0x3D, absy=0x39, indx=0x21, indy=0x31),
++    "ASL": dict(acc=0x0A, zp=0x06, zpx=0x16, abs=0x0E, absx=0x1E),
++    "BIT": dict(zp=0x24, abs=0x2C),
++    "CMP": dict(imm=0xC9, zp=0xC5, zpx=0xD5, abs=0xCD, absx=0xDD, absy=0xD9, indx=0xC1, indy=0xD1),
++    "CPX": dict(imm=0xE0, zp=0xE4, abs=0xEC),
++    "CPY": dict(imm=0xC0, zp=0xC4, abs=0xCC),
++    "DEC": dict(zp=0xC6, zpx=0xD6, abs=0xCE, absx=0xDE),
++    "EOR": dict(imm=0x49, zp=0x45, zpx=0x55, abs=0x4D, absx=0x5D, absy=0x59, indx=0x41, indy=0x51),
++    "INC": dict(zp=0xE6, zpx=0xF6, abs=0xEE, absx=0xFE),
++    "JMP": dict(abs=0x4C, ind=0x6C),
++    "JSR": dict(abs=0x20),
++    "LDA": dict(imm=0xA9, zp=0xA5, zpx=0xB5, abs=0xAD, absx=0xBD, absy=0xB9, indx=0xA1, indy=0xB1),
++    "LDX": dict(imm=0xA2, zp=0xA6, zpy=0xB6, abs=0xAE, absy=0xBE),
++    "LDY": dict(imm=0xA0, zp=0xA4, zpx=0xB4, abs=0xAC, absx=0xBC),
++    "LSR": dict(acc=0x4A, zp=0x46, zpx=0x56, abs=0x4E, absx=0x5E),
++    "ORA": dict(imm=0x09, zp=0x05, zpx=0x15, abs=0x0D, absx=0x1D, absy=0x19, indx=0x01, indy=0x11),
++    "ROL": dict(acc=0x2A, zp=0x26, zpx=0x36, abs=0x2E, absx=0x3E),
++    "ROR": dict(acc=0x6A, zp=0x66, zpx=0x76, abs=0x6E, absx=0x7E),
++    "SBC": dict(imm=0xE9, zp=0xE5, zpx=0xF5, abs=0xED, absx=0xFD, absy=0xF9, indx=0xE1, indy=0xF1),
++    "STA": dict(zp=0x85, zpx=0x95, abs=0x8D, absx=0x9D, absy=0x99, indx=0x81, indy=0x91),
++    "STX": dict(zp=0x86, zpy=0x96, abs=0x8E),
++    "STY": dict(zp=0x84, zpx=0x94, abs=0x8C),
++}
++IMPLIED = dict(BRK=0x00, CLC=0x18, CLD=0xD8, CLI=0x58, CLV=0xB8, DEX=0xCA, DEY=0x88,
++               INX=0xE8, INY=0xC8, NOP=0xEA, PHA=0x48, PHP=0x08, PLA=0x68, PLP=0x28,
++               RTI=0x40, RTS=0x60, SEC=0x38, SED=0xF8, SEI=0x78, TAX=0xAA, TAY=0xA8,
++               TSX=0xBA, TXA=0x8A, TXS=0x9A, TYA=0x98)
++BRANCH = dict(BPL=0x10, BMI=0x30, BVC=0x50, BVS=0x70, BCC=0x90, BCS=0xB0, BNE=0xD0, BEQ=0xF0)
++
++
++class AsmError(Exception):
++    pass
++
++
++def evaluate(text, symbols, final):
++    text = text.strip()
++    if text.startswith("<"):
++        return evaluate(text[1:], symbols, final) & 0xFF
++    if text.startswith(">"):
++        return evaluate(text[1:], symbols, final) >> 8 & 0xFF
++
++    def token(m):
++        t = m.group(0)
++        if t.startswith("$"):
++            return str(int(t[1:], 16))
++        if t.startswith("%"):
++            return str(int(t[1:], 2))
++        if t.startswith("'"):
++            return str(ord(t[1]))
++        if t[0].isdigit():
++            return t
++        if t in symbols:
++            return str(symbols[t])
++        if final:
++            raise AsmError(f"unknown name {t}")
++        return "0"
++    python = re.sub(r"\$[0-9A-Fa-f]+|%[01]+|'.'|[A-Za-z_]\w*|\d+", token, text)
++    if not re.fullmatch(r"[\d\s+\-*&|^()]+", python):
++        raise AsmError(f"bad expression {text!r}")
++    return eval(python, {"__builtins__": {}})
++
++
++def split_args(text):
++    return [a for a in re.findall(r'"[^"]*"|\'.\'|[^,]+', text)]
++
++
++def assemble(source, origin=0):
++    """Returns {address: byte} and the symbols."""
++    symbols = {}
++    sizes = {}                       # line number -> instruction mode, from pass 1
++    for final in (False, True):
++        memory = {}
++        pc = origin
++        for number, raw in enumerate(source.split("\n"), 1):
++            line = re.sub(r';(?=(?:[^"]*"[^"]*")*[^"]*$).*', "", raw).strip()
++            try:
++                m = re.match(r"^([A-Za-z_]\w*):\s*(.*)$", line)
++                if m:
++                    if not final and m.group(1) in symbols:
++                        raise AsmError(f"label {m.group(1)} twice")
++                    symbols[m.group(1)] = pc
++                    line = m.group(2)
++                if not line:
++                    continue
++                m = re.match(r"^([A-Za-z_]\w*)\s*=\s*(.+)$", line)
++                if m:
++                    symbols[m.group(1)] = evaluate(m.group(2), symbols, final)
++                    continue
++                word, _, rest = line.partition(" ")
++                word, rest = word.upper(), rest.strip()
++                out = None
++                if word == ".ORG":
++                    pc = evaluate(rest, symbols, True)
++                    continue
++                if word == ".BYTE":
++                    out = [evaluate(a, symbols, final) & 0xFF for a in split_args(rest)]
++                elif word == ".WORD":
++                    out = []
++                    for a in split_args(rest):
++                        v = evaluate(a, symbols, final)
++                        out += [v & 0xFF, v >> 8 & 0xFF]
++                elif word == ".TEXT":
++                    out = list(rest.strip().strip('"').encode("ascii"))
++                elif word == ".RES":
++                    a = split_args(rest)
++                    fill = evaluate(a[1], symbols, True) if len(a) > 1 else 0
++                    out = [fill] * evaluate(a[0], symbols, True)
++                elif word in IMPLIED and not rest:
++                    out = [IMPLIED[word]]
++                elif word in BRANCH:
++                    target = evaluate(rest, symbols, final)
++                    offset = target - (pc + 2)
++                    if final and not -128 <= offset <= 127:
++                        raise AsmError(f"branch too far ({offset})")
++                    out = [BRANCH[word], offset & 0xFF]
++                elif word in OPS:
++                    table = OPS[word]
++                    compact = rest.replace(" ", "")
++                    mode, expr = None, None
++                    if compact in ("", "A", "a"):
++                        mode = "acc"
++                    elif compact.startswith("#"):
++                        mode, expr = "imm", rest[1:]
++                    elif re.fullmatch(r"\(.*,[Xx]\)", compact):
++                        mode, expr = "indx", compact[1:-3]
++                    elif re.fullmatch(r"\(.*\),[Yy]", compact):
++                        mode, expr = "indy", compact[1:-3]
++                    elif word == "JMP" and re.fullmatch(r"\(.*\)", compact):
++                        mode, expr = "ind", compact[1:-1]
++                    else:
++                        index = ""
++                        if re.search(r",[XxYy]$", compact):
++                            index, compact = compact[-1].lower(), compact[:-2]
++                        expr = compact
++                        if not final:
++                            names = re.findall(r"(?<![$\w])[A-Za-z_]\w*", expr)
++                            known = all(n in symbols for n in names)
++                            value = evaluate(expr, symbols, False)
++                            zp = known and value < 0x100 and "zp" + index in table
++                            sizes[number] = ("zp" if zp else "abs") + index
++                        mode = sizes[number]
++                    if mode not in table:
++                        raise AsmError(f"{word} has no mode {mode}")
++                    out = [table[mode]]
++                    if mode != "acc":
++                        value = evaluate(expr, symbols, final)
++                        out.append(value & 0xFF)
++                        if mode in ("abs", "absx", "absy", "ind"):
++                            out.append(value >> 8 & 0xFF)
++                else:
++                    raise AsmError(f"unknown instruction {word}")
++                for byte in out:
++                    if final:
++                        if pc in memory:
++                            raise AsmError(f"address ${pc:04x} used twice")
++                        memory[pc] = byte
++                    pc += 1
++            except AsmError as e:
++                raise AsmError(f"line {number}: {e}: {raw.strip()}") from None
++    return memory, symbols
+diff --git a/port/testroms/build.py b/port/testroms/build.py
+new file mode 100644
+index 0000000..24872a8
+--- /dev/null
++++ b/port/testroms/build.py
+@@ -0,0 +1,323 @@
++#!/usr/bin/env python3
++"""Builds the test cartridges from nescheck.s. Written for this project;
++the program, the cartridges and this script are public domain (CC0). The font
++is the public domain "font8x8".
++
++    build.py [outdir]      writes the .nes files (and blank .sav files)
++"""
++import pathlib
++import sys
++
++here = pathlib.Path(__file__).resolve().parent
++sys.path.insert(0, str(here))
++sys.path.insert(0, str(here.parent / "scripts"))
++from asm6502 import assemble  # noqa: E402
++
++FONT = {}
++exec((here.parent / "scripts" / "make_background.py").read_text()
++     .split("BACK, WHITE")[0].split("import sys")[1], FONT)
++FONT = FONT["FONT"]
++
++# the picture chip's control value, and for mappers without a line counter
++PLAIN = """
++CTRL    = $80
++mapper_frame:
++        RTS
++irq:    RTI
++"""
++
++# MMC3 counts picture lines: ask for one interrupt 100 lines into each frame
++# and show whether exactly one arrived. The sprite patterns are put at $1000 so
++# that address line 12 rises once a line, as the counter needs.
++MMC3_LINES = """
++CTRL    = $88
++irq:
++        PHA
++        STA $E000           ; off, and acknowledged
++        INC irqs
++        PLA
++        RTI
++mapper_frame:
++        LDA irqs
++        STA report+9
++        LDA #$23
++        STA PPUADDR
++        LDA #$24
++        STA PPUADDR
++        LDX #0
++        LDA irqs
++        CMP #1
++        BEQ mf1
++        LDX #16
++mf1:    LDY #16
++mf2:    LDA linetexts,X
++        STA PPUDATA
++        INX
++        DEY
++        BNE mf2
++        LDA #0
++        STA irqs
++        LDA #100
++        STA $C000
++        STA $C001
++        STA $E001
++        RTS
++linetexts:
++        .text "LINE IRQ: GOOD  "
++        .text "LINE IRQ: NONE  "
++"""
++
++MAPPER_CODE = {
++    0: PLAIN + """
++mapper_init:
++        RTS
++bank_check:
++        LDA #0
++        STA bankst
++        STA report+6
++        RTS
++""",
++    1: PLAIN + """
++; MMC1: five one bit writes per register
++mmc1_ctl:
++        STA $8000
++        LSR
++        STA $8000
++        LSR
++        STA $8000
++        LSR
++        STA $8000
++        LSR
++        STA $8000
++        RTS
++mmc1_prg:
++        STA $E000
++        LSR
++        STA $E000
++        LSR
++        STA $E000
++        LSR
++        STA $E000
++        LSR
++        STA $E000
++        RTS
++mapper_init:
++        LDA #$80
++        STA $8000           ; reset the shift register
++        LDA #$0E            ; vertical mirroring, last bank fixed, 8K CHR
++        JSR mmc1_ctl
++        RTS
++bank_check:
++        LDX #0
++        LDA #1
++        STA bankst
++mb1:    LDA bankorder,X
++        BMI mb_end
++        STA tmp
++        JSR mmc1_prg
++        LDA $8000
++        CMP tmp
++        BEQ mb2
++        LDA #2
++        STA bankst
++mb2:    INX
++        BNE mb1
++mb_end: LDA bankst
++        STA report+6
++        RTS
++bankorder: .byte 2, 0, 1, 2, 0, $FF
++""",
++    4: MMC3_LINES + """
++mapper_init:
++        LDA #0
++        STA $E000           ; no interrupts
++        STA $A000           ; vertical mirroring
++        LDA #$80
++        STA $A001           ; cartridge RAM on
++        CLI                 ; the line counter's interrupt is used
++        RTS
++bank_check:
++        LDX #0
++        LDA #1
++        STA bankst
++mb1:    LDA bankorder,X
++        BMI mb_end
++        STA tmp
++        LDA #6
++        STA $8000
++        LDA tmp
++        STA $8001
++        LDA $8000
++        CMP tmp
++        BEQ mb2
++        LDA #2
++        STA bankst
++mb2:    INX
++        BNE mb1
++mb_end: LDA bankst
++        STA report+6
++        RTS
++bankorder: .byte 5, 0, 3, 1, 4, 2, $FF
++""",
++    2: PLAIN + """
++; UxROM: write the 16 KB bank number
++mapper_init:
++        RTS
++bank_check:
++        LDX #0
++        LDA #1
++        STA bankst
++mb1:    LDA bankorder,X
++        BMI mb_end
++        STA tmp
++        TAY
++        STA banktable,Y     ; the ROM holds the same value there
++        LDA $8000
++        CMP tmp
++        BEQ mb2
++        LDA #2
++        STA bankst
++mb2:    INX
++        BNE mb1
++mb_end: LDA bankst
++        STA report+6
++        RTS
++bankorder: .byte 2, 0, 1, 2, 0, $FF
++banktable: .byte 0, 1, 2, 3
++""",
++    3: PLAIN + """
++; CNROM: switch picture ROM banks, and read a marker back through the picture
++; chip. These boards have bus conflicts: the byte written must be in ROM there.
++mapper_init:
++        RTS
++bank_check:
++        LDA #1
++        STA bankst
++        LDX #1
++        JSR chr_try
++        LDX #0
++        JSR chr_try
++        LDX #1
++        JSR chr_try
++        LDX #0
++        JSR chr_try
++        LDA bankst
++        STA report+6
++        RTS
++chr_try:
++        LDA banktable,X
++        STA banktable,X
++        LDA #$1F
++        STA PPUADDR
++        LDA #$F0
++        STA PPUADDR
++        LDA PPUDATA         ; the first read is the old buffer
++        LDA PPUDATA
++        CMP markers,X
++        BEQ chr_ok
++        LDA #2
++        STA bankst
++chr_ok: RTS
++banktable: .byte 0, 1
++markers:   .byte $5C, $A3
++""",
++    7: PLAIN + """
++; AxROM: 32 KB banks; this program is in every one
++mapper_init:
++        RTS
++bank_check:
++        LDX #0
++        LDA #1
++        STA bankst
++mb1:    LDA bankorder,X
++        BMI mb_end
++        STA tmp
++        STA $8001
++        LDA $8000
++        CMP tmp
++        BEQ mb2
++        LDA #2
++        STA bankst
++mb2:    INX
++        BNE mb1
++mb_end: LDA #0
++        STA $8001
++        LDA bankst
++        STA report+6
++        RTS
++bankorder: .byte 1, 0, 1, 0, $FF
++""",
++}
++
++
++def chr_rom():
++    tiles = bytearray(8192)
++    for colour in (1, 2, 3):
++        tiles[colour * 16:colour * 16 + 8] = bytes([0xFF if colour & 1 else 0] * 8)
++        tiles[colour * 16 + 8:colour * 16 + 16] = bytes([0xFF if colour & 2 else 0] * 8)
++    for char, hexrows in FONT.items():
++        rows = bytes.fromhex(hexrows)
++        mirrored = bytes(int(f"{r:08b}"[::-1], 2) for r in rows)
++        at = ord(char) * 16
++        tiles[at:at + 8] = mirrored
++    return bytes(tiles)
++
++
++def cartridge(mapper, name, battery=True):
++    source = (here / "nescheck.s").read_text()
++    source = source.replace("CARTNAME", f'"{name}"')
++    source += MAPPER_CODE[mapper]
++    source += "\n.org $FFFA\n        .word nmi, reset, irq\n"
++    memory, symbols = assemble(source, 0xC000)
++    top = max(a for a in memory if a < 0xFFFA)
++    banks = 2 if mapper in (0, 3) else 4             # 16 KB each
++    prg = bytearray([0xFF]) * (banks * 16384)
++    fixed = (banks - 1) * 16384
++    if mapper == 4:
++        for bank in range(6):                        # 8 KB banks
++            prg[bank * 8192] = bank
++    elif mapper in (1, 2):
++        for bank in range(3):
++            prg[bank * 16384] = bank
++    # where the program goes: the last 16 KB, or the upper half of every
++    # 32 KB bank for AxROM
++    places = [fixed]
++    if mapper == 7:
++        places = [16384, 3 * 16384]
++        prg[0], prg[32768] = 0, 1
++    for place in places:
++        for address, byte in memory.items():
++            prg[place + address - 0xC000] = byte
++    graphics = bytearray(chr_rom())
++    if mapper == 3:                                  # two picture ROM banks
++        graphics = graphics + graphics
++        graphics[0x1FF0] = 0x5C
++        graphics[0x3FF0] = 0xA3
++    header = bytearray(16)
++    header[0:4] = b"NES\x1a"
++    header[4] = banks
++    header[5] = len(graphics) // 8192
++    header[6] = ((mapper & 15) << 4) | (2 if battery else 0) | 1
++    if mapper == 0 and battery:
++        # NROM boards have cartridge RAM only when NES 2.0 says so
++        header[7] = 0x08
++        header[10] = 0x70
++    return bytes(header) + bytes(prg) + bytes(graphics), top, symbols
++
++
++def main():
++    out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else here / "out")
++    out.mkdir(parents=True, exist_ok=True)
++    for mapper, name, file in ((0, "MAPPER 0 NROM", "NES Check (NROM).nes"),
++                               (1, "MAPPER 1 MMC1", "NES Check (MMC1).nes"),
++                               (2, "MAPPER 2 UXROM", "NES Check (UxROM).nes"),
++                               (3, "MAPPER 3 CNROM", "NES Check (CNROM).nes"),
++                               (4, "MAPPER 4 MMC3", "NES Check (MMC3).nes"),
++                               (7, "MAPPER 7 AXROM", "NES Check (AxROM).nes")):
++        image, top, _ = cartridge(mapper, name, battery=mapper in (0, 1, 4))
++        (out / file).write_bytes(image)
++        print(f"{file}: {len(image)} bytes, program ends at ${top:04X}")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/port/testroms/nescheck.s b/port/testroms/nescheck.s
+new file mode 100644
+index 0000000..3dce13e
+--- /dev/null
++++ b/port/testroms/nescheck.s
+@@ -0,0 +1,569 @@
++; Test cartridge for this NES core. Written for this project; public domain
++; (CC0). Shows both gamepads, plays a note while A is held (noise while B is
++; held), checks the cartridge's bank switching and keeps a start counter in
++; battery backed cartridge RAM.
++;
++; Built three times by build.py: MAPPER = 0 (NROM, 32 KB), 1 (MMC1) or
++; 4 (MMC3). For the banked ones every bank carries its number at its start.
++;
++; What a simulation reads, in console RAM:
++;   $0300 $A5 once running      $0301 pad 1       $0302 pad 2
++;   $0303 starts, low (BCD)     $0304 starts, high
++;   $0305 save RAM: 1 new, 2 kept and intact, 3 kept but damaged, 0 none
++;   $0306 banks: 1 good, 2 bad  $0307 frames (low)  $0308 frames (high)
++
++ptr     = $00           ; 2 bytes
++pad1    = $02
++pad2    = $03
++nmiflag = $04
++frames  = $05           ; 2 bytes
++count   = $07           ; 2 bytes, BCD
++savest  = $09
++bankst  = $0A
++tmp     = $0B
++page    = $0C
++paused  = $0E
++irqs    = $0F
++
++report  = $0300
++
++PPUCTRL   = $2000
++PPUMASK   = $2001
++PPUSTATUS = $2002
++PPUSCROLL = $2005
++PPUADDR   = $2006
++PPUDATA   = $2007
++
++SAVE      = $6000       ; "SAV1", count (2), check (2)
++PATTERN   = $6100       ; 32 bytes of every page up to $7FFF, each its
++                        ; address folded: every sector of the save has some
++
++.org $C000
++
++reset:
++        SEI
++        CLD
++        LDX #$40
++        STX $4017
++        LDX #$FF
++        TXS
++        INX
++        STX PPUCTRL
++        STX PPUMASK
++        STX $4010
++        BIT PPUSTATUS
++wait1:  BIT PPUSTATUS
++        BPL wait1
++        LDA #0
++        TAX
++clear:  STA $00,X
++        STA $0200,X
++        STA $0300,X
++        INX
++        BNE clear
++wait2:  BIT PPUSTATUS
++        BPL wait2
++
++        JSR mapper_init
++        JSR save_check
++        JSR bank_check
++
++        ; palette
++        LDA #$3F
++        STA PPUADDR
++        LDA #$00
++        STA PPUADDR
++        LDX #0
++pal:    LDA palette,X
++        STA PPUDATA
++        INX
++        CPX #32
++        BNE pal
++
++        ; empty the first nametable and its attributes
++        LDA #$20
++        STA PPUADDR
++        LDA #$00
++        STA PPUADDR
++        LDX #4
++        LDY #0
++        LDA #0
++nt:     STA PPUDATA
++        INY
++        BNE nt
++        DEX
++        BNE nt
++
++        ; attribute bytes: three colour sets for the bars at the bottom
++        LDA #$23
++        STA PPUADDR
++        LDA #$F0
++        STA PPUADDR
++        LDX #0
++attr:   LDA attributes,X
++        STA PPUDATA
++        INX
++        CPX #8
++        BNE attr
++
++        ; the texts
++        LDX #0
++texts:  LDA textlist,X
++        STA ptr
++        LDA textlist+1,X
++        STA ptr+1
++        ORA ptr
++        BEQ texts_done
++        TXA
++        PHA
++        JSR draw
++        PLA
++        TAX
++        INX
++        INX
++        JMP texts
++texts_done:
++
++        ; colour bars: three rows of solid tiles
++        LDA #$23
++        STA PPUADDR
++        LDA #$40
++        STA PPUADDR
++        LDX #0
++bars:   TXA
++        LSR
++        LSR
++        LSR
++        AND #3
++        CLC
++        ADC #1              ; tiles 1..4: solid in colour 1, 2, 3
++        CMP #4
++        BNE bar_ok
++        LDA #1
++bar_ok: STA PPUDATA
++        INX
++        CPX #96
++        BNE bars
++
++        JSR draw_results
++
++        ; sound: square 1 and noise ready, silent
++        LDA #$09
++        STA $4015
++        LDA #$30
++        STA $4000
++        STA $400C
++        LDA #$08
++        STA $4001
++
++        BIT PPUSTATUS
++        LDA #0
++        STA PPUSCROLL
++        STA PPUSCROLL
++        LDA #CTRL
++        STA PPUCTRL
++        LDA #$0A            ; background on, left column too
++        STA PPUMASK
++        LDA #$A5
++        STA report
++
++mainloop:
++        LDA nmiflag
++        BEQ mainloop
++        LDA #0
++        STA nmiflag
++        JSR read_pads
++        JSR make_sound
++        LDA pad1
++        STA report+1
++        LDA pad2
++        STA report+2
++        LDA frames
++        STA report+7
++        LDA frames+1
++        STA report+8
++        JMP mainloop
++
++; ---- picture updates happen in the blanking interval -----------------------
++nmi:
++        PHA
++        TXA
++        PHA
++        TYA
++        PHA
++        INC frames
++        BNE nmi1
++        INC frames+1
++nmi1:
++        ; pad 1 on row 10, pad 2 on row 12: a mark under each held button
++        LDA #$21
++        STA PPUADDR
++        LDA #$4B
++        STA PPUADDR
++        LDA pad1
++        JSR draw_pad
++        LDA #$21
++        STA PPUADDR
++        LDA #$8B
++        STA PPUADDR
++        LDA pad2
++        JSR draw_pad
++        ; frame counter, row 14
++        LDA #$21
++        STA PPUADDR
++        LDA #$CB
++        STA PPUADDR
++        LDA frames+1
++        JSR hex
++        LDA frames
++        JSR hex
++        JSR mapper_frame
++        BIT PPUSTATUS
++        LDA #0
++        STA PPUSCROLL
++        STA PPUSCROLL
++        LDA #CTRL
++        STA PPUCTRL
++        LDA #1
++        STA nmiflag
++        PLA
++        TAY
++        PLA
++        TAX
++        PLA
++        RTI
++
++; A: eight buttons, bit 0 first: A B Select Start Up Down Left Right
++draw_pad:
++        STA tmp
++        LDX #0
++dp1:    LSR tmp
++        BCC dp_off
++        LDA buttons,X
++        BNE dp_put
++dp_off: LDA #'-'
++dp_put: STA PPUDATA
++        LDA #' '
++        STA PPUDATA
++        INX
++        CPX #8
++        BNE dp1
++        RTS
++
++hex:    PHA
++        LSR
++        LSR
++        LSR
++        LSR
++        JSR nibble
++        PLA
++        AND #15
++nibble: CMP #10
++        BCC digit
++        ADC #6              ; carry is set: 7 more
++digit:  ADC #'0'
++        STA PPUDATA
++        RTS
++
++; ptr: two bytes of nametable address, text, 0
++draw:   LDY #0
++        LDA (ptr),Y
++        STA PPUADDR
++        INY
++        LDA (ptr),Y
++        STA PPUADDR
++        INY
++draw1:  LDA (ptr),Y
++        BEQ draw2
++        STA PPUDATA
++        INY
++        BNE draw1
++draw2:  RTS
++
++draw_results:
++        ; starts, row 17
++        LDA #$22
++        STA PPUADDR
++        LDA #$2B
++        STA PPUADDR
++        LDA count+1
++        JSR hex
++        LDA count
++        JSR hex
++        ; save RAM state, row 19
++        LDA savest
++        ASL
++        TAX
++        LDA savetexts,X
++        STA ptr
++        LDA savetexts+1,X
++        STA ptr+1
++        JSR draw
++        ; banks, row 21
++        LDA bankst
++        ASL
++        TAX
++        LDA banktexts,X
++        STA ptr
++        LDA banktexts+1,X
++        STA ptr+1
++        JSR draw
++        RTS
++
++read_pads:
++        LDA #1
++        STA $4016
++        LDA #0
++        STA $4016
++        LDX #8
++rp:     LDA $4016
++        LSR
++        ROR pad1
++        LDA $4017
++        LSR
++        ROR pad2
++        DEX
++        BNE rp
++        RTS
++
++make_sound:
++        LDA pad1
++        AND #1
++        BEQ no_a
++        LDA #$BF            ; half duty, full volume
++        STA $4000
++        LDA paused
++        AND #1
++        BNE b_test
++        LDA #$FD            ; about 440 Hz
++        STA $4002
++        LDA #$00
++        STA $4003
++        LDA #1
++        STA paused
++        JMP b_test
++no_a:   LDA #$30
++        STA $4000
++        LDA paused
++        AND #$FE
++        STA paused
++b_test: LDA pad1
++        AND #2
++        BEQ no_b
++        LDA #$3A
++        STA $400C
++        LDA #$06
++        STA $400E
++        LDA #$08
++        STA $400F
++        RTS
++no_b:   LDA #$30
++        STA $400C
++        RTS
++
++; ---- battery RAM -----------------------------------------------------------
++save_check:
++        ; is there RAM at all?
++        LDA #$5A
++        STA $6008
++        LDA #0
++        STA tmp
++        LDA $6008
++        CMP #$5A
++        BNE ram_missing
++        LDA #$A7
++        STA $6008
++        LDA $6008
++        CMP #$A7
++        BEQ ram_there
++ram_missing:
++        JMP no_ram
++ram_there:
++
++        ; a record from last time?
++        LDX #0
++magic:  LDA SAVE,X
++        CMP magictext,X
++        BNE fresh
++        INX
++        CPX #4
++        BNE magic
++        LDA SAVE+4
++        EOR #$FF
++        CMP SAVE+6
++        BNE fresh
++        LDA SAVE+5
++        EOR #$FF
++        CMP SAVE+7
++        BNE fresh
++        LDA SAVE+4
++        STA count
++        LDA SAVE+5
++        STA count+1
++        JSR pattern_check   ; sets savest 2 or 3
++        JMP count_up
++fresh:  LDA #0
++        STA count
++        STA count+1
++        LDA #1
++        STA savest
++        JSR pattern_write
++        LDX #0
++fm:     LDA magictext,X
++        STA SAVE,X
++        INX
++        CPX #4
++        BNE fm
++count_up:                   ; the 2A03 has no decimal mode: by hand
++        LDA count
++        JSR bcd_inc
++        STA count
++        BCC counted
++        LDA count+1
++        JSR bcd_inc
++        STA count+1
++counted:
++        LDA count
++        STA SAVE+4
++        EOR #$FF
++        STA SAVE+6
++        LDA count+1
++        STA SAVE+5
++        EOR #$FF
++        STA SAVE+7
++        JMP save_done
++no_ram: LDA #0
++        STA savest
++save_done:
++        LDA count
++        STA report+3
++        LDA count+1
++        STA report+4
++        LDA savest
++        STA report+5
++        RTS
++
++; A: two decimal digits, plus one; carry set when it wraps to 00
++bcd_inc:
++        CLC
++        ADC #1
++        STA tmp
++        AND #$0F
++        CMP #$0A
++        BNE bcd_low_ok
++        LDA tmp
++        CLC
++        ADC #6
++        STA tmp
++bcd_low_ok:
++        LDA tmp
++        CMP #$A0
++        BCC bcd_done        ; carry clear
++        LDA #0              ; carry stays set
++bcd_done:
++        RTS
++
++pattern_write:
++        LDA #<PATTERN
++        STA ptr
++        LDA #>PATTERN
++        STA ptr+1
++        LDY #0
++pw:     TYA
++        EOR ptr+1
++        STA (ptr),Y
++        INY
++        CPY #32
++        BNE pw
++        LDY #0
++        INC ptr+1
++        LDA ptr+1
++        CMP #$80
++        BNE pw
++        RTS
++
++pattern_check:
++        LDA #2
++        STA savest
++        LDA #<PATTERN
++        STA ptr
++        LDA #>PATTERN
++        STA ptr+1
++        LDY #0
++pc:     TYA
++        EOR ptr+1
++        CMP (ptr),Y
++        BEQ pc_ok
++        LDA #3
++        STA savest
++        RTS
++pc_ok:  INY
++        CPY #32
++        BNE pc
++        LDY #0
++        INC ptr+1
++        LDA ptr+1
++        CMP #$80
++        BNE pc
++        RTS
++
++; ---- bank switching ----------------------------------------------------------
++; mapper_init, bank_check, mapper_frame (called every vertical blank), irq and
++; the value CTRL for the picture chip are provided per mapper (build.py)
++
++magictext:  .text "SAV1"
++buttons:    .text "ABSTUDLR"
++
++palette:
++        .byte $0F,$30,$16,$12, $0F,$27,$2A,$12, $0F,$14,$1C,$38, $0F,$30,$30,$30
++        .byte $0F,$30,$16,$12, $0F,$27,$2A,$12, $0F,$14,$1C,$38, $0F,$30,$30,$30
++attributes:
++        .byte $00,$00,$55,$55,$AA,$AA,$00,$00
++
++textlist:
++        .word t_title, t_cart, t_pad1, t_pad2, t_frames, t_starts, t_help, 0
++t_title:  .byte $20,$8B
++          .text "NES CHECK"
++          .byte 0
++t_cart:   .byte $20,$C8
++          .text CARTNAME
++          .byte 0
++t_pad1:   .byte $21,$44
++          .text "PAD 1"
++          .byte 0
++t_pad2:   .byte $21,$84
++          .text "PAD 2"
++          .byte 0
++t_frames: .byte $21,$C4
++          .text "FRAME"
++          .byte 0
++t_starts: .byte $22,$24
++          .text "STARTS"
++          .byte 0
++t_help:   .byte $22,$E4
++          .text "HOLD A: TONE  B: NOISE"
++          .byte 0
++
++savetexts: .word s_none, s_new, s_kept, s_bad
++s_none:   .byte $22,$64
++          .text "NO CARTRIDGE RAM      "
++          .byte 0
++s_new:    .byte $22,$64
++          .text "SAVE RAM: NEW RECORD  "
++          .byte 0
++s_kept:   .byte $22,$64
++          .text "SAVE RAM: KEPT, INTACT"
++          .byte 0
++s_bad:    .byte $22,$64
++          .text "SAVE RAM: DAMAGED     "
++          .byte 0
++banktexts: .word b_none, b_good, b_bad
++b_none:   .byte $22,$A4
++          .text "BANKS: NOT TESTED"
++          .byte 0
++b_good:   .byte $22,$A4
++          .text "BANKS: GOOD      "
++          .byte 0
++b_bad:    .byte $22,$A4
++          .text "BANKS: BAD       "
++          .byte 0
+diff --git a/src/cart.sv b/src/cart.sv
+index 0f0f95c..57a8550 100644
+--- a/src/cart.sv
++++ b/src/cart.sv
+@@ -322,7 +322,11 @@ MMC4 mmc4(
+ //*****************************************************************************//
+ 
+ // nand2mario 2/2025: somehow this causes routing failures. disable for now
+-/*
++// MMC5 enabled for this experiment
++// declared before use: used first in the instance below, otherwise Gowin makes them
++// 1 bit implicit wires and leaves the MMC5 sound and $5015 read unconnected (EX3638)
++wire [15:0] mmc5_audio;
++wire [7:0] mmc5_data;
+ MMC5 mmc5(
+ 	.clk        (clk),
+ 	.ce         (ce),
+@@ -353,7 +357,7 @@ MMC5 mmc5(
+ 	.ppu_ce     (ppu_ce),
+ 	.ppuflags   (ppuflags)
+ );
+-*/
++
+ 
+ //*****************************************************************************//
+ // Name   : CPROM                                                              //
+@@ -1790,8 +1794,6 @@ namco163_mixed snd_n163 (
+ 	.audio_out(n163_audio)
+ );
+ 
+-wire [15:0] mmc5_audio;
+-wire [7:0] mmc5_data;
+ mmc5_mixed snd_mmc5 (
+ 	.clk(clk),
+ 	.ce(ce),
+diff --git a/src/hdmi2/tmds_channel.sv b/src/hdmi2/tmds_channel.sv
+index 9400c16..0198ee8 100644
+--- a/src/hdmi2/tmds_channel.sv
++++ b/src/hdmi2/tmds_channel.sv
+@@ -21,8 +21,15 @@ module tmds_channel
+ 
+ logic signed [4:0] acc = 5'sd0;
+ 
++// Pipelined (one extra clock, identical in all three channels): stage 1 forms
++// q_m from the video byte; stage 2 balances it (the long path that limited the
++// pixel clock to 74.6 MHz in the unpipelined version)
++logic [8:0] q_m_c;
+ logic [8:0] q_m;
+ logic [9:0] q_out;
++logic [2:0] mode_r;
++logic [3:0] data_island_data_r;
++logic [1:0] control_data_r;
+ logic [9:0] video_coding;
+ assign video_coding = q_out;
+ 
+@@ -55,18 +62,30 @@ always_comb
+ begin
+     if (N1D > 4'd4 || (N1D == 4'd4 && video_data[0] == 1'd0))
+     begin
+-        q_m[0] = video_data[0];
++        q_m_c[0] = video_data[0];
+         for(i = 0; i < 7; i++)
+-            q_m[i + 1] = q_m[i] ~^ video_data[i + 1];
+-        q_m[8] = 1'b0;
++            q_m_c[i + 1] = q_m_c[i] ~^ video_data[i + 1];
++        q_m_c[8] = 1'b0;
+     end
+     else
+     begin
+-        q_m[0] = video_data[0];
++        q_m_c[0] = video_data[0];
+         for(i = 0; i < 7; i++)
+-            q_m[i + 1] = q_m[i] ^ video_data[i + 1];
+-        q_m[8] = 1'b1;
++            q_m_c[i + 1] = q_m_c[i] ^ video_data[i + 1];
++        q_m_c[8] = 1'b1;
+     end
++end
++
++always_ff @(posedge clk_pixel)
++begin
++    q_m <= q_m_c;
++    mode_r <= mode;
++    data_island_data_r <= data_island_data;
++    control_data_r <= control_data;
++end
++
++always_comb
++begin
+     if (acc == 5'sd0 || (N1q_m07 == N0q_m07))
+     begin
+         if (q_m[8])
+@@ -95,13 +114,13 @@ begin
+     end
+ end
+ 
+-always_ff @(posedge clk_pixel) acc <= mode != 3'd1 ? 5'sd0 : acc + acc_add;
++always_ff @(posedge clk_pixel) acc <= mode_r != 3'd1 ? 5'sd0 : acc + acc_add;
+ 
+ // See Section 5.4.2
+ logic [9:0] control_coding;
+ always_comb
+ begin
+-    unique case(control_data)
++    unique case(control_data_r)
+         2'b00: control_coding = 10'b1101010100;
+         2'b01: control_coding = 10'b0010101011;
+         2'b10: control_coding = 10'b0101010100;
+@@ -113,7 +132,7 @@ end
+ logic [9:0] terc4_coding;
+ always_comb
+ begin
+-    unique case(data_island_data)
++    unique case(data_island_data_r)
+         4'b0000 : terc4_coding = 10'b1010011100;
+         4'b0001 : terc4_coding = 10'b1001100011;
+         4'b0010 : terc4_coding = 10'b1011100100;
+@@ -148,16 +167,16 @@ generate
+     if (CN == 1 || CN == 2)
+         assign data_guard_band = 10'b0100110011;
+     else
+-        assign data_guard_band = control_data == 2'b00 ? 10'b1010001110
+-            : control_data == 2'b01 ? 10'b1001110001
+-            : control_data == 2'b10 ? 10'b0101100011
++        assign data_guard_band = control_data_r == 2'b00 ? 10'b1010001110
++            : control_data_r == 2'b01 ? 10'b1001110001
++            : control_data_r == 2'b10 ? 10'b0101100011
+             : 10'b1011000011;
+ endgenerate
+ 
+ // Apply selected mode.
+ always @(posedge clk_pixel)
+ begin
+-    case (mode)
++    case (mode_r)
+         3'd0: tmds <= control_coding;
+         3'd1: tmds <= video_coding;
+         3'd2: tmds <= video_guard_band;
+diff --git a/src/mappers/MMC1.sv b/src/mappers/MMC1.sv
+index dc4af03..6cea216 100644
+--- a/src/mappers/MMC1.sv
++++ b/src/mappers/MMC1.sv
+@@ -253,7 +253,7 @@ end
+ // In the official tournament, 'C' was closed, and the others were open, so the counter had to reach $2800000.
+ assign irq = (counter[29:25] == 5'b10100);
+ 
+-always begin
++always @* begin
+ 	if (!prg_ain[15]) begin
+ 		// WRAM is always routed as usual.
+ 		prg_aout = mmc1_aout;
+diff --git a/src/mappers/MMC5.sv b/src/mappers/MMC5.sv
+index feb3e32..a78acd5 100644
+--- a/src/mappers/MMC5.sv
++++ b/src/mappers/MMC5.sv
+@@ -164,13 +164,6 @@ always @(posedge clk) begin
+ 	// Mode 0/1 - Not readable (returns open bus), can only be written while the PPU is rendering (otherwise, 0 is written)
+ 	// Mode 2 - Readable and writable
+ 	// Mode 3 - Read-only
+-	if (extended_ram_mode != 3) begin
+-		if (ppu_ce && !ppu_in_frame && !extended_ram_mode[1] && chr_write && (mirrbits == 2) && chr_ain[13])
+-			expansion_ram[chr_ain[9:0]] <= chr_din;
+-		else if (ce && prg_write && prg_ain[15:10] == 6'b010111) // $5C00-$5FFF
+-			expansion_ram[prg_ain[9:0]] <= (extended_ram_mode[1] || ppu_in_frame) ? prg_din : 8'd0;
+-	end
+-
+ 	if (~enable) begin
+ 		prg_bank_3 <= 7'h7F;
+ 		prg_mode <= 3;
+@@ -305,6 +298,17 @@ end
+ // 3 - Use as ordinary RAM, write protected
+ wire [9:0] exram_read_addr = extended_ram_mode[1] ? prg_ain[9:0] : insplit ? split_addr : chr_ain[9:0];
+ 
++// Expansion RAM written through ONE write port (address, data and enable
++// chosen beforehand, same priority as the original if / else if) so that the
++// synthesis tool infers block RAM; as it was written (two writes in the big
++// register block) Gowin built 1024 x 8 registers and the core no longer fitted.
++wire exram_we_chr = ppu_ce && !ppu_in_frame && !extended_ram_mode[1] && chr_write && (mirrbits == 2) && chr_ain[13];
++wire exram_we_prg = ce && prg_write && prg_ain[15:10] == 6'b010111; // $5C00-$5FFF
++wire        exram_we    = (extended_ram_mode != 3) && (exram_we_chr || exram_we_prg);
++wire [9:0]  exram_waddr = exram_we_chr ? chr_ain[9:0] : prg_ain[9:0];
++wire [7:0]  exram_wdata = exram_we_chr ? chr_din : ((extended_ram_mode[1] || ppu_in_frame) ? prg_din : 8'd0);
++always @(posedge clk) if (exram_we) expansion_ram[exram_waddr] <= exram_wdata;
++
+ always @(posedge clk) begin
+ 	last_read_ram <= expansion_ram[exram_read_addr];
+ 
+diff --git a/src/mappers/Sunsoft.sv b/src/mappers/Sunsoft.sv
+index d409164..7f901c4 100644
+--- a/src/mappers/Sunsoft.sv
++++ b/src/mappers/Sunsoft.sv
+@@ -229,9 +229,7 @@ reg [5:0] envelope_a, envelope_b, envelope_c;
+ 
+ always_ff @(posedge clk)
+ if (~enable) begin
+-	internal <= '{
+-		8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0,
+-		8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0};
++	internal[0] <= 8'd0; internal[1] <= 8'd0; internal[2] <= 8'd0; internal[3] <= 8'd0; internal[4] <= 8'd0; internal[5] <= 8'd0; internal[6] <= 8'd0; internal[7] <= 8'd0; internal[8] <= 8'd0; internal[9] <= 8'd0; internal[10] <= 8'd0; internal[11] <= 8'd0; internal[12] <= 8'd0; internal[13] <= 8'd0; internal[14] <= 8'd0; internal[15] <= 8'd0;
+ 
+ 	{tone_a, tone_b, tone_c, envelope_a, envelope_b, envelope_c, cycles, noise_lfsr} <= 0;
+ 	{tone_a_cnt, tone_b_cnt, tone_c_cnt, noise_cnt} <= 0;
+@@ -313,12 +311,39 @@ assign audio_out =
+ 	{3'b0, output_c ? ss5b_amp_lut[envelope_c[4:0]] : 8'h0, 5'b0} ;
+ 
+ // Logarithmic amplification table in 1.5db steps
+-localparam [7:0] ss5b_amp_lut [0:31] = '{
+-	8'd0,  8'd0,  8'd1,  8'd1,  8'd1,   8'd1,   8'd2,   8'd2,
+-	8'd3,  8'd3,  8'd4,  8'd5,  8'd6,   8'd7,   8'd9,   8'd11,
+-	8'd13, 8'd15, 8'd18, 8'd22, 8'd26,  8'd31,  8'd37,  8'd44,
+-	8'd53, 8'd63, 8'd74, 8'd89, 8'd105, 8'd125, 8'd149, 8'd177
+-};
++wire [7:0] ss5b_amp_lut [0:31];
++assign ss5b_amp_lut[0] = 8'd0;
++assign ss5b_amp_lut[1] = 8'd0;
++assign ss5b_amp_lut[2] = 8'd1;
++assign ss5b_amp_lut[3] = 8'd1;
++assign ss5b_amp_lut[4] = 8'd1;
++assign ss5b_amp_lut[5] = 8'd1;
++assign ss5b_amp_lut[6] = 8'd2;
++assign ss5b_amp_lut[7] = 8'd2;
++assign ss5b_amp_lut[8] = 8'd3;
++assign ss5b_amp_lut[9] = 8'd3;
++assign ss5b_amp_lut[10] = 8'd4;
++assign ss5b_amp_lut[11] = 8'd5;
++assign ss5b_amp_lut[12] = 8'd6;
++assign ss5b_amp_lut[13] = 8'd7;
++assign ss5b_amp_lut[14] = 8'd9;
++assign ss5b_amp_lut[15] = 8'd11;
++assign ss5b_amp_lut[16] = 8'd13;
++assign ss5b_amp_lut[17] = 8'd15;
++assign ss5b_amp_lut[18] = 8'd18;
++assign ss5b_amp_lut[19] = 8'd22;
++assign ss5b_amp_lut[20] = 8'd26;
++assign ss5b_amp_lut[21] = 8'd31;
++assign ss5b_amp_lut[22] = 8'd37;
++assign ss5b_amp_lut[23] = 8'd44;
++assign ss5b_amp_lut[24] = 8'd53;
++assign ss5b_amp_lut[25] = 8'd63;
++assign ss5b_amp_lut[26] = 8'd74;
++assign ss5b_amp_lut[27] = 8'd89;
++assign ss5b_amp_lut[28] = 8'd105;
++assign ss5b_amp_lut[29] = 8'd125;
++assign ss5b_amp_lut[30] = 8'd149;
++assign ss5b_amp_lut[31] = 8'd177;
+ 
+ endmodule
+ 
+diff --git a/src/mappers/VRC.sv b/src/mappers/VRC.sv
+index 64d987d..4783cea 100644
+--- a/src/mappers/VRC.sv
++++ b/src/mappers/VRC.sv
+@@ -66,7 +66,7 @@ always @(posedge clk)
+ 		end
+ 	end
+ 
+-always begin
++always @* begin
+ 	// mirroring mode
+ 	casez(mirroring[1:0])
+ 		2'b00   :   vram_a10 = {chr_ain[10]};    // vertical
+@@ -306,7 +306,7 @@ always @(posedge clk)
+ 		end
+ 	end
+ 
+-always begin
++always @* begin
+ 	// mirroring mode
+ 	casez(mirroring[1:0])
+ 		2'b00   :   vram_a10 = {chr_ain[10]};    // vertical
+diff --git a/src/mappers/generic.sv b/src/mappers/generic.sv
+index 16bc8cc..a260e9f 100644
+--- a/src/mappers/generic.sv
++++ b/src/mappers/generic.sv
+@@ -925,7 +925,7 @@ assign flags_out_b  = enable ? flags_out : 16'hZ;
+ assign audio_b      = enable ? {1'b0, audio_in[15:1]} : 16'hZ;
+ 
+ wire [21:0] prg_aout, chr_aout;
+-wire prg_allow;
++// prg_allow is already declared by the port above
+ wire chr_allow;
+ reg vram_a10;
+ reg [7:0] chr_dout;
+diff --git a/src/mappers/misc.sv b/src/mappers/misc.sv
+index 0483d2f..b844d9f 100644
+--- a/src/mappers/misc.sv
++++ b/src/mappers/misc.sv
+@@ -1286,7 +1286,7 @@ end
+ 
+ always @(posedge clk) begin
+ 	if (~enable) begin
+-		state <= '{8'd3, 8'd0, 8'd0, 8'd7};
++		state[0] <= 8'd3; state[1] <= 8'd0; state[2] <= 8'd0; state[3] <= 8'd7;
+ 	end else if (ce) begin
+ 		if (prg_ain[14:12] == 3'b101 && prg_write)
+ 			state[prg_ain[9:8]] <= prg_din;
+@@ -1438,7 +1438,7 @@ always @(posedge clk) begin
+ 	if (~enable) begin
+ 		prg_bank <= 8'h0F;
+ 		trigger <= 0; // Initial value 0
+-		security <= '{8'h00, 8'h00, 8'h00, 8'h00};
++		security[0] <= 8'h00; security[1] <= 8'h00; security[2] <= 8'h00; security[3] <= 8'h00;
+ 		chr_switch <= 0;
+ 		trig_comp <= 1; // Initial value 1
+ 	end else if (ce) begin
+@@ -1915,10 +1915,11 @@ always@(posedge clk) begin
+         outer_bank   <= 0;
+         wrambank     <= 0;
+         dipswitch    <= 0;
+-        chrbank_reg  <= '{default:0};
+-        prgbank_reg  <= '{default:0};
++        chrbank_reg[0] <= 0; chrbank_reg[1] <= 0; chrbank_reg[2] <= 0; chrbank_reg[3] <= 0;
++        chrbank_reg[4] <= 0; chrbank_reg[5] <= 0; chrbank_reg[6] <= 0; chrbank_reg[7] <= 0;
++        prgbank_reg[0] <= 0; prgbank_reg[1] <= 0; prgbank_reg[2] <= 0; prgbank_reg[3] <= 0;
+         prgbank_reg4 <= 0;
+-        scratch_ram  <= '{default:0};
++        scratch_ram[0] <= 0; scratch_ram[1] <= 0; scratch_ram[2] <= 0; scratch_ram[3] <= 0;
+     end else if(ce) begin
+         if (prg_write) begin
+             casez(prg_ain[15:8])
+diff --git a/src/nes.v b/src/nes.v
+index 27a2d53..dc28a42 100644
+--- a/src/nes.v
++++ b/src/nes.v
+@@ -497,8 +497,9 @@ cart_top multi_mapper (
+ 	.diskside          (diskside)
+ );
+ 
+-wire genie_ovr;
+-wire [7:0] genie_data;
++// the cheat engine below is left out: say so, rather than leave these undriven
++wire genie_ovr = 1'b0;
++wire [7:0] genie_data = 8'h00;
+ /*
+ CODES codes (
+ 	.clk        (clk),
+diff --git a/src/nes2hdmi.sv b/src/nes2hdmi.sv
+index 2937307..585bdbb 100644
+--- a/src/nes2hdmi.sv
++++ b/src/nes2hdmi.sv
+@@ -14,6 +14,15 @@ module nes2hdmi (
+     input [15:0] sample,
+     input aspect_8x7,       // 1: 8x7 pixel aspect ratio mode
+ 
++    // companion port: what the core is doing, shown as the side border colour
++    // 0 no cartridge, 1 loading, 2 running, 3 load failed, 4 writing saves
++    input [2:0] status,
++
++    // picture size for displays that show only the top left of the 1280x720
++    // frame (a 1024x600 screen here did): 0 1280x720 (picture 960x720),
++    // 1 1024x768 (960x720), 2 1024x600 (800x600), 3 800x480 (640x480)
++    input [1:0] screen,
++
+     // overlay interface
+     input overlay,
+     output [7:0] overlay_x,
+@@ -152,8 +161,20 @@ reg [9:0] cy_r;
+ assign mem_portB_addr = yy * WIDTH + xx + 8*256;
+ assign overlay_x = xx;
+ assign overlay_y = yy;
+-localparam XSTART = (1280 - 960) / 2;   // 960:720 = 4:3
+-localparam XSTOP = (1280 + 960) / 2;
++// picture window of the chosen screen size, 4:3, from the top of the frame
++reg [1:0] screen_s1, screen_s2;
++reg [10:0] xstart, xstop, xwid;
++reg [9:0]  yhei;
++always @(posedge clk_pixel) begin
++    screen_s1 <= screen;
++    screen_s2 <= screen_s1;
++    case (screen_s2)
++        2'd1:    begin xstart <= 11'd32;  xstop <= 11'd992;  xwid <= 11'd960; yhei <= 10'd720; end
++        2'd2:    begin xstart <= 11'd112; xstop <= 11'd912;  xwid <= 11'd800; yhei <= 10'd600; end
++        2'd3:    begin xstart <= 11'd80;  xstop <= 11'd720;  xwid <= 11'd640; yhei <= 10'd480; end
++        default: begin xstart <= 11'd160; xstop <= 11'd1120; xwid <= 11'd960; yhei <= 10'd720; end
++    endcase
++end
+ 
+ // address calculation
+ // Assume the video occupies fully on the Y direction, we are upscaling the video by `720/height`.
+@@ -166,18 +187,18 @@ always @(posedge clk_pixel) begin
+     ycnt_next = ycnt + 224;
+ 
+     active_t = 0;
+-    if (cx == XSTART - 1) begin
++    if (cx == xstart - 1) begin
+         active_t = 1;
+         active <= 1;
+-    end else if (cx == XSTOP - 1) begin
++    end else if (cx == xstop - 1) begin
+         active_t = 0;
+         active <= 0;
+     end
+ 
+     if (active_t | active) begin        // increment xx
+         xcnt <= xcnt_next;
+-        if (xcnt_next >= 960) begin
+-            xcnt <= xcnt_next - 960;
++        if (xcnt_next >= xwid) begin
++            xcnt <= xcnt_next - xwid;
+             xx <= xx + 1;
+         end
+     end
+@@ -185,8 +206,8 @@ always @(posedge clk_pixel) begin
+     cy_r <= cy;
+     if (cy[0] != cy_r[0]) begin         // increment yy at new lines
+         ycnt <= ycnt_next;
+-        if (ycnt_next >= 720) begin
+-            ycnt <= ycnt_next - 720;
++        if (ycnt_next >= yhei) begin
++            ycnt <= ycnt_next - yhei;
+             yy <= yy + 1;
+         end
+     end
+@@ -203,16 +224,32 @@ always @(posedge clk_pixel) begin
+ 
+ end
+ 
++// side border colour (the status crosses from the NES clock; it changes rarely
++// and a single odd pixel would not matter)
++reg [2:0] status_s1, status_s2;
++reg [23:0] border;
++always @(posedge clk_pixel) begin
++    status_s1 <= status;
++    status_s2 <= status_s1;
++    case (status_s2)
++        3'd1:    border <= 24'h102060;      // loading: blue
++        3'd3:    border <= 24'h701010;      // load failed: red
++        3'd4:    border <= 24'h106010;      // writing saves: green
++        3'd2:    border <= 24'h000000;      // running
++        default: border <= 24'h303030;      // no cartridge: grey
++    endcase
++end
++
+ // calc rgb value to hdmi
+ reg [23:0] NES_PALETTE [0:63];
+ always @(posedge clk_pixel) begin
+-    if (active) begin
++    if (active && cy < yhei) begin
+         if (overlay)
+             rgb <= {overlay_color[4:0],3'b0,overlay_color[9:5],3'b0,overlay_color[14:10],3'b0};       // BGR5 to RGB8
+         else
+             rgb <= NES_PALETTE[mem_portB_rdata];
+     end else
+-        rgb <= 24'h303030;
++        rgb <= border;
+ end
+ 
+ // HDMI output.
+diff --git a/src/pllr/gowin_pll_nes.v b/src/pllr/gowin_pll_nes.v
+index a94a68e..102d5a9 100644
+--- a/src/pllr/gowin_pll_nes.v
++++ b/src/pllr/gowin_pll_nes.v
+@@ -7,14 +7,14 @@
+ //Device Version: C
+ //Created Time: Fri Apr  5 10:42:16 2024
+ 
+-module gowin_pll_nes (clkout, clkoutp, clkoutd3, clkin);
++module gowin_pll_nes (clkout, clkoutp, clkoutd3, lock, clkin);
+ 
+ output clkout;
+ output clkoutp;
+ output clkoutd3;
++output lock;
+ input clkin;
+ 
+-wire lock_o;
+ wire clkoutd_o;
+ wire gw_vcc;
+ wire gw_gnd;
+@@ -24,7 +24,7 @@ assign gw_gnd = 1'b0;
+ 
+ rPLL rpll_inst (
+     .CLKOUT(clkout),
+-    .LOCK(lock_o),
++    .LOCK(lock),
+     .CLKOUTP(clkoutp),
+     .CLKOUTD(clkoutd_o),
+     .CLKOUTD3(clkoutd3),
+diff --git a/src/sdram_nes.v b/src/sdram_nes.v
+index 2df1e81..cd7ed42 100644
+--- a/src/sdram_nes.v
++++ b/src/sdram_nes.v
+@@ -12,6 +12,15 @@
+ // CPU/PPU requests have to be issued on clkref==1, or they get lost.
+ // RISC-V requests use req/ack interface, so they can be issued anytime.
+ //
++// 2026, companion port: the RISC-V port (bank 2 only, for nand2mario's menu
++// processor) is replaced by a "DMA" port that shares the CPU/PPU slot. It has
++// the lowest priority and is granted only in a slot nothing else asks for, so
++// it can read and write any address - the cartridge RAM included - while the
++// game runs, with the NES seeing the same timing as before. Its handshake:
++// change dma_req, wait until dma_ack equals it; dma_dout is then valid and
++// stays until the next DMA read. It stands aside while a refresh is due and
++// in the slot after one.
++//
+ // For both Nano 20K (32-bit total 8MB) and Primer 25K (16-bit total 32MB)
+ 
+ import configPackage::*;
+@@ -55,14 +64,13 @@ module sdram_nes #(
+ 	input             oeB,        // cpu requests data
+ 	output reg [7:0]  doutB,      // data output to ppu
+ 
+-    // RISC-V softcore
+-    input      [20:1] rv_addr,      // 2MB RV memory space, bank 2
+-    input      [15:0] rv_din,       // 16-bit accesses
+-    input      [1:0]  rv_ds,
+-    output reg [15:0] rv_dout,
+-    input             rv_req,
+-    output reg        rv_req_ack,   // ready for new requests. read data available on NEXT mclk
+-    input             rv_we
++    // DMA port (cartridge RAM clearing, loading and saving)
++    input      [21:0] dma_addr,
++    input      [7:0]  dma_din,
++    input             dma_we,
++    input             dma_req,
++    output reg        dma_ack,
++    output reg [7:0]  dma_dout
+ );
+ 
+ localparam DQM_SIZE = SDRAM_DATA_WIDTH / 8;
+@@ -111,7 +119,7 @@ localparam PORT_NONE  = 2'd0;
+ localparam PORT_A     = 2'd1;   // PPU
+ localparam PORT_B     = 2'd2;   // CPU
+ 
+-localparam PORT_RV    = 2'd1;
++localparam PORT_DMA   = 2'd3;
+ 
+ reg  [1:0] port[0:1];
+ reg  [1:0] next_port[0:1];
+@@ -121,6 +129,10 @@ reg  [1:0] next_ds[0:1];
+ reg  [2:0] next_we;
+ reg  [2:0] next_oe;
+ 
++reg        dma_taken;               // dma_req value of the access in hand
++reg        refreshed;               // a refresh was issued in the last slot
++wire       reqDMA = (dma_req != dma_ack) && !need_refresh && !refreshed;
++
+ reg oeA_d, oeB_d, weA_d, weB_d;
+ wire reqA = (~oeA_d & oeA) || (~weA_d & weA);
+ wire reqB = (~oeB_d & oeB) || (~weB_d & weB);
+@@ -160,24 +172,13 @@ always @(*) begin
+ 		next_ds[0] = {addrA[0], ~addrA[0]};
+ 		next_we[0] = weA;
+ 		next_oe[0] = oeA;
+-	end 
+-end
+-
+-// RV: bank 2
+-always @* begin
+-	next_port[1] = PORT_NONE;
+-	next_addr[1] = 0;
+-	next_we[1] = 0;
+-	next_oe[1] = 0;
+-	next_ds[1] = 0;
+-	next_din[1] = 0;
+-    if (rv_req ^ rv_req_ack) begin
+-		next_port[1] = PORT_RV;
+-		next_addr[1] = {rv_addr, 1'b0};
+-		next_we[1] = rv_we;
+-		next_oe[1] = ~rv_we;
+-		next_din[1] = rv_din;
+-		next_ds[1] = rv_ds;
++	end else if (reqDMA) begin
++		next_port[0] = PORT_DMA;
++		next_addr[0] = dma_addr;
++		next_din[0] = {dma_din, dma_din};
++		next_ds[0] = {dma_addr[0], ~dma_addr[0]};
++		next_we[0] = dma_we;
++		next_oe[0] = ~dma_we;
+ 	end 
+ end
+ 
+@@ -191,6 +192,12 @@ always @(posedge clk) begin
+         SDRAM_DQM <= {DQM_SIZE{1'b1}};
+         normal <= 0;
+         setup <= 0;
++        dma_ack <= 0;
++        dma_taken <= 0;
++        refreshed <= 0;
++        we_latch <= 0;
++        oe_latch <= 0;
++        port[0] <= PORT_NONE;
+     end else begin
+         // defaults
+         dq_oen <= 1'b1;
+@@ -260,21 +267,15 @@ always @(posedge clk) begin
+                 ds[0] <= next_ds[0];
+                 if (next_port[0] != PORT_NONE) cmd <= CMD_BankActivate;
+ 	    		a <= next_addr[0][20:10];
++                if (next_port[0] == PORT_DMA) dma_taken <= dma_req;
+             end
+ 
+-            // bank 1 - RV
++            // refresh in a slot with no access
+             if (cycle[2]) begin
+-                port[1] <= next_port[1];
+-                { we_latch[1], oe_latch[1] } <= { next_we[1], next_oe[1] };
+-                addr_latch[1] <= next_addr[1];
+-                a <= next_addr[1][20:10];
+-                SDRAM_BA <= 2'd2;
+-                din_latch[1] <= next_din[1];
+-                ds[1] <= next_ds[1];
+-                if (next_port[1] != PORT_NONE) begin 
+-                    cmd <= CMD_BankActivate; 
+-                end else if (!we_latch[0] && !oe_latch[0] && !we_latch[1] && !oe_latch[1] && need_refresh) begin
++                refreshed <= 0;
++                if (!we_latch[0] && !oe_latch[0] && need_refresh) begin
+                     refresh_cnt <= 0;
++                    refreshed <= 1;
+                     cmd <= CMD_AutoRefresh;
+                 end
+             end
+@@ -303,30 +304,6 @@ always @(posedge clk) begin
+                     SDRAM_DQM <= 0;
+             end
+ 
+-            // RV
+-            if (cycle[4] && (oe_latch[1] || we_latch[1])) begin
+-                cmd <= we_latch[1]?CMD_Write:CMD_Read;
+-			    SDRAM_BA <= 2'd2;
+-`ifdef NANO
+-                a <= addr_latch[1][9:2];  
+-`else
+-                a <= addr_latch[1][9:1];  
+-`endif
+-                a[10] <= 1'b1;// auto precharge
+-                if (we_latch[1]) begin
+-                    dq_oen <= 0;
+-`ifdef NANO
+-                    SDRAM_DQM <= addr_latch[1][1] ? {~ds[1], 2'b11} : {2'b11, ~ds[1]};
+-                    dq_out <= {din_latch[1], din_latch[1]};
+-`else
+-                    SDRAM_DQM <= ~ds[1];
+-                    dq_out <= din_latch[1];
+-`endif
+-                end else
+-                    SDRAM_DQM <= 0;
+-                rv_req_ack <= rv_req;       // ack request
+-            end
+-
+             // read
+             // CPU, PPU
+             if (cycle[4] && oe_latch[0]) begin
+@@ -345,17 +322,15 @@ always @(posedge clk) begin
+                 case (port[0])
+                 PORT_A: doutA <= dq_byte;
+                 PORT_B: doutB <= dq_byte;
++                PORT_DMA: dma_dout <= dq_byte;
+                 default: ;
+                 endcase
+             end
+ 
+-            // RV
+-            if (cycle[1] && oe_latch[1]) 
+-`ifdef NANO
+-                rv_dout <= addr_latch[1][1] ? dq_in[31:16] : dq_in[15:0];
+-`else
+-                rv_dout <= dq_in;
+-`endif
++            // DMA finished (reads and writes alike)
++            if (cycle[4] && (oe_latch[0] || we_latch[0]) && port[0] == PORT_DMA)
++                dma_ack <= dma_taken;
++
+         end
+     end
+ end

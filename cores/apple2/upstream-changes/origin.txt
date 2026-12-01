@@ -1,0 +1,11 @@
+Apple II core (apple2)
+
+ORIGIN
+  Repository : https://github.com/MiSTle-Dev/NanoApple2
+  Release    : 1.5   (file nanoapple2_tn20k.bin)
+  Commit     : 4977e0494235cb2f812d71ce78f5ab2cf675747a   (what the tag 1.5 resolves to; git ls-remote --tags, checked fresh)
+  Licence    : GPL-3.0 (LICENSE at the commit)
+  How known  : Our notes (src core README) say the file was already present when the project was first tracked and do not name its project. The public tree (cores/apple2/README.md, server/make_folder.py) names NanoApple2 release 1.5 with a pinned SHA-256. Checked here: the 1.5 release asset downloaded afresh has exactly that SHA-256, equal to our served boot.core. Tag 1.5 resolves to the commit above. Whether the binary was built from exactly the tag commit is not recorded by anyone and was not proven.
+  Release file SHA-256 (as downloaded): 0cbe2e735fa3ce8aef13462224700973146b7576956894a0c4d1b097f032ee1c
+
+OUR CHANGE TO THE SOURCE: none. The served core is the origin's released file, not rebuilt and not edited. There is no source of ours to diff, so NO PATCH was produced.

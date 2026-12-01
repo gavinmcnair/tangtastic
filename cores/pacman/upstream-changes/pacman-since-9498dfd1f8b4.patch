@@ -1,0 +1,2816 @@
+diff --git a/cores/pacman/build.sh b/cores/pacman/build.sh
+new file mode 100755
+index 0000000..8b24263
+--- /dev/null
++++ b/cores/pacman/build.sh
+@@ -0,0 +1,79 @@
++#!/bin/sh
++# Builds the Pac-Man core with Gowin and leaves it in out/pacman.bin, checked.
++# Touches no hardware. The ROMs are not in the bitstream (the game file brings
++# them), so only the configuration ROM is checked in it.
++#   ./build.sh
++# The Mac's Gowin slots are shared: set SLOT_DIR and use the slot script of
++# spectrum/ (as the overnight brief says), e.g.
++#   SLOT_DIR=/tmp/gowin-slots-overnight \
++#     sh ../spectrum/tools/gowin_slot.sh nice -n 15 ./build.sh
++set -eu
++cd "$(dirname "$0")"
++name=pacman
++tools/prepare.sh
++dir=build/$name
++out=out/$name
++mkdir -p $dir $out
++
++sources="rtl/pacman_tn20k_top.sv rtl/pacman_machine.sv rtl/pacman_core.sv
++    rtl/pm_rom.v rtl/pm_vram.v gen/video.v
++    rtl/fb_sdram.sv rtl/fb_video.sv
++    rtl/companion_pacman.v rtl/sysctrl_pacman.v rtl/hid_pacman.v
++    vendor/porting/companion_rom_loader.v
++    vendor/mistle/mcu_spi.v vendor/mistle/osd_u8g2.v vendor/mistle/sd_card.v
++    vendor/mistle/sd_rw.v vendor/mistle/sdcmd_ctrl.v vendor/mistle/sector_dpram.v
++    vendor/hdmi/audio_clock_regeneration_packet.sv vendor/hdmi/audio_info_frame.sv
++    vendor/hdmi/audio_sample_packet.sv
++    vendor/hdmi/auxiliary_video_information_info_frame.sv vendor/hdmi/hdmi.sv
++    vendor/hdmi/packet_assembler.sv vendor/hdmi/packet_picker.sv
++    vendor/hdmi/serializer.sv vendor/hdmi/source_product_description_info_frame.sv
++    vendor/hdmi/tmds_channel.sv
++    vendor/T80/T80_Pack.vhd vendor/T80/T80_ALU.vhd vendor/T80/T80_MCode.vhd
++    vendor/T80/T80_Reg.vhd vendor/T80/T80.vhd vendor/T80/T80pa.vhd"
++roms="gen/config.hex"
++{
++    echo "set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C"
++    for f in $sources pacman.cst pacman.sdc; do echo "add_file ../../$f"; done
++    echo "set_option -synthesis_tool gowinsynthesis"
++    echo "set_option -output_base_name $name"
++    echo "set_option -verilog_std sysv2017"
++    echo "set_option -vhdl_std vhd2008"
++    echo "set_option -top_module pacman_tn20k_top"
++    # the SD card pins are dual purpose; the JTAG pins are left alone, so that
++    # the next core can be loaded
++    echo "set_option -use_sspi_as_gpio 1"
++    echo "set_option -place_option 2"
++    echo "set_option -route_option 1"
++    echo "set_option -rw_check_on_ram 1"
++    echo "set_option -bit_compress 0"
++    echo "run all"
++} > $dir/build.tcl
++
++free_kb=$(df -k . | awk 'NR==2 {print $4}')
++[ "$free_kb" -gt 1572864 ] || { echo "less than 1.5 GB free, not building" >&2; exit 1; }
++
++rm -f out/$name.bin $out/unchecked.bin $dir/impl/pnr/$name.fs
++if ! (cd $dir && nice -n 15 ../../../../shared/tang/tools/gw_sh.sh \
++        build.tcl -NSAppSleepDisabled YES < /dev/null > ../../$out/build.log 2>&1); then
++    echo "build failed, see $out/build.log" >&2; grep -E '^ERROR' $out/build.log | head >&2; exit 1
++fi
++if grep -E '^ERROR|Cannot open file|can.t open file' $out/build.log; then exit 1; fi
++# a signal used before its declaration may be silently disconnected
++if grep EX3638 $out/build.log; then exit 1; fi
++[ -f $dir/impl/pnr/$name.fs ] || { echo "no bitstream, see $out/build.log" >&2; exit 1; }
++
++# out/<name>.bin appears only if every check passes
++python3 ../../shared/tang/tools/fs_to_bin.py $dir/impl/pnr/$name.fs $out/unchecked.bin
++cmp -s $out/unchecked.bin $dir/impl/pnr/$name.bin || echo "note: differs from Gowin's own .bin"
++cp $dir/impl/pnr/$name.rpt.txt $out/resources.rpt.txt
++cp $dir/impl/pnr/${name}_tr_content.html $out/timing.html
++cp $dir/impl/pnr/$name.pin.html $out/pins.html
++cp $dir/impl/pnr/device.cfg $out/device.cfg
++grep -q '^set JTAG regular_io = false' $out/device.cfg ||
++    { echo "the JTAG pins are not left as JTAG: see $out/device.cfg" >&2; exit 1; }
++size=$(wc -c < $out/unchecked.bin | tr -d ' ')
++[ "$size" -le 913408 ] || { echo "bitstream of $size bytes is too large" >&2; exit 1; }
++python3 tools/check_config_rom.py $out/unchecked.bin $roms
++python3 tools/check_timing.py $out/timing.html
++mv $out/unchecked.bin out/$name.bin
++echo "out/$name.bin: $size bytes, no timing violations, JTAG pins left alone"
+diff --git a/cores/pacman/config/pacman.xml b/cores/pacman/config/pacman.xml
+new file mode 100644
+index 0000000..4a025fd
+--- /dev/null
++++ b/cores/pacman/config/pacman.xml
+@@ -0,0 +1,87 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Pac-Man core: menu shown by the FPGA Companion -->
++<config name="PacMan" version="0">
++  <actions>
++    <action name="init">
++      <load file="pacman.ini"/>
++      <set id="R" value="1"/>
++    </action>
++    <action name="ready">
++      <set id="R" value="0"/>
++    </action>
++    <action name="save">
++      <save file="pacman.ini"/>
++    </action>
++    <action name="reset">
++      <set id="R" value="1"/>
++      <delay ms="10"/>
++      <set id="R" value="0"/>
++    </action>
++    <action name="reset_hide">
++      <link action="reset"/>
++      <hide/>
++    </action>
++    <action name="hide">
++      <hide/>
++    </action>
++  </actions>
++
++  <menu label="Pac-Man">
++    <fileselector label="Game" ext="arc" index="0" action="hide"/>
++    <menu label="Picture">
++      <list label="Screen:" id="S" default="0">
++        <listentry label="1280x720" value="0"/>
++        <listentry label="1024x600" value="1"/>
++      </list>
++      <list label="Size:" id="P" default="0">
++        <listentry label="Sharp" value="0"/>
++        <listentry label="Full height" value="1"/>
++      </list>
++      <list label="Monitor:" id="O" default="0">
++        <listentry label="Normal" value="0"/>
++        <listentry label="Upside down" value="1"/>
++        <listentry label="On its side" value="2"/>
++      </list>
++    </menu>
++    <menu label="Game settings">
++      <list label="Lives:" id="L" default="2">
++        <listentry label="1" value="0"/>
++        <listentry label="2" value="1"/>
++        <listentry label="3" value="2"/>
++        <listentry label="5" value="3"/>
++      </list>
++      <list label="Bonus life:" id="B" default="0">
++        <listentry label="10000" value="0"/>
++        <listentry label="15000" value="1"/>
++        <listentry label="20000" value="2"/>
++        <listentry label="None" value="3"/>
++      </list>
++      <list label="Difficulty:" id="D" default="0">
++        <listentry label="Normal" value="0"/>
++        <listentry label="Hard" value="1"/>
++      </list>
++      <list label="Coins:" id="C" default="0">
++        <listentry label="1 per game" value="0"/>
++        <listentry label="2 per game" value="1"/>
++        <listentry label="2 games" value="2"/>
++        <listentry label="Free play" value="3"/>
++      </list>
++      <list label="Ghost names:" id="G" default="0">
++        <listentry label="Normal" value="0"/>
++        <listentry label="Alternate" value="1"/>
++      </list>
++      <list label="Cabinet:" id="K" default="0">
++        <listentry label="Upright" value="0"/>
++        <listentry label="Table" value="1"/>
++      </list>
++    </menu>
++    <list label="Volume:" id="A" default="3">
++      <listentry label="Mute" value="0"/>
++      <listentry label="25%" value="1"/>
++      <listentry label="50%" value="2"/>
++      <listentry label="100%" value="3"/>
++    </list>
++    <button label="Save settings" action="save"/>
++    <button label="Reset" action="reset_hide"/>
++  </menu>
++</config>
+diff --git a/cores/pacman/mistle.sha256 b/cores/pacman/mistle.sha256
+new file mode 100644
+index 0000000..f5d767f
+--- /dev/null
++++ b/cores/pacman/mistle.sha256
+@@ -0,0 +1,4 @@
++61df0cd2fdc1120a54a7230eedeb3c2f5c4c1dd37c633db720b6fe5685a168f7  vendor/mistle/mcu_spi.v  cores/amiga500/upstream/src/misc/mcu_spi.v
++9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  vendor/mistle/sd_card.v  cores/amiga500/upstream/src/misc/sd_card.v
++a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  vendor/mistle/sd_rw.v  cores/amiga500/upstream/src/misc/sd_rw.v
++326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  vendor/mistle/sdcmd_ctrl.v  cores/amiga500/upstream/src/misc/sdcmd_ctrl.v
+diff --git a/cores/pacman/pacman.cst b/cores/pacman/pacman.cst
+new file mode 100644
+index 0000000..0518cb7
+--- /dev/null
++++ b/cores/pacman/pacman.cst
+@@ -0,0 +1,56 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// As sms/sms.cst of this project.
++// Tang Nano 20K pins, those verified on the board by loader/loader.cst (and
++// used by MiSTeryNano). The SDRAM pins have none: Gowin connects the
++// O_sdram_* / IO_sdram_* ports to the memory in the package by name.
++
++IO_LOC "clk" 4;
++IO_PORT "clk" IO_TYPE=LVCMOS33 PULL_MODE=UP;
++
++// companion (Pico) SPI: MiSTle M0S pins 0..4
++IO_LOC "spi_miso" 42;
++IO_PORT "spi_miso" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_mosi" 41;
++IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_csn" 56;
++IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_sck" 54;
++IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_irqn" 51;
++IO_PORT "spi_irqn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++
++IO_LOC "sd_clk" 83;
++IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_cmd" 82;
++IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[0]" 84;
++IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[1]" 85;
++IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[2]" 80;
++IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[3]" 81;
++IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++
++IO_LOC "leds_n[0]" 15;
++IO_LOC "leds_n[1]" 16;
++IO_LOC "leds_n[2]" 17;
++IO_LOC "leds_n[3]" 18;
++IO_LOC "leds_n[4]" 19;
++IO_LOC "leds_n[5]" 20;
++IO_PORT "leds_n[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++
++// HDMI
++IO_LOC "tmds_clk_p" 33,34;
++IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[0]" 35,36;
++IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[1]" 37,38;
++IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[2]" 39,40;
++IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
+diff --git a/cores/pacman/pacman.sdc b/cores/pacman/pacman.sdc
+new file mode 100644
+index 0000000..d3211b3
+--- /dev/null
++++ b/cores/pacman/pacman.sdc
+@@ -0,0 +1,12 @@
++// 27 MHz crystal and the clocks the two PLLs make from it (as arcade/arcade.sdc)
++create_clock -name clk_osc -period 37.037 -waveform {0 18.518} [get_ports {clk}]
++create_clock -name clk_core -period 41.152 -waveform {0 20.576} [get_nets {clk_core}]
++create_clock -name clk_mem -period 20.576 -waveform {0 10.288} [get_nets {clk_mem}]
++create_clock -name clk_x5 -period 2.694 -waveform {0 1.347} [get_nets {clk_x5}]
++create_clock -name clk_pixel -period 13.468 -waveform {0 6.734} [get_nets {clk_pixel}]
++// the SPI clock from the Pico (20 MHz)
++create_clock -name clk_spi -period 50 -waveform {0 25} [get_ports {spi_sck}]
++// The domains meet only through synchronised toggles, whose data stand still
++// until the next toggle, and through the two-clock line buffer: no path between
++// them is timed.
++set_clock_groups -asynchronous -group [get_clocks {clk_spi}] -group [get_clocks {clk_core}] -group [get_clocks {clk_mem}] -group [get_clocks {clk_pixel clk_x5}] -group [get_clocks {clk_osc}]
+diff --git a/cores/pacman/rtl/companion_pacman.v b/cores/pacman/rtl/companion_pacman.v
+new file mode 100644
+index 0000000..05cce77
+--- /dev/null
++++ b/cores/pacman/rtl/companion_pacman.v
+@@ -0,0 +1,123 @@
++// The whole Pico side of the core: SPI receiver, system control, input and SD
++// card. The overlay (SPI target 2) lives with the video; its bytes are passed
++// on. mcu_spi and sd_card are MiSTle's modules (NanoMig), used unchanged; the
++// wiring is that of sms/rtl/companion_sms.v of this project.
++// SPDX-License-Identifier: GPL-3.0-only
++module companion_pacman #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter SD_CLK_DIV = 3'd0,     // 24.3 MHz / 2 = 12.15 MHz
++    parameter SD_SIMULATE = 0
++) (
++    input  wire        clk,
++    input  wire        reset,
++
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    // the core's own sector access (the game file in drive 0)
++    input  wire        sd_rstart,
++    input  wire [31:0] sd_rsector,
++    output wire        sd_rbusy,
++    output wire        sd_rdone,
++    output wire        sd_outen,
++    output wire [8:0]  sd_outaddr,
++    output wire [7:0]  sd_outbyte,
++    output wire [7:0]  sd_image_mounted,
++    output wire [63:0] sd_image_size,
++
++    // overlay bytes
++    output wire        osd_strobe,
++    output wire        mcu_start,
++    output wire [7:0]  mcu_data,
++
++    output wire [7:0]  ctl,
++
++    output wire        cfg_reset,
++    output wire        cfg_small,
++    output wire        cfg_full,
++    output wire [1:0]  cfg_monitor,
++    output wire [1:0]  cfg_volume,
++    output wire [1:0]  cfg_lives,
++    output wire [1:0]  cfg_bonus,
++    output wire [1:0]  cfg_coinage,
++    output wire        cfg_hard,
++    output wire        cfg_names,
++    output wire        cfg_cocktail,
++
++    output wire        config_read,
++    output wire [1:0]  leds
++);
++    wire       sys_strobe, hid_strobe, sdc_strobe, start;
++    wire [7:0] sys_data, hid_data, sdc_data;
++    assign mcu_start = start;
++
++    mcu_spi mcu (
++        .clk(clk), .reset(reset),
++        .spi_io_ss(spi_csn), .spi_io_clk(spi_sck),
++        .spi_io_din(spi_mosi), .spi_io_dout(spi_miso),
++        .mcu_sys_strobe(sys_strobe), .mcu_hid_strobe(hid_strobe),
++        .mcu_osd_strobe(osd_strobe), .mcu_sdc_strobe(sdc_strobe),
++        .mcu_start(start), .mcu_dout(mcu_data),
++        .mcu_sys_din(sys_data), .mcu_hid_din(hid_data),
++        .mcu_osd_din(8'h00),    .mcu_sdc_din(sdc_data)
++    );
++
++    // a pulse when the overlay is switched on
++    reg o_command, o_first, osd_opened;
++    always @(posedge clk) begin
++        osd_opened <= 1'b0;
++        if (osd_strobe) begin
++            if (start) begin
++                o_command <= mcu_data == 8'd1;
++                o_first <= 1'b1;
++            end else begin
++                o_first <= 1'b0;
++                if (o_command && o_first && mcu_data[0]) osd_opened <= 1'b1;
++            end
++        end
++    end
++
++    hid_pacman hid (
++        .clk(clk), .reset(reset), .release_pads(osd_opened),
++        .data_in_strobe(hid_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(hid_data), .ctl(ctl)
++    );
++
++    wire       sdc_int;
++    wire [7:0] int_ack;
++
++    sysctrl_pacman #(.CONFIG_FILE(CONFIG_FILE)) sysctrl (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(sys_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(sys_data),
++        .int_out_n(spi_irqn),
++        .int_in({4'b0000, sdc_int, 3'b000}), .int_ack(int_ack),
++        .leds(leds), .config_read(config_read),
++        .cfg_reset(cfg_reset), .cfg_small(cfg_small), .cfg_full(cfg_full),
++        .cfg_monitor(cfg_monitor), .cfg_volume(cfg_volume),
++        .cfg_lives(cfg_lives), .cfg_bonus(cfg_bonus),
++        .cfg_coinage(cfg_coinage), .cfg_hard(cfg_hard),
++        .cfg_names(cfg_names), .cfg_cocktail(cfg_cocktail)
++    );
++
++    // The card is shared: the Pico's file system and the core's game file.
++    sd_card #(.CLK_DIV(SD_CLK_DIV), .SIMULATE(SD_SIMULATE)) card (
++        .rstn(!reset), .clk(clk),
++        .sdclk(sd_clk), .sdcmd(sd_cmd), .sddat(sd_dat),
++        .data_strobe(sdc_strobe), .data_start(start),
++        .data_in(mcu_data), .data_out(sdc_data),
++        .irq(sdc_int), .iack(int_ack[3]),
++        .image_size(sd_image_size), .image_mounted(sd_image_mounted),
++        .rstart({7'd0, sd_rstart}), .wstart(8'd0), .rsector(sd_rsector),
++        .rsrc(), .rbusy(sd_rbusy), .rdone(sd_rdone),
++        .inbyte(8'd0), .outen(sd_outen), .outaddr(sd_outaddr),
++        .outbyte(sd_outbyte)
++    );
++endmodule
+diff --git a/cores/pacman/rtl/fb_sdram.sv b/cores/pacman/rtl/fb_sdram.sv
+new file mode 100644
+index 0000000..7597bf6
+--- /dev/null
++++ b/cores/pacman/rtl/fb_sdram.sv
+@@ -0,0 +1,238 @@
++// Three picture buffers in the SDRAM of the FPGA package, written one pixel at
++// a time by the game (at any address: that is what turns the picture upright)
++// and read a whole screen line at a time by the video side. Written for this
++// project.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// (Changed from the Arcade core's for Pac-Man's 288 pixel lines: up to 144
++// words of a line are read, the line buffer holds 256 words a line.)
++// A picture line of up to 512 pixels is one SDRAM row (256 words of 32 bit,
++// two pixels a word): {buffer[1:0], line[8:0]} is the row, pixel[8:1] the
++// column, pixel[0] the half of the word.
++//
++// Three buffers, so that neither side waits and no picture is shown half
++// drawn: the game fills "wr"; when it has finished a frame that becomes
++// "ready" and the game moves to the buffer that is neither that one nor the
++// one on screen; at the start of a screen frame "ready" goes on screen.
++//
++// clk: 48.6 MHz. The SDRAM gets the same clock lagging by 135 degrees: a
++// command registered at one edge is taken by the memory 7.7 ns later, and CAS
++// latency 2 data are stable at the second FPGA edge after the registering one.
++//
++// Load: a pixel every 8 clocks while the beam is in the picture, 6 clocks a
++// write; a line fetch is split into bursts of 16 words so that writes wait at
++// most about 25 clocks (the queue holds 16).
++module fb_sdram #(
++    parameter integer INIT_CYCLES = 10000,     // 200 us
++    parameter integer REFRESH_CYCLES = 370     // 7.6 us
++) (
++    input  wire        clk,
++    input  wire        reset,
++
++    // writes, from the game's clock: data stable from one change of wr_toggle
++    // to the next (8 clocks of clk or more)
++    input  wire        wr_toggle,
++    input  wire [17:0] wr_addr,        // {line[8:0], pixel[8:0]}
++    input  wire [15:0] wr_data,
++    input  wire        done_toggle,    // the frame is complete
++
++    // reads, from the video clock: data stable from one change of rd_toggle to
++    // the next
++    input  wire        rd_toggle,
++    input  wire [8:0]  rd_line,
++    input  wire        rd_bank,        // which half of the line buffer
++    input  wire [7:0]  rd_words,       // 1..144
++    input  wire        screen_toggle,  // the screen starts a new frame
++
++    // into the line buffer (written with clk)
++    output reg         lb_we,
++    output reg  [8:0]  lb_addr,        // {rd_bank, word[7:0]}
++    output reg  [31:0] lb_data,
++
++    output reg         ready,          // the memory is initialised
++    output reg         overflow,       // sticky: a pixel was lost (never)
++
++    // the SDRAM
++    output wire        sdram_cke,
++    output wire        sdram_cs_n,
++    output wire        sdram_ras_n,
++    output wire        sdram_cas_n,
++    output wire        sdram_we_n,
++    output reg  [10:0] sdram_a,
++    output reg  [1:0]  sdram_ba,
++    output reg  [3:0]  sdram_dqm,
++    inout  wire [31:0] sdram_dq
++);
++    localparam [3:0] NOP = 4'b0111, PRE = 4'b0010, REF = 4'b0001,
++                     MODE = 4'b0000, ACT = 4'b0011, RD = 4'b0101, WR = 4'b0100;
++    reg [3:0] command = NOP;
++    assign {sdram_cs_n, sdram_ras_n, sdram_cas_n, sdram_we_n} = command;
++    assign sdram_cke = 1'b1;
++    reg        drive = 1'b0;
++    reg [31:0] dq_out = 32'd0;
++    assign sdram_dq = drive ? dq_out : 32'bz;
++
++    // ---- the other clocks' events ----
++    reg [2:0] s_wr = 3'd0, s_done = 3'd0, s_rd = 3'd0, s_screen = 3'd0;
++    always @(posedge clk) begin
++        s_wr <= {s_wr[1:0], wr_toggle};
++        s_done <= {s_done[1:0], done_toggle};
++        s_rd <= {s_rd[1:0], rd_toggle};
++        s_screen <= {s_screen[1:0], screen_toggle};
++    end
++    // pixels drawn while the memory is still being initialised are dropped
++    wire push = (s_wr[2] ^ s_wr[1]) && ready;
++    wire game_done = s_done[2] ^ s_done[1];
++    wire fetch = s_rd[2] ^ s_rd[1];
++    wire screen = s_screen[2] ^ s_screen[1];
++
++    // ---- the write queue ----
++    reg [33:0] queue [0:15];
++    reg [4:0]  head = 5'd0, tail = 5'd0;
++    wire       empty = head == tail;
++    wire       full = (head - tail) == 5'd16;
++    wire [33:0] front = queue[tail[3:0]];
++    always @(posedge clk) begin
++        if (push && !full) queue[head[3:0]] <= {wr_addr, wr_data};
++    end
++
++    // ---- which buffer is which ----
++    reg [1:0] wr_buf = 2'd0, ready_buf = 2'd1, shown_buf = 2'd2;
++    reg       fresh = 1'b0;       // ready_buf holds a frame not yet shown
++    reg       done_pending = 1'b0;
++
++    // ---- the line fetch ----
++    reg       fetching = 1'b0;
++    reg [8:0] line = 9'd0;
++    reg       bank = 1'b0;
++    reg [7:0] words = 8'd0, issued = 8'd0, received = 8'd0;
++    reg [1:0] pipe = 2'd0;
++
++    localparam [3:0] S_POWER = 0, S_PRE = 1, S_REF1 = 2, S_REF2 = 3, S_MODE = 4,
++                     S_IDLE = 5, S_W_ACT = 6, S_W_END = 7, S_R_ACT = 8,
++                     S_R_BURST = 9, S_R_DRAIN = 10, S_R_END = 11, S_REF = 12;
++    reg [3:0]  state = S_POWER;
++    reg [13:0] init_count = 14'd0;
++    reg [9:0]  refresh_count = 10'd0;
++    reg [3:0]  wait_count = 4'd0;
++    reg [4:0]  burst = 5'd0;
++    reg [33:0] job = 34'd0;
++    wire [8:0] job_line = job[33:25];
++    wire [8:0] job_pixel = job[24:16];
++    wire       read_turn = fetching && issued != words;
++
++    always @(posedge clk) begin
++        command <= NOP;
++        drive <= 1'b0;
++        lb_we <= 1'b0;
++        if (push) begin
++            if (full) overflow <= 1'b1;
++            else head <= head + 5'd1;
++        end
++        // read data, two edges after the READ command was registered
++        pipe <= {pipe[0], 1'b0};
++        if (pipe[1]) begin
++            lb_we <= 1'b1;
++            lb_addr <= {bank, received[7:0]};
++            lb_data <= sdram_dq;
++            received <= received + 8'd1;
++            if (received + 8'd1 == words) fetching <= 1'b0;
++        end
++        if (fetch) begin
++            fetching <= rd_words != 8'd0;
++            line <= rd_line;
++            bank <= rd_bank;
++            words <= rd_words;
++            issued <= 8'd0;
++            received <= 8'd0;
++        end
++        // buffers: the frame is complete once its last pixels are in memory
++        if (game_done) done_pending <= 1'b1;
++        if (screen && fresh) begin
++            shown_buf <= ready_buf;
++            fresh <= 1'b0;
++        end else if (done_pending && empty && state == S_IDLE) begin
++            done_pending <= 1'b0;
++            ready_buf <= wr_buf;
++            fresh <= 1'b1;
++            wr_buf <= 2'd3 - wr_buf - shown_buf;
++        end
++
++        if (ready && refresh_count != REFRESH_CYCLES)
++            refresh_count <= refresh_count + 10'd1;
++        if (wait_count != 4'd0) wait_count <= wait_count - 4'd1;
++
++        case (state)
++        S_POWER:
++            if (init_count == INIT_CYCLES - 1) begin
++                command <= PRE; sdram_a <= 11'h400; sdram_ba <= 2'd0;
++                wait_count <= 4'd2; state <= S_PRE;
++            end else
++                init_count <= init_count + 14'd1;
++        S_PRE: if (wait_count == 0) begin command <= REF; wait_count <= 4'd5; state <= S_REF1; end
++        S_REF1: if (wait_count == 0) begin command <= REF; wait_count <= 4'd5; state <= S_REF2; end
++        S_REF2: if (wait_count == 0) begin
++            command <= MODE; sdram_a <= 11'h020;      // burst 1, CAS latency 2
++            sdram_ba <= 2'd0; wait_count <= 4'd2; state <= S_MODE;
++        end
++        S_MODE: if (wait_count == 0) begin ready <= 1'b1; state <= S_IDLE; end
++        S_IDLE: begin
++            sdram_dqm <= 4'h0;
++            if (refresh_count == REFRESH_CYCLES) begin
++                command <= REF; refresh_count <= 10'd0;
++                wait_count <= 4'd4; state <= S_REF;
++            end else if (read_turn && (head - tail) < 5'd8) begin
++                command <= ACT; sdram_ba <= 2'd0;
++                sdram_a <= {shown_buf, line};
++                wait_count <= 4'd1; state <= S_R_ACT;
++            end else if (!empty) begin
++                job <= front;
++                tail <= tail + 5'd1;
++                command <= ACT; sdram_ba <= 2'd0;
++                sdram_a <= {wr_buf, front[33:25]};
++                wait_count <= 4'd1; state <= S_W_ACT;
++            end
++        end
++        S_W_ACT: if (wait_count == 0) begin
++            command <= WR;
++            sdram_a <= {3'b100, job_pixel[8:1]};      // auto precharge
++            sdram_dqm <= job_pixel[0] ? 4'b0011 : 4'b1100;
++            dq_out <= {job[15:0], job[15:0]};
++            drive <= 1'b1;
++            wait_count <= 4'd2; state <= S_W_END;
++        end
++        S_W_END: begin
++            sdram_dqm <= 4'h0;
++            if (wait_count == 0) state <= S_IDLE;
++        end
++        S_R_ACT: if (wait_count == 0) begin burst <= 5'd0; state <= S_R_BURST; end
++        S_R_BURST: begin
++            command <= RD;
++            sdram_dqm <= 4'h0;
++            sdram_a <= {3'b000, issued[7:0]};
++            pipe[0] <= 1'b1;
++            issued <= issued + 8'd1;
++            burst <= burst + 5'd1;
++            if (issued + 8'd1 == words || burst == 5'd15) begin
++                wait_count <= 4'd3; state <= S_R_DRAIN;
++            end
++        end
++        S_R_DRAIN: if (wait_count == 0) begin
++            command <= PRE; sdram_a <= 11'h400;
++            wait_count <= 4'd1; state <= S_R_END;
++        end
++        S_R_END: if (wait_count == 0) state <= S_IDLE;
++        S_REF: if (wait_count == 0) state <= S_IDLE;
++        default: state <= S_POWER;
++        endcase
++
++        if (reset) begin
++            state <= S_POWER; init_count <= 14'd0; refresh_count <= 10'd0;
++            wait_count <= 4'd0; command <= NOP; drive <= 1'b0;
++            ready <= 1'b0; overflow <= 1'b0; head <= 5'd0; tail <= 5'd0;
++            fetching <= 1'b0; pipe <= 2'd0; done_pending <= 1'b0; fresh <= 1'b0;
++            wr_buf <= 2'd0; ready_buf <= 2'd1; shown_buf <= 2'd2;
++            lb_we <= 1'b0; sdram_dqm <= 4'hf; sdram_a <= 11'd0; sdram_ba <= 2'd0;
++        end
++    end
++endmodule
+diff --git a/cores/pacman/rtl/fb_video.sv b/cores/pacman/rtl/fb_video.sv
+new file mode 100644
+index 0000000..8160f20
+--- /dev/null
++++ b/cores/pacman/rtl/fb_video.sv
+@@ -0,0 +1,198 @@
++// The 1280x720 screen: reads the picture a line at a time out of the frame
++// buffer (rtl/fb_sdram.sv), scales it into the chosen window, and lays the
++// Companion's overlay over it. The overlay wiring follows sms/rtl/sms_video.sv
++// of this project. Written for this project.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// The picture in memory is 224 x 288 (turned upright) or 288 x 224 (as the
++// beam drew it, for a screen standing on its side).
++//
++//   screen    size         upright           on its side
++//   1280x720  sharp        448 x 576         864 x 672   (2x, 3x)
++//   1280x720  full height  540 x 720         960 x 720   (3:4, 4:3)
++//   1024x600  sharp        448 x 576         576 x 448   (2x, 2x)
++//   1024x600  full height  450 x 600         800 x 600
++//
++// For 1024x600 the picture sits in the top left 1024x600 of the 720p frame,
++// which is all that such a screen shows when it does not scale.
++module fb_video #(
++    parameter integer FRAME_W = 1650,
++    parameter integer FRAME_H = 750
++) (
++    // memory clock side: the line buffer's write port
++    input  wire        clk_mem,
++    input  wire        lb_we,
++    input  wire [8:0]  lb_addr,
++    input  wire [31:0] lb_data,
++
++    // game clock side
++    input  wire        clk,
++    input  wire        small_screen,     // 1024x600
++    input  wire        full_height,
++    input  wire        sideways,
++    input  wire [1:0]  status,           // 0 waiting, 1 loading, 2 bad file, 3 running
++    // overlay bytes from the Companion
++    input  wire        osd_strobe,
++    input  wire        osd_start,
++    input  wire [7:0]  osd_data,
++
++    // pixel clock side
++    input  wire        clk_pixel,
++    input  wire        pixel_reset,
++    input  wire [10:0] cx,
++    input  wire [9:0]  cy,
++    output wire [23:0] rgb,              // one clock behind cx / cy
++
++    // requests to the frame buffer (data stable between toggles)
++    output reg         rd_toggle,
++    output reg  [8:0]  rd_line,
++    output reg         rd_bank,
++    output reg  [7:0]  rd_words,
++    output reg         screen_toggle
++);
++    // ---- slowly changing signals, to the pixel clock ----
++    reg [4:0] m1 = 5'd0, m2 = 5'd0;
++    always @(posedge clk_pixel) begin
++        m1 <= {small_screen, full_height, sideways, status};
++        m2 <= m1;
++    end
++    // taken over once a frame, in the blanking, so that a change of settings
++    // never splits a picture
++    reg       p_small = 1'b0, p_full = 1'b0, p_side = 1'b0;
++    reg [1:0] p_status = 2'd0;
++    always @(posedge clk_pixel)
++        if (cx == 11'd8 && cy == 10'd723) begin
++            p_small <= m2[4];
++            p_full <= m2[3];
++            p_side <= m2[2];
++            p_status <= m2[1:0];
++        end
++
++    reg [10:0] x0, w;
++    reg [9:0]  y0, h;
++    always @* begin
++        case ({p_small, p_full, p_side})
++            3'b000: begin x0 = 11'd416; y0 = 10'd72;  w = 11'd448; h = 10'd576; end
++            3'b001: begin x0 = 11'd208; y0 = 10'd24;  w = 11'd864; h = 10'd672; end
++            3'b010: begin x0 = 11'd370; y0 = 10'd0;   w = 11'd540; h = 10'd720; end
++            3'b011: begin x0 = 11'd160; y0 = 10'd0;   w = 11'd960; h = 10'd720; end
++            3'b100: begin x0 = 11'd288; y0 = 10'd12;  w = 11'd448; h = 10'd576; end
++            3'b101: begin x0 = 11'd224; y0 = 10'd76;  w = 11'd576; h = 10'd448; end
++            3'b110: begin x0 = 11'd287; y0 = 10'd0;   w = 11'd450; h = 10'd600; end
++            3'b111: begin x0 = 11'd112; y0 = 10'd0;   w = 11'd800; h = 10'd600; end
++        endcase
++    end
++    wire [10:0] src_w = p_side ? 11'd288 : 11'd224;
++    wire [9:0]  src_h = p_side ? 10'd224 : 10'd288;
++
++    // ---- one line ahead: which source line the next screen line shows ----
++    wire [9:0]  next_cy = cy == FRAME_H - 1 ? 10'd0 : cy + 10'd1;
++    wire        first = next_cy == y0;
++    wire        in_lines = next_cy >= y0 && {1'b0, next_cy} < {1'b0, y0} + {1'b0, h};
++    reg [8:0]   next_row;
++    reg [10:0]  yacc;
++    reg         next_vis, cur_vis, cur_bank;
++    wire [10:0] ysum = yacc + {1'b0, src_h};
++    wire        advance = ysum >= {1'b0, h};
++    wire [8:0]  row_after = first ? 9'd0 : next_row + {8'd0, advance};
++
++    always @(posedge clk_pixel) begin
++        if (cx == 11'd0) begin
++            cur_vis <= next_vis;
++            cur_bank <= next_row[0];
++            next_vis <= in_lines;
++            if (in_lines) begin
++                next_row <= row_after;
++                yacc <= first ? 11'd0 : advance ? ysum - {1'b0, h} : ysum;
++                if (first || advance) begin
++                    rd_toggle <= !rd_toggle;
++                    rd_line <= row_after;
++                    rd_bank <= row_after[0];
++                    rd_words <= src_w[8:1];
++                end
++            end
++            if (cy == 10'd721) screen_toggle <= !screen_toggle;
++        end
++        if (pixel_reset) begin
++            rd_toggle <= 1'b0; screen_toggle <= 1'b0; next_vis <= 1'b0;
++            cur_vis <= 1'b0; cur_bank <= 1'b0; next_row <= 9'd0; yacc <= 11'd0;
++            rd_line <= 9'd0; rd_bank <= 1'b0; rd_words <= 8'd112;
++        end
++    end
++
++    // ---- the line buffer: two lines of 256 words, two pixels a word ----
++    reg [31:0] lbuf [0:511];
++    always @(posedge clk_mem) if (lb_we) lbuf[lb_addr] <= lb_data;
++
++    // col / in_window describe the pixel after the one cx names
++    reg [8:0]   col;
++    reg [10:0]  xacc;
++    reg         in_window;
++    wire [11:0] next2 = {1'b0, cx} + 12'd2;
++    wire [11:0] xsum = {1'b0, xacc} + {1'b0, src_w};
++    reg [31:0]  pair;
++    reg         half, visible;
++
++    always @(posedge clk_pixel) begin
++        if (next2 == {1'b0, x0}) begin
++            col <= 9'd0;
++            xacc <= 11'd0;
++            in_window <= 1'b1;
++        end else if (in_window) begin
++            if (next2 == {1'b0, x0} + {1'b0, w})
++                in_window <= 1'b0;
++            else if (xsum >= {1'b0, w}) begin
++                xacc <= xsum - {1'b0, w};
++                col <= col + 9'd1;
++            end else
++                xacc <= xsum[10:0];
++        end
++        pair <= lbuf[{cur_bank, col[8:1]}];
++        half <= col[0];
++        visible <= in_window && cur_vis;
++        if (pixel_reset) begin
++            in_window <= 1'b0;
++            visible <= 1'b0;
++        end
++    end
++
++    wire [14:0] shown = half ? pair[30:16] : pair[14:0];
++    // Without a running game the whole screen says why: blue waiting for a
++    // game, green loading one, red the file could not be used.
++    wire [23:0] game_rgb =
++        p_status == 2'd0 ? 24'h000055 :
++        p_status == 2'd1 ? 24'h005500 :
++        p_status == 2'd2 ? 24'h550000 :
++        visible ? {shown[14:10], shown[14:12], shown[9:5], shown[9:7],
++                   shown[4:0], shown[4:2]} : 24'h000000;
++
++    // ---- the Companion's overlay ----
++    reg       o_toggle = 1'b0, o_start;
++    reg [7:0] o_data;
++    always @(posedge clk)
++        if (osd_strobe) begin
++            o_toggle <= !o_toggle;
++            o_start <= osd_start;
++            o_data <= osd_data;
++        end
++    reg [2:0] o_sync = 3'd0;
++    always @(posedge clk_pixel) o_sync <= {o_sync[1:0], o_toggle};
++    wire p_strobe = o_sync[2] ^ o_sync[1];
++
++    // The overlay centres itself on the sync pulses it is given. These are
++    // placed so that its window lands in the middle of the screen.
++    wire [10:0] osd_hs = p_small ? FRAME_W / 2 + 512 : FRAME_W / 2 + 640;
++    wire [9:0]  osd_vs = p_small ? FRAME_H / 2 + 300 : FRAME_H / 2 + 360;
++    wire ohs = cx >= osd_hs && cx < osd_hs + 11'd40;
++    wire ovs = !(cy >= osd_vs && cy < osd_vs + 10'd5);
++
++    wire [5:0] r, g, b;
++    osd_u8g2 osd (
++        .clk(clk_pixel), .reset(pixel_reset),
++        .data_in_strobe(p_strobe), .data_in_start(o_start), .data_in(o_data),
++        .hs(ohs), .vs(ovs),
++        .r_in(game_rgb[23:18]), .g_in(game_rgb[15:10]), .b_in(game_rgb[7:2]),
++        .r_out(r), .g_out(g), .b_out(b), .osd_status()
++    );
++    assign rgb = {r, r[5:4], g, g[5:4], b, b[5:4]};
++endmodule
+diff --git a/cores/pacman/rtl/hid_pacman.v b/cores/pacman/rtl/hid_pacman.v
+new file mode 100644
+index 0000000..305288b
+--- /dev/null
++++ b/cores/pacman/rtl/hid_pacman.v
+@@ -0,0 +1,116 @@
++// The Companion's input target (SPI target 1) for the arcade core. Written for
++// this project, grown from sms/rtl/hid_sms.v.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++//   command 0  status: replies version 1.0
++//   command 1  key: bit 7 set = released, bits 6:0 = USB HID usage code
++//              (modifiers are sent as 0x68 + modifier bit number)
++//   command 3  joystick: device, buttons, analogue x, analogue y, extra
++//              buttons. buttons: 0 right, 1 left, 2 down, 3 up, 4..7 A B X Y.
++//              extra: 0 L, 1 R, 2 Select, 3 Start
++//
++// One player's controls come out; every pad (devices 0..3) and the keyboard
++// drive them, as an upright cabinet has one set that both players share.
++//
++//   control      pad                 keyboard
++//   directions   d-pad or stick      cursor keys
++//   fire / hop   A, B, X, Y          Space, Z, X, left or right Ctrl, left Alt
++//   coin         Select or L         5, 6, C, Tab, right Shift
++//   start 1      Start               1, Enter
++//   start 2      R                   2
++//
++// ctl: 0 right, 1 left, 2 up, 3 down, 4 fire, 5 coin, 6 start 1, 7 start 2
++module hid_pacman (
++    input  wire       clk,
++    input  wire       reset,
++    input  wire       release_pads,   // the overlay opened: no more reports come
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++    output wire [7:0] ctl
++);
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] device;
++    reg [7:0] joy [0:3];       // buttons byte
++    reg [3:0] extra [0:3];     // L, R, Select, Start
++
++    // one flag per mapped key, so that releasing one of two keys with the same
++    // meaning does not release the other
++    reg k_right, k_left, k_up, k_down;
++    reg k_space, k_z, k_x, k_lctrl, k_rctrl, k_lalt;
++    reg k_5, k_6, k_c, k_tab, k_rshift;
++    reg k_1, k_enter, k_2;
++
++    wire pressed = !data_in[7];
++    integer i;
++
++    always @(posedge clk) begin
++        if (data_in_strobe) begin
++            if (data_in_start) begin
++                command <= data_in;
++                state <= 4'd0;
++                data_out <= 8'h00;
++            end else begin
++                if (state != 4'd15) state <= state + 4'd1;
++                data_out <= 8'h00;
++                case (command)
++                    8'd0: if (state == 4'd0) data_out <= 8'h01;
++                    8'd1: if (state == 4'd0)
++                        case (data_in[6:0])
++                            7'h4f: k_right  <= pressed;
++                            7'h50: k_left   <= pressed;
++                            7'h51: k_down   <= pressed;
++                            7'h52: k_up     <= pressed;
++                            7'h2c: k_space  <= pressed;
++                            7'h1d: k_z      <= pressed;
++                            7'h1b: k_x      <= pressed;
++                            7'h68: k_lctrl  <= pressed;
++                            7'h6c: k_rctrl  <= pressed;
++                            7'h6a: k_lalt   <= pressed;
++                            7'h22: k_5      <= pressed;
++                            7'h23: k_6      <= pressed;
++                            7'h06: k_c      <= pressed;
++                            7'h2b: k_tab    <= pressed;
++                            7'h6d: k_rshift <= pressed;
++                            7'h1e: k_1      <= pressed;
++                            7'h28: k_enter  <= pressed;
++                            7'h1f: k_2      <= pressed;
++                            default: ;
++                        endcase
++                    8'd3: begin
++                        if (state == 4'd0) device <= data_in;
++                        if (state == 4'd1 && device < 8'd4) joy[device[1:0]] <= data_in;
++                        if (state == 4'd4 && device < 8'd4) extra[device[1:0]] <= data_in[3:0];
++                    end
++                    default: ;
++                endcase
++            end
++        end
++        if (release_pads)
++            // the Pico sends gamepad reports to its menu while that is open, so
++            // a button held while opening it would otherwise stay held
++            for (i = 0; i < 4; i = i + 1) begin joy[i] <= 8'd0; extra[i] <= 4'd0; end
++        if (reset) begin
++            command <= 8'hff; state <= 4'd0; device <= 8'hff; data_out <= 8'h00;
++            for (i = 0; i < 4; i = i + 1) begin joy[i] <= 8'd0; extra[i] <= 4'd0; end
++            {k_right, k_left, k_up, k_down} <= 4'd0;
++            {k_space, k_z, k_x, k_lctrl, k_rctrl, k_lalt} <= 6'd0;
++            {k_5, k_6, k_c, k_tab, k_rshift} <= 5'd0;
++            {k_1, k_enter, k_2} <= 3'd0;
++        end
++    end
++
++    wire [7:0] j = joy[0] | joy[1] | joy[2] | joy[3];
++    wire [3:0] e = extra[0] | extra[1] | extra[2] | extra[3];
++
++    assign ctl = {e[1] | k_2,
++                  e[3] | k_1 | k_enter,
++                  e[2] | e[0] | k_5 | k_6 | k_c | k_tab | k_rshift,
++                  |j[7:4] | k_space | k_z | k_x | k_lctrl | k_rctrl | k_lalt,
++                  j[2] | k_down,
++                  j[3] | k_up,
++                  j[1] | k_left,
++                  j[0] | k_right};
++endmodule
+diff --git a/cores/pacman/rtl/pacman_core.sv b/cores/pacman/rtl/pacman_core.sv
+new file mode 100644
+index 0000000..c765b9d
+--- /dev/null
++++ b/cores/pacman/rtl/pacman_core.sv
+@@ -0,0 +1,330 @@
++// The Pac-Man machine on one clock with enables: the Z80, the memory map,
++// the interrupt and sound logic of harbaum's Pacman-TangNano9k top.sv, his
++// video logic (gen/video.v: vendor/pacman/video.v with patches/video.v.patch)
++// and the cabinet's wiring (controls and DIP switches). The ROMs are written
++// from the game file, not part of the bitstream. The ports are those of the
++// Arcade core's arcade_core.sv.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// clk is 24.3 MHz on the board (the original has 18.432 MHz / 6 = 3.072 MHz
++// for the Z80 and 6.144 MHz for the pixel: here the Z80 runs at clk/8 =
++// 3.0375 MHz, 98.9 % of the original).
++//
++// The picture. harbaum's video draws an upright picture 448 x 576 for an HDMI
++// screen (every game pixel twice, every line twice), from x and y counters it is
++// given. Here the counters run at half the clock (one step every second clock,
++// so a game pixel takes four clocks, as a beam pixel does in the Arcade core)
++// over only the even game lines: 616 steps a line, 288 lines, then 41 lines of
++// blanking in which the vertical blank interrupt fires. The upright picture
++// is cut to 224 x 288 and given to the frame buffer in the Arcade core's way, as
++// "beam" coordinates of a monitor standing on its side: pix_x = line,
++// pix_y = 223 - column.
++module pacman_core #(
++    parameter CAP_PHASE = 1'b1          // which half of a doubled pixel is taken
++) (
++    input  wire        clk,
++    input  wire        reset,          // holds the machine; ROM loading works
++
++    input  wire        dl_wr,
++    input  wire [15:0] dl_addr,
++    input  wire [7:0]  dl_data,
++
++    // controls, 1 = pressed: 0 right, 1 left, 2 up, 3 down, 4 (unused),
++    // 5 coin, 6 start 1, 7 start 2
++    input  wire [7:0]  ctl,
++    // DIP switches, as the menu gives them
++    input  wire [1:0]  dip_coinage,    // 1c/1cr, 2c/1cr, 1c/2cr, free
++    input  wire [1:0]  dip_lives,      // 1, 2, 3, 5
++    input  wire [1:0]  dip_bonus,      // 10000, 15000, 20000, none
++    input  wire        dip_hard,       // difficulty: 0 normal, 1 hard
++    input  wire        dip_names,      // ghost names: 0 normal, 1 alternate
++    input  wire        dip_cocktail,   // 0 upright, 1 cocktail table
++
++    // visible picture as the beam of a monitor on its side would draw it:
++    // 288 pixels x 224 lines
++    output reg         pix_valid,      // one clock per visible pixel
++    output reg  [8:0]  pix_x,          // 0..287
++    output reg  [8:0]  pix_y,          // 0..223
++    output reg  [14:0] pix_rgb,        // {red, green, blue}, 5 bits each
++    output reg         frame_done,     // pulse when the picture is complete
++
++    output wire [15:0] audio,          // unsigned, before the volume control
++
++    // what this core takes as a game file: the bytes after the header, and the
++    // game numbers it accepts
++    output wire [19:0] image_bytes,
++    output wire [15:0] image_games
++);
++    // game file image (16 byte header "ARC1", game 3, then):
++    //   0000-3FFF  pacman.6e 6f 6h 6j     0x4000 CPU program
++    //   4000-4FFF  pacman.5e              tiles
++    //   5000-5FFF  pacman.5f              sprites
++    //   6000-601F  82s123.7f              colour table
++    //   6020-611F  82s126.4a              colour map (low 4 bits)
++    //   6120-621F  82s126.1m              sound waves (low 4 bits)
++    //   6220-631F  82s126.3m              sound waves (low 4 bits)
++    assign image_bytes = 20'h06320;
++    assign image_games = {8'd3, 8'd3};
++
++    // ---- enables ----
++    reg [2:0] cdiv = 3'd0;
++    reg       cen_p = 1'b0, cen_n = 1'b0, ce_x = 1'b0, tick = 1'b0;
++    always @(posedge clk) begin
++        cdiv <= cdiv + 3'd1;
++        cen_p <= cdiv == 3'd7;          // the clock of the Z80, 1/8 of clk
++        cen_n <= cdiv == 3'd3;
++        ce_x <= ~cdiv[0];               // a video step, every second clock
++        tick <= ce_x;                   // one clock after a video step
++    end
++
++    // ---- the game file into the ROMs ----
++    wire dl_cpu    = dl_wr && dl_addr[15:14] == 2'b00;
++    wire dl_tile   = dl_wr && dl_addr[15:12] == 4'h4;
++    wire dl_sprite = dl_wr && dl_addr[15:12] == 4'h5;
++    wire dl_prom   = dl_wr && dl_addr[15:12] == 4'h6;
++    wire [15:0] po = dl_addr - 16'h6000;
++    wire dl_pal    = dl_prom && po < 16'h0020;
++    wire dl_cmap   = dl_prom && po >= 16'h0020 && po < 16'h0120;
++    wire dl_wav1   = dl_prom && po >= 16'h0120 && po < 16'h0220;
++    wire dl_wav2   = dl_prom && po >= 16'h0220 && po < 16'h0320;
++
++    // ---- bus ----
++    wire [15:0] cpu_a;
++    wire [7:0]  cpu_do;
++    reg  [7:0]  cpu_din;
++    wire        m1_n, mreq_n, iorq_n, rd_n, wr_n;
++    wire        wr_mem = !mreq_n && !wr_n;
++
++    // ---- CPU program ROM: 16 KB ----
++    wire [7:0] dout_rom;
++    pm_rom #(.AW(14)) cpu_rom (
++        .clk(clk), .we(dl_cpu), .wa(dl_addr[13:0]), .wd(dl_data),
++        .ce(1'b1), .ad(cpu_a[13:0]), .dout(dout_rom)
++    );
++
++    // ---- graphics ROMs and PROMs, read by the video logic ----
++    wire [11:0] sprite_addr, tile_addr;
++    wire [7:0]  cmap_addr;
++    wire [4:0]  pal_addr;
++    wire [7:0]  sprite_data, tile_data, pal_data;
++    wire [7:0]  cmap_data8;
++    pm_rom #(.AW(12)) rom_5f (.clk(clk), .we(dl_sprite), .wa(dl_addr[11:0]), .wd(dl_data),
++        .ce(ce_x), .ad(sprite_addr), .dout(sprite_data));
++    pm_rom #(.AW(12)) rom_5e (.clk(clk), .we(dl_tile), .wa(dl_addr[11:0]), .wd(dl_data),
++        .ce(ce_x), .ad(tile_addr), .dout(tile_data));
++    pm_rom #(.AW(8), .DW(4)) rom_4a (.clk(clk), .we(dl_cmap), .wa(po[7:0] - 8'h20), .wd(dl_data),
++        .ce(ce_x), .ad(cmap_addr), .dout(cmap_data8[3:0]));
++    assign cmap_data8[7:4] = 4'd0;
++    pm_rom #(.AW(5)) rom_7f (.clk(clk), .we(dl_pal), .wa(po[4:0]), .wd(dl_data),
++        .ce(ce_x), .ad(pal_addr), .dout(pal_data));
++
++    // ---- buttons and switches (active low) ----
++    wire right = ctl[0], left = ctl[1], up = ctl[2], down = ctl[3];
++    wire coin = ctl[5], start1 = ctl[6], start2 = ctl[7];
++    // IN0: credit, coin 2, coin 1, rack test, down, right, left, up
++    wire [7:0] in0 = {2'b11, !coin, 1'b1, !down, !right, !left, !up};
++    // IN1: cabinet (1 upright), start 2, start 1, service, then player 2's
++    // stick (the same stick: an upright cabinet has one, and a table's second
++    // player is not given a second set)
++    wire [7:0] in1 = {!dip_cocktail, !start2, !start1, 1'b1, !down, !right, !left, !up};
++    // DSW1: ghost names, difficulty, bonus life, lives, coinage
++    reg [1:0] coin_bits;
++    always @* case (dip_coinage)
++        2'd0: coin_bits = 2'b01;        // 1 coin, 1 credit
++        2'd1: coin_bits = 2'b11;        // 2 coins, 1 credit
++        2'd2: coin_bits = 2'b10;        // 1 coin, 2 credits
++        default: coin_bits = 2'b00;     // free play
++    endcase
++    wire [7:0] dsw1 = {!dip_names, !dip_hard, dip_bonus, dip_lives, coin_bits};
++
++    wire [7:0] dout_ports =
++        cpu_a[11:8] != 4'h0 ? 8'hff :
++        cpu_a[7:6] == 2'd0 ? in0 :
++        cpu_a[7:6] == 2'd1 ? in1 :
++        cpu_a[7:6] == 2'd2 ? dsw1 : 8'hff;     // DSW2 is not fitted
++
++    wire [7:0] dout_ram;
++    reg  [7:0] irq_vector;
++    // The T80pa lets M1 and IORQ go high before it samples the data of an
++    // interrupt acknowledge (at the middle of T3, when the refresh cycle's MREQ
++    // falls): the vector stays on the bus from the acknowledge to then.
++    reg        ack_hold = 1'b0;
++    always @(posedge clk) begin
++        if (reset || !mreq_n) ack_hold <= 1'b0;
++        else if (!m1_n && !iorq_n) ack_hold <= 1'b1;
++    end
++    always @* begin
++        if ((!m1_n && !iorq_n) || ack_hold) cpu_din = irq_vector;
++        else case (cpu_a[14:12])
++            3'd0, 3'd1, 3'd2, 3'd3: cpu_din = dout_rom;
++            3'd4: cpu_din = dout_ram;
++            3'd5: cpu_din = dout_ports;
++            default: cpu_din = 8'hff;
++        endcase
++    end
++
++    // ---- latches at 0x5000, interrupt ----
++    wire vbi;
++    reg  int_n, int_en, sound_en, flip;
++    wire latch_wr = wr_mem && cpu_a[14:6] == 9'b101_0000_00;     // 0x5000..0x503F
++    always @(posedge clk) begin
++        if (reset) begin
++            irq_vector <= 8'd0;
++            int_n <= 1'b1;
++            int_en <= 1'b0;
++            sound_en <= 1'b0;
++            flip <= 1'b0;
++        end else begin
++            if (!wr_n && !iorq_n && m1_n) irq_vector <= cpu_do;
++            if (latch_wr) case (cpu_a[2:0])
++                3'd0: int_en <= cpu_do[0];
++                3'd1: sound_en <= cpu_do[0];
++                3'd3: flip <= cpu_do[0];
++                default: ;
++            endcase
++            if (!m1_n && !iorq_n) int_n <= 1'b1;
++            if (vbi) int_n <= 1'b0;
++        end
++    end
++
++    T80pa cpu (
++        .RESET_n(!reset), .CLK(clk), .CEN_p(cen_p), .CEN_n(cen_n),
++        .WAIT_n(1'b1), .INT_n(int_n || !int_en), .NMI_n(1'b1), .BUSRQ_n(1'b1),
++        .M1_n(m1_n), .MREQ_n(mreq_n), .IORQ_n(iorq_n), .RD_n(rd_n), .WR_n(wr_n),
++        .RFSH_n(), .BUSAK_n(), .A(cpu_a), .DI(cpu_din), .DO(cpu_do)
++    );
++
++    // ---- sound: three wave voices, harbaum's, on this clock ----
++    // 32 x 4 bit registers at 0x5040
++    reg [3:0] audio_regs [31:0];
++    integer ri;
++    always @(posedge clk) begin
++        if (reset) begin
++            for (ri = 0; ri < 32; ri = ri + 1) audio_regs[ri] <= 4'd0;
++        end else if (wr_mem && cpu_a[14:5] == 10'b101_0000_010)
++            audio_regs[cpu_a[4:0]] <= cpu_do[3:0];
++    end
++
++    reg [1:0] audio_ch = 2'd0;
++    wire [4:0] ch_offset = audio_ch * 5'd5;
++    wire [3:0] wave   = audio_regs[5'h05 + ch_offset];
++    wire [3:0] volume = audio_regs[5'h15 + ch_offset];
++    wire [19:0] freq  = {
++        audio_regs[5'h14 + ch_offset],
++        audio_regs[5'h13 + ch_offset],
++        audio_regs[5'h12 + ch_offset],
++        audio_regs[5'h11 + ch_offset],
++        (audio_ch == 2'd0) ? audio_regs[5'h10] : 4'h0 };
++    reg [19:0] audio_ch_cnt [2:0];
++    wire [7:0] wave_addr = { wave[2:0], audio_ch_cnt[audio_ch][17:13] };
++    wire [3:0] dout_wave_a, dout_wave_b;
++    pm_rom #(.AW(8), .DW(4)) rom_1m (.clk(clk), .we(dl_wav1), .wa(po[7:0] - 8'h20), .wd(dl_data),
++        .ce(1'b1), .ad(wave_addr), .dout(dout_wave_a));
++    pm_rom #(.AW(8), .DW(4)) rom_3m (.clk(clk), .we(dl_wav2), .wa(po[7:0] - 8'h20), .wd(dl_data),
++        .ce(1'b1), .ad(wave_addr), .dout(dout_wave_b));
++    // the wave, made signed (offset 7) and scaled by the volume
++    wire signed [7:0] dout_wave = $signed({1'b0, volume}) *
++                                  $signed({1'b0, (wave[3] ? dout_wave_b : dout_wave_a)} - 5'sd7);
++
++    // one step every 341 clocks: 71.3 kHz, 72 kHz less the same 1.1 % as the
++    // rest of the machine; the three voices in turn
++    reg [8:0] audio_cnt = 9'd0;
++    reg signed [9:0] audio_sum = 10'sd0, audio_out_register = 10'sd0;
++    always @(posedge clk) begin
++        if (reset) begin
++            audio_cnt <= 9'd0;
++            audio_ch <= 2'd0;
++            audio_sum <= 10'sd0;
++            audio_out_register <= 10'sd0;
++            audio_ch_cnt[0] <= 20'd0; audio_ch_cnt[1] <= 20'd0; audio_ch_cnt[2] <= 20'd0;
++        end else begin
++            if (audio_cnt != 9'd340) audio_cnt <= audio_cnt + 9'd1;
++            else begin
++                audio_cnt <= 9'd0;
++                audio_ch_cnt[audio_ch] <= audio_ch_cnt[audio_ch] + freq;
++                if (audio_ch < 2'd2) begin
++                    audio_ch <= audio_ch + 2'd1;
++                    audio_sum <= audio_sum + {{2{dout_wave[7]}}, dout_wave};
++                end else begin
++                    audio_ch <= 2'd0;
++                    audio_out_register <= audio_sum;
++                    audio_sum <= {{2{dout_wave[7]}}, dout_wave};
++                end
++            end
++        end
++    end
++    // unsigned for the platform, 10 bits of signed sum into 16 (and the
++    // sound enable latch of the board)
++    wire [9:0] audio_u = {~audio_out_register[9], audio_out_register[8:0]};
++    assign audio = (reset || !sound_en) ? 16'h8000 : {audio_u, 6'd0};
++
++    // ---- the picture ----
++    // 616 steps a line, 329 lines (288 drawn): 405,328 clocks a frame, the
++    // original's 405,504
++    reg [9:0] x = 10'd0;
++    reg [8:0] row = 9'd0;
++    always @(posedge clk) begin
++        if (reset) begin
++            x <= 10'd0;
++            row <= 9'd0;
++        end else if (ce_x) begin
++            if (x == 10'd615) begin
++                x <= 10'd0;
++                row <= row == 9'd328 ? 9'd0 : row + 9'd1;
++            end else
++                x <= x + 10'd1;
++        end
++    end
++
++    wire [7:0] r8, g8, b8;
++    video #(.VIDEO_WIDE(0)) video_inst (
++        .clk(clk), .resetn(!reset), .ce(ce_x),
++        .rom_sprite_addr(sprite_addr), .rom_sprite_data(sprite_data),
++        .rom_tile_addr(tile_addr), .rom_tile_data(tile_data),
++        .rom_cmap_addr(cmap_addr), .rom_cmap_data(cmap_data8[3:0]),
++        .rom_pal_addr(pal_addr), .rom_pal_data(pal_data),
++        .mem_en(!mreq_n && cpu_a[14:12] == 3'h4),            // 4 KB RAM at 0x4000
++        .mem_spr_en(!mreq_n && !wr_n && cpu_a[14:4] == 11'h506),   // sprite positions
++        .mem_addr(cpu_a[11:0]), .mem_din(cpu_do), .mem_dout(dout_ram),
++        .mem_wr_n(wr_n),
++        .vbi(vbi),
++        .r(r8), .g(g8), .b(b8),
++        .x({1'b0, x}), .y({row, 1'b1})
++    );
++
++    // the video's output is one step behind its counters
++    localparam [9:0] XSTART = 10'd160;           // the video's game area
++    reg [9:0] xd = 10'd0;
++    reg [8:0] rowd = 9'd0;
++    always @(posedge clk) if (ce_x) begin
++        xd <= x;
++        rowd <= row;
++    end
++    wire [9:0] col2 = xd - XSTART;
++    wire in_game = xd >= XSTART && xd < XSTART + 10'd448 && rowd < 9'd288 &&
++                   col2[0] == CAP_PHASE;
++    wire [7:0] ux = col2[8:1];                      // 0..223, left to right
++    wire [8:0] uy = rowd;                           // 0..287, top to bottom
++    wire [2:0] r3 = r8[7:5], g3 = g8[7:5];
++    wire [1:0] b2 = b8[7:6];
++    // the levels of the board's resistor network (1000, 470 and 220 ohm for
++    // red and green, 470 and 220 for blue): 0x21, 0x47, 0x97 and 0x51, 0xae
++    wire [7:0] rl = (r3[0] ? 8'h21 : 8'h00) + (r3[1] ? 8'h47 : 8'h00) + (r3[2] ? 8'h97 : 8'h00);
++    wire [7:0] gl = (g3[0] ? 8'h21 : 8'h00) + (g3[1] ? 8'h47 : 8'h00) + (g3[2] ? 8'h97 : 8'h00);
++    wire [7:0] bl = (b2[0] ? 8'h51 : 8'h00) + (b2[1] ? 8'hae : 8'h00);
++    reg vblank_was = 1'b0;
++    always @(posedge clk) begin
++        pix_valid <= 1'b0;
++        frame_done <= 1'b0;
++        if (tick) begin
++            if (in_game) begin
++                pix_valid <= 1'b1;
++                // the screen turned half a turn when the game flips it
++                pix_x <= flip ? 9'd287 - uy : uy;
++                pix_y <= flip ? {1'b0, ux} : 9'd223 - {1'b0, ux};
++                pix_rgb <= {rl[7:3], gl[7:3], bl[7:3]};
++            end
++            if (rowd == 9'd288 && xd == 10'd0) frame_done <= 1'b1;
++        end
++    end
++endmodule
+diff --git a/cores/pacman/rtl/pacman_machine.sv b/cores/pacman/rtl/pacman_machine.sv
+new file mode 100644
+index 0000000..33d2258
+--- /dev/null
++++ b/cores/pacman/rtl/pacman_machine.sv
+@@ -0,0 +1,257 @@
++// Everything of the Pac-Man core but the clocks, HDMI encoder and pins, as
++// simulated: the Companion's side, the game file loader, the machine, the
++// turning picture's frame buffer, the video side and the sound's way out.
++// SPDX-License-Identifier: GPL-3.0-only
++module pacman_machine #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter SD_SIMULATE = 0,
++    parameter integer LOADER_SETTLE_BITS = 16,
++    parameter integer SDRAM_INIT_CYCLES = 10000
++) (
++    input  wire        clk,            // 24.3 MHz: machine and Companion
++    input  wire        reset,          // power on only
++    input  wire        clk_mem,        // 48.6 MHz: frame buffer
++    input  wire        mem_reset,
++    input  wire        clk_pixel,      // 74.25 MHz
++    input  wire        pixel_reset,
++    input  wire [10:0] cx,
++    input  wire [9:0]  cy,
++    output wire [23:0] rgb,
++    output reg  [15:0] audio_sample,   // signed, in clk_pixel
++
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    inout  wire [31:0] sdram_dq,
++    output wire [10:0] sdram_a,
++    output wire [1:0]  sdram_ba,
++    output wire [3:0]  sdram_dqm,
++    output wire        sdram_cs_n,
++    output wire        sdram_ras_n,
++    output wire        sdram_cas_n,
++    output wire        sdram_we_n,
++    output wire        sdram_cke,
++
++    output wire [5:0]  leds            // lit = 1
++);
++    // what the machine below takes as a game file
++    wire [19:0] image_bytes;
++    wire [15:0] image_games;
++
++    // ---- the Companion ----
++    wire        sd_rstart, sd_rbusy, sd_rdone, sd_outen;
++    wire [31:0] sd_rsector;
++    wire [8:0]  sd_outaddr;
++    wire [7:0]  sd_outbyte, mounted;
++    wire [63:0] image_size;
++    wire        osd_strobe, mcu_start;
++    wire [7:0]  mcu_data, pad_ctl;
++    wire        cfg_reset, cfg_small, cfg_full, cfg_hard, cfg_names, cfg_cocktail, config_read;
++    wire [1:0]  cfg_monitor, cfg_volume, cfg_lives, cfg_bonus, cfg_coinage, pico_leds;
++
++    companion_pacman #(.CONFIG_FILE(CONFIG_FILE), .SD_SIMULATE(SD_SIMULATE)) companion (
++        .clk(clk), .reset(reset),
++        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++        .sd_rstart(sd_rstart), .sd_rsector(sd_rsector), .sd_rbusy(sd_rbusy),
++        .sd_rdone(sd_rdone), .sd_outen(sd_outen), .sd_outaddr(sd_outaddr),
++        .sd_outbyte(sd_outbyte), .sd_image_mounted(mounted),
++        .sd_image_size(image_size),
++        .osd_strobe(osd_strobe), .mcu_start(mcu_start), .mcu_data(mcu_data),
++        .ctl(pad_ctl),
++        .cfg_reset(cfg_reset), .cfg_small(cfg_small), .cfg_full(cfg_full),
++        .cfg_monitor(cfg_monitor), .cfg_volume(cfg_volume),
++        .cfg_lives(cfg_lives), .cfg_bonus(cfg_bonus), .cfg_coinage(cfg_coinage),
++        .cfg_hard(cfg_hard), .cfg_names(cfg_names), .cfg_cocktail(cfg_cocktail),
++        .config_read(config_read), .leds(pico_leds)
++    );
++
++    // ---- the game file ----
++    wire        loading, loaded, load_start, rejected, byte_valid;
++    wire [31:0] file_size;
++    wire [7:0]  byte_data;
++
++    companion_rom_loader #(.MAX_BYTES(32'd1048576), .SETTLE_BITS(LOADER_SETTLE_BITS)) loader (
++        .clk(clk), .reset(reset),
++        .mounted(mounted[0]), .image_size(image_size),
++        .sd_rstart(sd_rstart), .sd_rsector(sd_rsector), .sd_rbusy(sd_rbusy),
++        .sd_rdone(sd_rdone), .sd_outen(sd_outen), .sd_outaddr(sd_outaddr),
++        .sd_outbyte(sd_outbyte), .sd_active(),
++        .loading(loading), .loaded(loaded), .start(load_start), .size(file_size),
++        .rejected(rejected), .data(byte_data), .valid(byte_valid), .ready(1'b1)
++    );
++
++    // 16 bytes of header: "ARC1", the game number; then the ROM image
++    reg [19:0] pos = 20'd0;
++    reg        bad = 1'b0;
++    reg        dl_wr = 1'b0;
++    reg [15:0] dl_addr = 16'd0;
++    reg [7:0]  dl_data = 8'd0;
++    wire [19:0] offset = pos - 20'd16;
++    always @(posedge clk) begin
++        dl_wr <= 1'b0;
++        if (load_start) begin
++            pos <= 20'd0;
++            bad <= file_size != {12'd0, image_bytes} + 32'd16;
++        end else if (byte_valid && loading) begin
++            if (pos != 20'hfffff) pos <= pos + 20'd1;
++            if (pos < 20'd16) begin
++                case (pos[3:0])
++                    4'd0: if (byte_data != "A") bad <= 1'b1;
++                    4'd1: if (byte_data != "R") bad <= 1'b1;
++                    4'd2: if (byte_data != "C") bad <= 1'b1;
++                    4'd3: if (byte_data != "1") bad <= 1'b1;
++                    4'd4: begin
++                        if (byte_data != image_games[7:0] &&
++                            byte_data != image_games[15:8]) bad <= 1'b1;
++                    end
++                    default: ;
++                endcase
++            end else if (!bad && offset < image_bytes) begin
++                dl_wr <= 1'b1;
++                dl_addr <= offset[15:0];
++                dl_data <= byte_data;
++            end
++        end
++        if (reset) begin pos <= 20'd0; bad <= 1'b0; end
++    end
++
++    wire running = loaded && !loading && !bad;
++    wire [1:0] status = loading ? 2'd1 : running ? 2'd3 :
++                        (loaded && bad) || rejected ? 2'd2 : 2'd0;
++
++    reg machine_reset = 1'b1;
++    always @(posedge clk) machine_reset <= reset || !running || cfg_reset;
++
++    // ---- controls ----
++    // Pac-Man has a four way stick: of a diagonal, the direction pressed last
++    wire horizontal = pad_ctl[0] || pad_ctl[1];
++    wire vertical = pad_ctl[2] || pad_ctl[3];
++    reg  h_was = 1'b0, v_was = 1'b0, prefer_v = 1'b0;
++    always @(posedge clk) begin
++        h_was <= horizontal;
++        v_was <= vertical;
++        if (vertical && !v_was) prefer_v <= 1'b1;
++        else if (horizontal && !h_was) prefer_v <= 1'b0;
++    end
++    wire both = horizontal && vertical;
++    // a tap of coin or start lasts at least a tenth of a second
++    reg [21:0] hold_coin = 22'd0, hold_1 = 22'd0, hold_2 = 22'd0;
++    always @(posedge clk) begin
++        hold_coin <= pad_ctl[5] ? 22'h27ffff : hold_coin != 0 ? hold_coin - 22'd1 : 22'd0;
++        hold_1 <= pad_ctl[6] ? 22'h27ffff : hold_1 != 0 ? hold_1 - 22'd1 : 22'd0;
++        hold_2 <= pad_ctl[7] ? 22'h27ffff : hold_2 != 0 ? hold_2 - 22'd1 : 22'd0;
++    end
++    reg [7:0] ctl = 8'd0;
++    always @(posedge clk)
++        ctl <= {hold_2 != 0, hold_1 != 0, hold_coin != 0, pad_ctl[4],
++                pad_ctl[3:2] & {2{!(both && !prefer_v)}},
++                pad_ctl[1:0] & {2{!(both && prefer_v)}}};
++
++    // ---- the machine ----
++    wire        pix_valid, frame_done;
++    wire [8:0]  pix_x, pix_y;
++    wire [14:0] pix_rgb;
++    wire [15:0] audio_raw;
++    pacman_core core (
++        .clk(clk), .reset(machine_reset),
++        .dl_wr(dl_wr), .dl_addr(dl_addr), .dl_data(dl_data),
++        .ctl(ctl),
++        .dip_coinage(cfg_coinage), .dip_lives(cfg_lives), .dip_bonus(cfg_bonus),
++        .dip_hard(cfg_hard), .dip_names(cfg_names), .dip_cocktail(cfg_cocktail),
++        .pix_valid(pix_valid), .pix_x(pix_x), .pix_y(pix_y), .pix_rgb(pix_rgb),
++        .frame_done(frame_done), .audio(audio_raw),
++        .image_bytes(image_bytes), .image_games(image_games)
++    );
++
++    // ---- turning the picture ----
++    // The beam's picture is 288 x 224 with the monitor on its side. Upright,
++    // its line y becomes screen column 223 - y and its pixel x screen line x.
++    wire [8:0] turned_x = cfg_monitor == 2'd0 ? 9'd223 - pix_y :
++                          cfg_monitor == 2'd1 ? pix_y : pix_x;
++    wire [8:0] turned_y = cfg_monitor == 2'd0 ? pix_x :
++                          cfg_monitor == 2'd1 ? 9'd287 - pix_x : pix_y;
++    reg        wr_toggle = 1'b0, done_toggle = 1'b0;
++    reg [17:0] wr_addr = 18'd0;
++    reg [15:0] wr_data = 16'd0;
++    always @(posedge clk) begin
++        if (pix_valid) begin
++            wr_toggle <= !wr_toggle;
++            wr_addr <= {turned_y, turned_x};
++            wr_data <= {1'b0, pix_rgb};
++        end
++        if (frame_done) done_toggle <= !done_toggle;
++    end
++
++    wire        rd_toggle, rd_bank, screen_toggle, lb_we, mem_ready, mem_overflow;
++    wire [8:0]  rd_line;
++    wire [7:0]  rd_words;
++    wire [8:0]  lb_addr;
++    wire [31:0] lb_data;
++
++    fb_sdram #(.INIT_CYCLES(SDRAM_INIT_CYCLES)) frames (
++        .clk(clk_mem), .reset(mem_reset),
++        .wr_toggle(wr_toggle), .wr_addr(wr_addr), .wr_data(wr_data),
++        .done_toggle(done_toggle),
++        .rd_toggle(rd_toggle), .rd_line(rd_line), .rd_bank(rd_bank),
++        .rd_words(rd_words), .screen_toggle(screen_toggle),
++        .lb_we(lb_we), .lb_addr(lb_addr), .lb_data(lb_data),
++        .ready(mem_ready), .overflow(mem_overflow),
++        .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
++        .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n),
++        .sdram_we_n(sdram_we_n), .sdram_a(sdram_a), .sdram_ba(sdram_ba),
++        .sdram_dqm(sdram_dqm), .sdram_dq(sdram_dq)
++    );
++
++    fb_video video (
++        .clk_mem(clk_mem), .lb_we(lb_we), .lb_addr(lb_addr), .lb_data(lb_data),
++        .clk(clk), .small_screen(cfg_small), .full_height(cfg_full),
++        .sideways(cfg_monitor == 2'd2), .status(status),
++        .osd_strobe(osd_strobe), .osd_start(mcu_start), .osd_data(mcu_data),
++        .clk_pixel(clk_pixel), .pixel_reset(pixel_reset), .cx(cx), .cy(cy),
++        .rgb(rgb),
++        .rd_toggle(rd_toggle), .rd_line(rd_line), .rd_bank(rd_bank),
++        .rd_words(rd_words), .screen_toggle(screen_toggle)
++    );
++
++    // ---- sound: 48 kHz, the constant part removed, volume ----
++    reg [8:0]  tick = 9'd0;
++    reg [25:0] level = 26'd0;           // the constant part, times 1024
++    reg signed [15:0] sample = 16'sd0;
++    reg        sample_toggle = 1'b0;
++    wire signed [16:0] input_s = {2'b00, audio_raw[15:1]};
++    wire signed [16:0] mean_s = {1'b0, level[25:10]};
++    wire signed [16:0] diff = input_s - mean_s;
++    wire signed [15:0] clipped = diff > 17'sd32767 ? 16'sd32767 :
++                                 diff < -17'sd32768 ? -16'sd32768 : diff[15:0];
++    always @(posedge clk) begin
++        tick <= tick == 9'd505 ? 9'd0 : tick + 9'd1;
++        if (tick == 9'd0) begin
++            level <= level + {{9{diff[16]}}, diff};
++            sample <= cfg_volume == 2'd0 ? 16'sd0 :
++                      cfg_volume == 2'd1 ? clipped >>> 2 :
++                      cfg_volume == 2'd2 ? clipped >>> 1 : clipped;
++            sample_toggle <= !sample_toggle;
++        end
++        if (reset) level <= 26'd0;
++    end
++    reg [2:0] s_sample = 3'd0;
++    always @(posedge clk_pixel) begin
++        s_sample <= {s_sample[1:0], sample_toggle};
++        if (s_sample[2] ^ s_sample[1]) audio_sample <= sample;
++    end
++
++    // ---- LEDs ----
++    reg [23:0] beat = 24'd0;
++    always @(posedge clk) beat <= beat + 24'd1;
++    assign leds = {pico_leds[0] || mem_overflow, bad || rejected,
++                   loading, loaded, config_read, beat[23]};
++endmodule
+diff --git a/cores/pacman/rtl/pacman_tn20k_top.sv b/cores/pacman/rtl/pacman_tn20k_top.sv
+new file mode 100644
+index 0000000..f918120
+--- /dev/null
++++ b/cores/pacman/rtl/pacman_tn20k_top.sv
+@@ -0,0 +1,170 @@
++// Tang Nano 20K top level: clocks, HDMI output and pins. Only this file uses
++// Gowin primitives (the HDMI serialiser files do too). Written for this
++// project after sms/rtl/sms_tn20k_top.sv; the HDMI PLL settings are those of
++// the Nano 20K SMSTang fork.
++// SPDX-License-Identifier: GPL-3.0-only
++module pacman_tn20k_top (
++    input  wire        clk,            // 27 MHz crystal
++
++    // Companion (Pico) SPI, the MiSTle "M0S" pins
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    // the SDRAM in the FPGA package: Gowin connects these names by itself
++    output wire        O_sdram_clk,
++    output wire        O_sdram_cke,
++    output wire        O_sdram_cs_n,
++    output wire        O_sdram_cas_n,
++    output wire        O_sdram_ras_n,
++    output wire        O_sdram_wen_n,
++    inout  wire [31:0] IO_sdram_dq,
++    output wire [10:0] O_sdram_addr,
++    output wire [1:0]  O_sdram_ba,
++    output wire [3:0]  O_sdram_dqm,
++
++    output wire [5:0]  leds_n,
++
++    output wire        tmds_clk_p,
++    output wire        tmds_clk_n,
++    output wire [2:0]  tmds_d_p,
++    output wire [2:0]  tmds_d_n
++);
++    // The SDRAM's clock lags by 135 degrees (7.7 ns): a command registered at
++    // one edge is taken 7.7 ns later, and CAS latency 2 data are stable from
++    // 6.9 ns before the capturing edge (the second after the registering one) to
++    // 10 ns after it, for tAC 6 ns and tOH 2.5 ns, before pad and routing
++    // delays. Not measured on the board and not covered by a timing constraint;
++    // each step of PSDA_SEL below is 22.5 degrees (1.3 ns).
++
++    // ---- 48.6 MHz for the SDRAM, half of it for the machine: 27 * 9 / 5 ----
++    wire clk_mem, clk_core, lock_core;
++    rPLL #(
++        .FCLKIN("27"),
++        .DYN_IDIV_SEL("false"),  .IDIV_SEL(4),
++        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(8),
++        .DYN_ODIV_SEL("false"),  .ODIV_SEL(16),
++        .DYN_DA_EN("false"),     .PSDA_SEL("0110"), .DUTYDA_SEL("1000"),
++        .DYN_SDIV_SEL(2),
++        .CLKFB_SEL("internal"),
++        .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"),
++        .CLKOUTD_SRC("CLKOUT"),  .CLKOUTD3_SRC("CLKOUT"),
++        .CLKOUT_FT_DIR(1'b1),    .CLKOUTP_FT_DIR(1'b1),
++        .CLKOUT_DLY_STEP(0),     .CLKOUTP_DLY_STEP(0),
++        .DEVICE("GW2AR-18C")
++    ) pll_core (
++        .CLKOUT(clk_mem), .LOCK(lock_core), .CLKOUTP(O_sdram_clk),
++        .CLKOUTD(clk_core), .CLKOUTD3(),
++        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(clk), .CLKFB(1'b0),
++        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
++        .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'b1111)
++    );
++
++    // ---- HDMI: 371.25 MHz (27 * 55 / 4) and its fifth, 74.25 MHz ----
++    wire clk_x5, clk_pixel, lock_hdmi;
++    rPLL #(
++        .FCLKIN("27"),
++        .DYN_IDIV_SEL("false"),  .IDIV_SEL(3),
++        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(54),
++        .DYN_ODIV_SEL("false"),  .ODIV_SEL(2),
++        .DYN_DA_EN("false"),     .PSDA_SEL("0000"), .DUTYDA_SEL("1000"),
++        .DYN_SDIV_SEL(2),
++        .CLKFB_SEL("internal"),
++        .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"),
++        .CLKOUTD_SRC("CLKOUT"),  .CLKOUTD3_SRC("CLKOUT"),
++        .CLKOUT_FT_DIR(1'b1),    .CLKOUTP_FT_DIR(1'b1),
++        .CLKOUT_DLY_STEP(0),     .CLKOUTP_DLY_STEP(0),
++        .DEVICE("GW2AR-18C")
++    ) pll_hdmi (
++        .CLKOUT(clk_x5), .LOCK(lock_hdmi), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(),
++        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(clk), .CLKFB(1'b0),
++        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
++        .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
++    );
++    CLKDIV #(.DIV_MODE("5"), .GSREN("false")) clkdiv (
++        .CLKOUT(clk_pixel), .HCLKIN(clk_x5), .RESETN(lock_hdmi), .CALIB(1'b0)
++    );
++
++    // ---- resets: about 3 ms after the PLL has locked ----
++    reg [16:0] por = 17'd0;
++    reg        reset = 1'b1;
++    always @(posedge clk_core or negedge lock_core)
++        if (!lock_core) begin
++            por <= 17'd0;
++            reset <= 1'b1;
++        end else if (!por[16])
++            por <= por + 17'd1;
++        else
++            reset <= 1'b0;
++
++    reg [2:0] mem_sync = 3'b111;
++    always @(posedge clk_mem or posedge reset)
++        if (reset) mem_sync <= 3'b111;
++        else mem_sync <= {mem_sync[1:0], 1'b0};
++
++    reg [2:0] pixel_sync = 3'b111;
++    wire pixel_arst = reset || !lock_hdmi;
++    always @(posedge clk_pixel or posedge pixel_arst)
++        if (pixel_arst) pixel_sync <= 3'b111;
++        else pixel_sync <= {pixel_sync[1:0], 1'b0};
++    wire pixel_reset = pixel_sync[2];
++
++    wire [10:0] cx;
++    wire [9:0]  cy;
++    wire [23:0] rgb;
++    wire [15:0] audio;
++    wire [5:0]  leds;
++    assign leds_n = ~leds;
++
++    pacman_machine #(.CONFIG_FILE("../gen/config.hex")) machine (
++        .clk(clk_core), .reset(reset),
++        .clk_mem(clk_mem), .mem_reset(mem_sync[2]),
++        .clk_pixel(clk_pixel), .pixel_reset(pixel_reset), .cx(cx), .cy(cy),
++        .rgb(rgb), .audio_sample(audio),
++        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++        .sdram_dq(IO_sdram_dq), .sdram_a(O_sdram_addr), .sdram_ba(O_sdram_ba),
++        .sdram_dqm(O_sdram_dqm), .sdram_cs_n(O_sdram_cs_n),
++        .sdram_ras_n(O_sdram_ras_n), .sdram_cas_n(O_sdram_cas_n),
++        .sdram_we_n(O_sdram_wen_n), .sdram_cke(O_sdram_cke),
++        .leds(leds)
++    );
++
++    // ---- sound clock: 48 kHz made from the pixel clock ----
++    reg [31:0] audio_fraction = 32'd0;
++    reg        clk_audio = 1'b0;
++    // 2^32 * 2 * 48000 / 74250000
++    wire [32:0] audio_next = {1'b0, audio_fraction} + 33'd5553089;
++    always @(posedge clk_pixel) begin
++        audio_fraction <= audio_next[31:0];
++        if (audio_next[32]) clk_audio <= !clk_audio;
++    end
++    wire [15:0] samples [1:0];
++    assign samples[0] = audio;
++    assign samples[1] = audio;
++
++    wire [2:0] tmds;
++    wire       tmds_clock;
++    // standard 1280x720 at 60 Hz (1650 x 750)
++    hdmi #(
++        .VIDEO_ID_CODE(4), .DVI_OUTPUT(0), .VIDEO_REFRESH_RATE(60.0),
++        .IT_CONTENT(1), .AUDIO_RATE(48000), .AUDIO_BIT_WIDTH(16),
++        .START_X(0), .START_Y(0)
++    ) hdmi_out (
++        .clk_pixel_x5(clk_x5), .clk_pixel(clk_pixel), .clk_audio(clk_audio),
++        .rgb(rgb), .reset(pixel_reset), .reset_serializer(pixel_reset),
++        .audio_sample_word(samples), .tmds(tmds), .tmds_clock(tmds_clock),
++        .cx(cx), .cy(cy), .frame_width(), .frame_height()
++    );
++    ELVDS_OBUF tmds_buffers [3:0] (
++        .I({clk_pixel, tmds}), .O({tmds_clk_p, tmds_d_p}),
++        .OB({tmds_clk_n, tmds_d_n})
++    );
++endmodule
+diff --git a/cores/pacman/rtl/pm_rom.v b/cores/pacman/rtl/pm_rom.v
+new file mode 100644
+index 0000000..6731ce6
+--- /dev/null
++++ b/cores/pacman/rtl/pm_rom.v
+@@ -0,0 +1,22 @@
++// A ROM that is written from the game file while the machine is held, and read
++// synchronously (one clock) as the original's PROMs and ROMs were in the
++// upstream project. Block RAM on the Gowin parts.
++// SPDX-License-Identifier: GPL-3.0-only
++module pm_rom #(
++    parameter AW = 12,
++    parameter DW = 8
++) (
++    input  wire          clk,
++    input  wire          we,
++    input  wire [AW-1:0] wa,
++    input  wire [7:0]    wd,
++    input  wire          ce,
++    input  wire [AW-1:0] ad,
++    output reg  [DW-1:0] dout
++);
++    reg [DW-1:0] mem [0:(1<<AW)-1];
++    always @(posedge clk) begin
++        if (we) mem[wa] <= wd[DW-1:0];
++        if (ce) dout <= mem[ad];
++    end
++endmodule
+diff --git a/cores/pacman/rtl/pm_vram.v b/cores/pacman/rtl/pm_vram.v
+new file mode 100644
+index 0000000..41fa90f
+--- /dev/null
++++ b/cores/pacman/rtl/pm_vram.v
+@@ -0,0 +1,36 @@
++// The 4 KB main RAM (video RAM, colour RAM, work RAM), two ports: the CPU's
++// (read and write) and the video's (read). It takes the place of Gowin's IP
++// "ram" (tangnano9k/src/gowin_dpb/ram.v of the upstream project) under the same
++// name and ports, written so that any synthesiser can infer it.
++// SPDX-License-Identifier: GPL-3.0-only
++module ram (
++    output reg  [7:0]  douta,
++    output reg  [7:0]  doutb,
++    input  wire        clka,
++    input  wire        ocea,
++    input  wire        cea,
++    input  wire        reseta,
++    input  wire        wrea,
++    input  wire        clkb,
++    input  wire        oceb,
++    input  wire        ceb,
++    input  wire        resetb,
++    input  wire        wreb,
++    input  wire [11:0] ada,
++    input  wire [7:0]  dina,
++    input  wire [11:0] adb,
++    input  wire [7:0]  dinb
++);
++    // One true two port RAM in the "normal" write mode (the port keeps its last
++    // read while it writes), the pattern the Arcade core's Donkey Kong build
++    // (rtl/dkong/dpram.v) places on this chip. Two copies written alike, each a
++    // plain one write one read RAM, were tried first: Gowin then asked for a
++    // write mode (2'b10) the chip does not have (PA2122).
++    reg [7:0] mem [0:4095];
++    always @(posedge clka)
++        if (cea) begin
++            if (wrea) mem[ada] <= dina;
++            else douta <= mem[ada];
++        end
++    always @(posedge clkb) if (ceb) doutb <= mem[adb];
++endmodule
+diff --git a/cores/pacman/rtl/sysctrl_pacman.v b/cores/pacman/rtl/sysctrl_pacman.v
+new file mode 100644
+index 0000000..6f217e5
+--- /dev/null
++++ b/cores/pacman/rtl/sysctrl_pacman.v
+@@ -0,0 +1,144 @@
++// System control target (SPI target 0) of the MiSTle companion protocol for
++// the Pac-Man core. Written for this project: arcade/rtl/sysctrl_arcade.v (itself from
++// sms/rtl/sysctrl_sms.v) with this core's settings, which follows MiSTeryNano's sysctrl.v and the Pico's
++// sysctrl.c.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Byte timing: a strobe delivers each byte after the target byte. The first has
++// data_in_start set and is the command. What is put in data_out on one strobe
++// is returned to the Pico during the following byte.
++module sysctrl_pacman #(
++    parameter CONFIG_FILE  = "config.hex",
++    parameter CONFIG_BYTES = 1024
++) (
++    input  wire       clk,
++    input  wire       reset,
++
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++
++    output wire       int_out_n,      // to the Pico, low = something pending
++    input  wire [7:0] int_in,         // bit 3: SD card
++    output reg  [7:0] int_ack,
++
++    output reg  [1:0] leds,
++    output reg        config_read,    // the Pico has read the core's config
++
++    // settings from the on screen menu (ids are those of config.xml)
++    output reg        cfg_reset,      // R: hold the machine in reset
++    output reg        cfg_small,      // S: 1024x600 screen
++    output reg        cfg_full,       // P: full height picture
++    output reg  [1:0] cfg_monitor,    // O: normal, upside down, on its side
++    output reg  [1:0] cfg_volume,     // A: 0 mute, 1 25%, 2 50%, 3 100%
++    output reg  [1:0] cfg_lives,      // L: 1, 2, 3 or 5 lives
++    output reg  [1:0] cfg_bonus,      // B: bonus life at 10000, 15000, 20000, never
++    output reg  [1:0] cfg_coinage,    // C: 1c/1cr, 2c/1cr, 1c/2cr, free
++    output reg        cfg_hard,       // D: difficulty
++    output reg        cfg_names,      // G: ghost names
++    output reg        cfg_cocktail    // K: cabinet
++);
++    localparam CMD_STATUS = 8'd0, CMD_LEDS = 8'd1, CMD_BUTTONS = 8'd3,
++               CMD_SET = 8'd4, CMD_IRQ_CTRL = 8'd5, CMD_IRQ_SRC = 8'd6,
++               CMD_CONFIG = 8'd8;
++
++    // The XML (gzip compressed) the Pico reads to learn the core's name and
++    // menu. Zero padded.
++    reg [7:0] config_rom [0:CONFIG_BYTES-1];
++    initial $readmemh(CONFIG_FILE, config_rom);
++
++    reg [$clog2(CONFIG_BYTES)-1:0] rom_addr;
++    reg [7:0] rom_data;
++    always @(posedge clk) rom_data <= config_rom[rom_addr];
++
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] id;
++    reg       coldboot;       // set until the Pico has seen this fresh core
++    reg       sys_int;
++
++    assign int_out_n = !(int_in != 8'h00 || sys_int);
++
++    always @(posedge clk) begin
++        if (reset) begin
++            command <= 8'hff;
++            state <= 4'd0;
++            id <= 8'h00;
++            data_out <= 8'h00;
++            int_ack <= 8'h00;
++            leds <= 2'b00;
++            coldboot <= 1'b1;
++            sys_int <= 1'b1;      // announce the power-on
++            config_read <= 1'b0;
++            rom_addr <= 0;
++            // defaults; the Pico sends the menu's values soon after start
++            cfg_reset <= 1'b1;    // held until the Pico says otherwise
++            cfg_small <= 1'b0;
++            cfg_full <= 1'b0;
++            cfg_monitor <= 2'd0;
++            cfg_volume <= 2'd3;
++            cfg_lives <= 2'd2;        // 3 lives
++            cfg_bonus <= 2'd0;
++            cfg_coinage <= 2'd0;
++            cfg_hard <= 1'b0;
++            cfg_names <= 1'b0;
++            cfg_cocktail <= 1'b0;
++        end else begin
++            int_ack <= 8'h00;
++            if (int_ack[0]) sys_int <= 1'b0;
++
++            if (data_in_strobe) begin
++                if (data_in_start) begin
++                    command <= data_in;
++                    state <= 4'd0;
++                    rom_addr <= 0;
++                    data_out <= 8'h00;
++                end else begin
++                    if (state != 4'd15) state <= state + 4'd1;
++                    data_out <= 8'h00;
++                    case (command)
++                        CMD_STATUS: begin
++                            // magic bytes, then core id 0 (generic core)
++                            if (state == 4'd0) data_out <= 8'h5c;
++                            if (state == 4'd1) data_out <= 8'h42;
++                        end
++                        CMD_LEDS:
++                            if (state == 4'd0) leds <= data_in[1:0];
++                        CMD_BUTTONS: ;                    // none wired: 0
++                        CMD_SET: begin
++                            if (state == 4'd0) id <= data_in;
++                            if (state == 4'd1) begin
++                                if (id == "R") cfg_reset <= data_in[1:0] != 2'd0;
++                                if (id == "S") cfg_small <= data_in[0];
++                                if (id == "P") cfg_full <= data_in[0];
++                                if (id == "O") cfg_monitor <= data_in[1:0];
++                                if (id == "A") cfg_volume <= data_in[1:0];
++                                if (id == "L") cfg_lives <= data_in[1:0];
++                                if (id == "B") cfg_bonus <= data_in[1:0];
++                                if (id == "C") cfg_coinage <= data_in[1:0];
++                                if (id == "D") cfg_hard <= data_in[0];
++                                if (id == "G") cfg_names <= data_in[0];
++                                if (id == "K") cfg_cocktail <= data_in[0];
++                            end
++                        end
++                        CMD_IRQ_CTRL: begin
++                            if (state == 4'd0) int_ack <= data_in;
++                            data_out <= {int_in[7:1], sys_int};
++                        end
++                        CMD_IRQ_SRC: begin
++                            data_out <= {7'd0, coldboot};
++                            if (state == 4'd0) coldboot <= 1'b0;
++                        end
++                        CMD_CONFIG: begin
++                            data_out <= rom_data;
++                            rom_addr <= rom_addr + 1'b1;
++                            config_read <= 1'b1;
++                        end
++                        default: ;                        // ignored
++                    endcase
++                end
++            end
++        end
++    end
++endmodule
+diff --git a/cores/pacman/tools/check_config_rom.py b/cores/pacman/tools/check_config_rom.py
+new file mode 100755
+index 0000000..7bd069d
+--- /dev/null
++++ b/cores/pacman/tools/check_config_rom.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++"""check_config_rom.py BITSTREAM.bin HEXFILE...
++
++Fails unless the initialised block ROMs are really in the bitstream: Gowin only
++warns when a memory file is missing. The bits set in the block RAM section of
++the bitstream must be exactly those of the files given (the configuration ROM
++and Galaxian's two sample ROMs: every other block RAM starts empty).
++(Method of loader/tools/check_bitstream.py, by way of sms/tools.)"""
++import re
++import sys
++
++stream = open(sys.argv[1], "rb").read()
++
++
++def bits(data):
++    return sum(bin(byte).count("1") for byte in data)
++
++
++# after the logic frames come the block RAM frames, 430 bytes each: six 0xff,
++# the data, a two byte checksum
++SYNC, FRAME = b"\xff" * 6, 430
++start = next(m.start() for m in re.finditer(SYNC, stream)
++             if m.start() > 577000 and
++             stream[m.start() + FRAME:m.start() + FRAME + 6] == SYNC)
++found = sum(bits(stream[at + 6:at + FRAME - 2])
++            for at in range(start, len(stream) - FRAME, FRAME)
++            if stream[at:at + 6] == SYNC and
++            stream[at + FRAME:at + FRAME + 6] == SYNC)
++parts = []
++for name in sys.argv[2:]:
++    parts.append((name, bits(bytes(int(line, 16) for line in open(name)))))
++wanted = sum(count for _, count in parts)
++if found != wanted:
++    sys.exit(f"bitstream block RAM holds {found} set bits, expected {wanted} "
++             + " + ".join(f"{count} ({name})" for name, count in parts)
++             + ": is a ROM missing?")
++print(f"the ROM contents are in the bitstream ({found} bits: "
++      + ", ".join(f"{count} of {name}" for name, count in parts) + ")")
+diff --git a/cores/pacman/tools/check_timing.py b/cores/pacman/tools/check_timing.py
+new file mode 100755
+index 0000000..96d6695
+--- /dev/null
++++ b/cores/pacman/tools/check_timing.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Prints Gowin's clock speeds and fails if any timing path is violated.
++check_timing.py impl/pnr/loader_tr_content.html"""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
++         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
++        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
++
++violations = {}
++for cells in rows:
++    # clock speeds: number, clock name, constraint, actual, levels, entity
++    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
++        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
++    for kind in ("Setup", "Hold"):
++        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
++            violations[kind.lower()] = int(cells[1])
++if len(violations) != 2:
++    sys.exit("timing report not understood")
++print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
++sys.exit(1 if any(violations.values()) else 0)
+diff --git a/cores/pacman/tools/make_arc.py b/cores/pacman/tools/make_arc.py
+new file mode 100755
+index 0000000..1f466e8
+--- /dev/null
++++ b/cores/pacman/tools/make_arc.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python3
++"""Builds the Pac-Man core's game file from the user's own MAME set.
++
++    make_arc.py ZIP_OR_DIR OUTDIR [NAME]        -> OUTDIR/NAME.arc ("Pac-Man")
++    make_arc.py --selftest FILE.arc             checks a game file's layout
++
++ZIP_OR_DIR is pacman.zip (or a folder holding the ten files), read only.
++Nothing is downloaded and nothing in the input is changed. Each file is found
++by its MAME name (the alternative names of the Midway set's merged PROMs are
++accepted), its size is checked, and its CRC32 against the 'pacman' set of
++MAME 0.289. A file with the right name and size but another CRC (a Puckman
++or other variant set) is accepted with a warning: the machine is the same, the
++program is not the one verified.
++
++A game file is a 16 byte header, "ARC1" and the game number (3), then the
++0x6320 bytes the core writes into its memories, in the core's address order:
++
++    0000-3FFF  pacman.6e 6f 6h 6j     CPU program
++    4000-4FFF  pacman.5e              tiles
++    5000-5FFF  pacman.5f              sprites
++    6000-601F  82s123.7f              colour table
++    6020-611F  82s126.4a              colour map
++    6120-621F  82s126.1m              sound wave table
++    6220-631F  82s126.3m              sound wave table
++"""
++import pathlib
++import struct
++import sys
++import zipfile
++import zlib
++
++IMAGE = 0x6320
++GAME = 3
++# (address, size, CRC32 in MAME's 'pacman', names)
++CHIPS = [
++    (0x0000, 0x1000, 0xc1e6ab10, ["pacman.6e"]),
++    (0x1000, 0x1000, 0x1a6fb2d4, ["pacman.6f"]),
++    (0x2000, 0x1000, 0xbcdd1beb, ["pacman.6h"]),
++    (0x3000, 0x1000, 0x817d94e3, ["pacman.6j"]),
++    (0x4000, 0x1000, 0x0c944964, ["pacman.5e"]),
++    (0x5000, 0x1000, 0x958fedf9, ["pacman.5f"]),
++    (0x6000, 0x0020, 0x2fc650bd, ["82s123.7f", "pm1-1.7f"]),
++    (0x6020, 0x0100, 0x3eb3a8e4, ["82s126.4a", "pm1-4.4a"]),
++    (0x6120, 0x0100, 0xa9cc86bf, ["82s126.1m", "pm1-3.1m"]),
++    (0x6220, 0x0100, 0x77245b66, ["82s126.3m", "pm1-2.3m"]),
++]
++
++
++def load(src):
++    src = pathlib.Path(src)
++    if src.is_dir():
++        return {p.name.lower(): p.read_bytes() for p in src.iterdir() if p.is_file()}
++    with zipfile.ZipFile(src) as z:
++        return {pathlib.Path(n).name.lower(): z.read(n) for n in z.namelist()
++                if not n.endswith("/")}
++
++
++def build(src):
++    files = load(src)
++    by_crc = {zlib.crc32(d): d for d in files.values()}
++    image = bytearray([0xff]) * IMAGE
++    missing, warnings = [], []
++    for addr, size, crc, names in CHIPS:
++        data = by_crc.get(crc)
++        if data is None:
++            for n in names:
++                if n in files and len(files[n]) == size:
++                    data = files[n]
++                    warnings.append(f"{names[0]}: CRC {zlib.crc32(data):08x}, MAME's "
++                                    f"pacman set has {crc:08x} (a variant set: taken by name)")
++                    break
++        if data is None or len(data) != size:
++            missing.append(f"{names[0]} ({size} bytes, CRC {crc:08x})")
++            continue
++        image[addr:addr + size] = data
++    if missing:
++        sys.exit("not in the set: " + ", ".join(missing))
++    for w in warnings:
++        print("warning:", w, file=sys.stderr)
++    return b"ARC1" + bytes([GAME]) + bytes(11) + bytes(image)
++
++
++def selftest(path):
++    d = pathlib.Path(path).read_bytes()
++    assert d[:4] == b"ARC1" and d[4] == GAME, "header"
++    assert len(d) == 16 + IMAGE, f"size {len(d)}"
++    for addr, size, crc, names in CHIPS:
++        got = zlib.crc32(d[16 + addr:16 + addr + size])
++        print(f"{names[0]:10s} at {addr:04x} {size:5d} bytes CRC {got:08x}",
++              "ok" if got == crc else "(not the MAME pacman set's)")
++
++
++if __name__ == "__main__":
++    if len(sys.argv) == 3 and sys.argv[1] == "--selftest":
++        selftest(sys.argv[2])
++    elif len(sys.argv) in (3, 4):
++        out = pathlib.Path(sys.argv[2])
++        out.mkdir(parents=True, exist_ok=True)
++        name = sys.argv[3] if len(sys.argv) == 4 else "Pac-Man"
++        data = build(sys.argv[1])
++        (out / f"{name}.arc").write_bytes(data)
++        print(f"{out / (name + '.arc')}: {len(data)} bytes")
++    else:
++        sys.exit(__doc__)
+diff --git a/cores/pacman/tools/make_config.py b/cores/pacman/tools/make_config.py
+new file mode 100644
+index 0000000..31e7267
+--- /dev/null
++++ b/cores/pacman/tools/make_config.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""config/pacman.xml -> gen/config.hex: gzip compressed, one byte per line, zero
++padded to the size of the ROM in rtl/sysctrl_pacman.v. (From arcade/tools.)"""
++import gzip
++import pathlib
++import sys
++import xml.dom.minidom
++
++root = pathlib.Path(__file__).resolve().parent.parent
++xml_path = root / "config/pacman.xml"
++out = root / "gen"
++size = 1024
++text = xml_path.read_bytes()
++xml.dom.minidom.parseString(text)          # must be well formed
++packed = gzip.compress(text, compresslevel=9, mtime=0)
++if len(packed) >= size:
++    sys.exit(f"config.xml packs to {len(packed)} bytes, the ROM holds {size - 1}")
++if len(text) >= 8191:
++    sys.exit("config.xml is longer than the Pico reads")
++out.mkdir(parents=True, exist_ok=True)
++data = packed + bytes(size - len(packed))
++(out / "config.hex").write_text("".join(f"{b:02x}\n" for b in data))
++(out / "config.xml.gz").write_bytes(packed)
++print(f"{out.relative_to(root)}/config.hex: {len(text)} bytes of XML, {len(packed)} packed")
+diff --git a/cores/pacman/tools/netlist_fast.py b/cores/pacman/tools/netlist_fast.py
+new file mode 100644
+index 0000000..62f4415
+--- /dev/null
++++ b/cores/pacman/tools/netlist_fast.py
+@@ -0,0 +1,220 @@
++#!/usr/bin/env python3
++"""Rewrites Gowin's simulation netlist (.vo, one module instance per LUT and
++flip-flop) as plain assigns and always blocks. Block RAM and DSP primitives are
++kept as instances, and their models are copied out of the installed
++simlib/gw2a/prim_sim.v into a second file.
++
++Taken from zx81/tools/netlist_fast.py of this project and extended.
++
++    netlist_fast.py in.vo out.v new_module_name prims.v
++"""
++import collections
++import os
++import re
++import sys
++
++PRIM_SIM = os.environ.get('GOWIN_PRIM_SIM', '/Applications/GowinIDE.app/Contents/'
++                          'Resources/Gowin_EDA/IDE/simlib/gw2a/prim_sim.v')
++KEEP = {'SDPB', 'SDPX9B', 'DPB', 'DPX9B', 'SP', 'SPX9', 'pROMX9', 'MULT18X18',
++        'MULT9X9', 'MULTALU18X18', 'MULTADDALU18X18', 'PADD18', 'ALU54D'}
++
++PRIM = re.compile(r'^(?!module|endmodule|defparam|wire|input|output|inout|assign)'
++                  r'([A-Za-z]\w*)\s+(\\\S+\s|\w+)\s*\($')
++
++ALU_S = {0: '({0}) ^ ({1})', 1: '({0}) ^ ~({1})',
++         2: '({2}) ? ({0}) ^ ({1}) : ({0}) ^ ~({1})', 3: '({0}) ^ ~({1})',
++         4: '({0}) ^ ~({1})', 5: '~({0}) ^ ({1})', 6: '({0})', 7: '~({0})',
++         8: '({2}) ? ({0}) : ~({0})', 9: '({0}) & ({1})'}
++ALU_C = {0: '({0})', 1: '({0})', 2: '({0})', 3: "1'b1", 4: '({0})',
++         5: '({1})', 6: "1'b0", 7: "1'b1", 8: '({0})', 9: '({0}) & ({1})'}
++
++
++def main(src, dst, name, prims):
++    lines = open(src, encoding='latin-1').read().splitlines()
++    head, instances, params = [], [], collections.defaultdict(dict)
++    i = 0
++    seen_instance = False
++    while i < len(lines):
++        line = lines[i]
++        m = PRIM.match(line.strip())
++        if m:
++            seen_instance = True
++            kind, inst = m.group(1), m.group(2).strip()
++            ports = {}
++            i += 1
++            body = []
++            while True:
++                body.append(lines[i].strip())
++                if lines[i].rstrip().endswith(');'):
++                    break
++                i += 1
++            text = ' '.join(body)[:-2].strip()
++            for pm in re.finditer(r'\.(\w+)\(((?:[^()]|\([^()]*\))*)\)', text):
++                ports[pm.group(1)] = pm.group(2).strip() + ' '
++            instances.append((kind, inst, ports, text))
++        elif line.startswith('defparam'):
++            d = re.match(r'defparam\s+(\\\S+|\w+)\s*\.(\w+)\s*=\s*(.*?);', line)
++            if not d:
++                sys.exit('defparam not understood: ' + line)
++            params[d.group(1).strip()][d.group(2)] = d.group(3).strip()
++        elif line.startswith('endmodule'):
++            break
++        elif not seen_instance:
++            head.append(line)
++        elif line.strip():
++            sys.exit('line not understood: ' + line)
++        i += 1
++
++    out = []
++    for line in head:
++        if line.startswith('`timescale'):
++            continue
++        out.append(re.sub(r'^module\s+\w+', 'module ' + name, line))
++    clocked = collections.defaultdict(list)     # clock -> statements
++    grouped = collections.defaultdict(list)     # (clock, reset, ce)
++    asynchronous = collections.defaultdict(list)
++    n = 0
++    counts = collections.Counter()
++    kept = set()
++    for kind, inst, p, text in instances:
++        n += 1
++        counts[kind] += 1
++        par = params.get(inst, {})
++        if kind in KEEP:
++            kept.add(kind)
++            out.append('%s u%d (%s);' % (kind, n, text))
++            for key, value in par.items():
++                out.append('defparam u%d.%s = %s;' % (n, key, value))
++        elif kind.startswith('LUT'):
++            width = int(kind[3])
++            init = par.get('INIT', "%d'h0" % (1 << width))
++            index = ', '.join(p['I%d' % k] for k in range(width - 1, -1, -1))
++            out.append('localparam [%d:0] L%d = %s;' % ((1 << width) - 1, n, init))
++            out.append('assign %s= L%d[{%s}];' % (p['F'], n, index))
++        elif kind == 'ALU':
++            mode = int(par.get('ALU_MODE', '0'))
++            a = (p['I0'], p['I1'], p.get('I3', "1'b0 "))
++            out.append('wire S%d = %s;' % (n, ALU_S[mode].format(*a)))
++            out.append('assign %s= S%d ^ (%s);' % (p['SUM'], n, p['CIN']))
++            if 'COUT' in p:
++                out.append('assign %s= S%d ? (%s) : (%s);'
++                           % (p['COUT'], n, p['CIN'], ALU_C[mode].format(*a)))
++        elif kind.startswith('MUX2'):
++            out.append('assign %s= (%s) ? (%s) : (%s);'
++                       % (p['O'], p['S0'], p['I1'], p['I0']))
++        elif kind in ('IBUF', 'OBUF'):
++            out.append('assign %s= %s;' % (p['O'], p['I']))
++        elif kind == 'INV':
++            out.append('assign %s= ~(%s);' % (p['O'], p['I']))
++        elif kind == 'GND':
++            out.append("assign %s= 1'b0;" % p['G'])
++        elif kind == 'VCC':
++            out.append("assign %s= 1'b1;" % p['V'])
++        elif kind == 'GSR':
++            pass
++        elif kind.startswith('RAM16'):
++            for b in range(4):
++                out.append('reg [15:0] M%d_%d = %s;'
++                           % (n, b, par.get('INIT_%d' % b, "16'h0000")))
++            read = p['AD'] if kind == 'RAM16S4' else p['RAD']
++            write = p['AD'] if kind == 'RAM16S4' else p['WAD']
++            out.append('wire [3:0] A%d = %s;' % (n, read))
++            out.append('wire [3:0] W%d = %s;' % (n, write))
++            out.append('wire [3:0] I%d = %s;' % (n, p['DI']))
++            out.append('assign %s= {M%d_3[A%d], M%d_2[A%d], M%d_1[A%d], M%d_0[A%d]};'
++                       % (p['DO'], n, n, n, n, n, n, n, n))
++            stmt = 'if (%s) begin %s end' % (
++                p['WRE'], ' '.join('M%d_%d[W%d] <= I%d[%d];' % (n, b, n, n, b)
++                                   for b in range(4)))
++            clocked[p['CLK']].append(stmt)
++        elif kind == 'pROM':
++            width = int(par['BIT_WIDTH'])
++            if par.get('READ_MODE', "1'b0") != "1'b0" or par.get('RESET_MODE') != '"SYNC"' or width not in (8, 16, 32):
++                sys.exit('pROM mode not handled')
++            whole = 0
++            for k in range(64):
++                v = par.get('INIT_RAM_%02X' % k)
++                if v:
++                    whole |= int(v.split("'h")[1].replace('_', ''), 16) << (256 * k)
++            depth = 16384 // width
++            low = {8: 3, 16: 4, 32: 5}[width]
++            out.append('reg [31:0] PR%d [0:%d];' % (n, depth - 1))
++            out.append('initial begin')
++            out += ["  PR%d[%d] = 32'h%x;" % (n, w, (whole >> (w * width)) & ((1 << width) - 1))
++                    for w in range(depth)]
++            out.append('end')
++            out.append('reg [31:0] Q%d = 32\'d0;' % n)
++            out.append('wire [13:0] PA%d = %s;' % (n, p['AD']))
++            out.append('assign %s= Q%d;' % (p['DO'], n))
++            clocked[p['CLK']].append(
++                "if (%s) Q%d <= 32'd0; else if (%s) Q%d <= PR%d[PA%d[13:%d]];"
++                % (p['RESET'], n, p['CE'], n, n, n, low))
++        elif kind.startswith('DFF'):
++            ones = kind in ('DFFS', 'DFFSE', 'DFFP', 'DFFPE')
++            init = par.get('INIT', "1'b1" if ones else "1'b0")
++            out.append('reg Q%d = %s;' % (n, init))
++            out.append('assign %s= Q%d;' % (p['Q'], n))
++            load = 'Q%d <= %s;' % (n, p['D'])
++            ce = p.get('CE')
++            if kind in ('DFF', 'DFFE'):
++                grouped[(p['CLK'], None, ce)].append((None, load))
++            elif kind in ('DFFR', 'DFFRE', 'DFFS', 'DFFSE'):
++                pin, value = ('SET', 1) if ones else ('RESET', 0)
++                grouped[(p['CLK'], p[pin], ce)].append(
++                    ("Q%d <= 1'b%d;" % (n, value), load))
++            elif kind in ('DFFC', 'DFFCE', 'DFFP', 'DFFPE'):
++                pin, value = ('PRESET', 1) if ones else ('CLEAR', 0)
++                asynchronous[(p['CLK'], p[pin], ce)].append(
++                    ("Q%d <= 1'b%d;" % (n, value), load))
++            else:
++                sys.exit('flip-flop not handled: ' + kind)
++        else:
++            sys.exit('primitive not handled: ' + kind)
++
++    def body(items, reset, ce):
++        loads = ' '.join(load for _, load in items)
++        if ce is not None:
++            loads = 'if (%s) begin %s end' % (ce, loads)
++        if reset is not None:
++            loads = 'if (%s) begin %s end else begin %s end' % (
++                reset, ' '.join(r for r, _ in items), loads)
++        return loads
++
++    for (clk, reset, ce), items in grouped.items():
++        clocked[clk].append(body(items, reset, ce))
++    for clk, stmts in clocked.items():
++        out.append('always @(posedge %s) begin' % clk)
++        out += ['  ' + s for s in stmts]
++        out.append('end')
++    controls = {}
++    for (clk, asyn, ce), items in asynchronous.items():
++        if asyn not in controls:
++            controls[asyn] = 'R%d' % (len(controls) + 1)
++            out.append('wire %s = %s;' % (controls[asyn], asyn))
++        r = controls[asyn]
++        out.append('always @(posedge %s or posedge %s)' % (clk, r))
++        out.append('  ' + body(items, r, ce))
++    print('%d groups of flip-flops' % (len(grouped) + len(asynchronous)))
++    out.append('endmodule')
++    open(dst, 'w').write('// generated by tools/netlist_fast.py from Gowin\'s '
++                         'netlist; do not edit\n`timescale 1ns/1ps\n'
++                         + '\n'.join(out) + '\n')
++    library = open(PRIM_SIM, encoding='latin-1').read()
++    models = ['// Gowin primitive models, copied from prim_sim.v for local '
++              'simulation\n`timescale 1ns/1ps\n']
++    own = set(os.environ.get('NETLIST_OWN_MODELS', '').split())
++    for kind in sorted(kept - own):
++        found = re.search(r'^module\s+%s\b.*?^endmodule' % kind, library,
++                          re.M | re.S)
++        if not found:
++            sys.exit('no model for ' + kind)
++        # the global reset is never pulled here
++        models.append(found.group(0).replace('GSR.GSRO', "1'b1") + '\n')
++    open(prims, 'w').write('\n'.join(models))
++    print('%s: %s' % (dst, ', '.join('%d %s' % (v, k) for k, v in sorted(counts.items()))))
++
++
++if __name__ == '__main__':
++    if len(sys.argv) != 5:
++        sys.exit(__doc__)
++    main(*sys.argv[1:])
+diff --git a/cores/pacman/tools/ppm2png.py b/cores/pacman/tools/ppm2png.py
+new file mode 100644
+index 0000000..8004460
+--- /dev/null
++++ b/cores/pacman/tools/ppm2png.py
+@@ -0,0 +1,20 @@
++#!/usr/bin/env python3
++"""in.ppm out.png, for looking at simulated pictures."""
++import struct
++import sys
++import zlib
++
++data = open(sys.argv[1], "rb").read().split(b"\n", 3)
++width, height = map(int, data[1].split())
++pixels = data[3]
++raw = b"".join(b"\0" + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
++
++
++def chunk(kind, body):
++    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
++
++
++open(sys.argv[2], "wb").write(
++    b"\x89PNG\r\n\x1a\n"
++    + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
++    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+diff --git a/cores/pacman/tools/prepare.sh b/cores/pacman/tools/prepare.sh
+new file mode 100755
+index 0000000..dd3d51d
+--- /dev/null
++++ b/cores/pacman/tools/prepare.sh
+@@ -0,0 +1,19 @@
++#!/bin/sh
++# gen/: the upstream video logic with the patch applied, and the menu. A file is
++# replaced in one step and only when it changes.
++set -eu
++cd "$(dirname "$0")/.."
++(cd vendor && shasum -a 256 -c ../tools/vendor.sha256 > /dev/null) ||
++    { echo "vendor/ differs from tools/vendor.sha256" >&2; exit 1; }
++make_one() {   # source, destination, patch
++    mkdir -p "$(dirname "$2")"
++    tmp="$2.new.$$"
++    LC_ALL=C tr -d '\r' < "$1" > "$tmp"
++    if [ -f "$3" ]; then
++        patch -s "$tmp" < "$3" || { echo "patch $3 does not apply" >&2; exit 1; }
++        [ ! -f "$tmp.orig" ] || rm "$tmp.orig"
++    fi
++    if cmp -s "$tmp" "$2"; then rm "$tmp"; else mv "$tmp" "$2"; fi
++}
++make_one vendor/pacman/video.v gen/video.v patches/video.v.patch
++python3 tools/make_config.py > /dev/null
+diff --git a/cores/pacman/tools/vendor.sha256 b/cores/pacman/tools/vendor.sha256
+new file mode 100644
+index 0000000..b115462
+--- /dev/null
++++ b/cores/pacman/tools/vendor.sha256
+@@ -0,0 +1,25 @@
++729df6b9ca9d018ed0fdfae98aa2b3455131de04b7257afc97383a0036e03881  ./hdmi/audio_clock_regeneration_packet.sv
++dedd552fa988d9e2875bdadc54f3c08d5041d54637da1ff565d46078eeb2ea89  ./hdmi/audio_info_frame.sv
++0e3a35ccb3e934eecfcd3916c5dac9ef269abea21472d66ebd2660a9d25e6a13  ./hdmi/audio_sample_packet.sv
++c151e2675ad97ef36254044e42657f2d758512d305040137859f9b8806135f64  ./hdmi/auxiliary_video_information_info_frame.sv
++29c303e9c106e810fcbdc2c577faf0efc6c3193d7ab54420b9e305c385803c4d  ./hdmi/hdmi.sv
++00d143e3b4226cb8ac7418bab35b9ea6f3a963e81fd0f2f7f3109844f4bde2c6  ./hdmi/packet_assembler.sv
++6d6bfd834d689b7a0b043a25ef264675066ebc3a6fa55bd0c8ac49a0b4fde3c6  ./hdmi/packet_picker.sv
++02e26b9dd11aca44f4dc9498321115b66f927580a7b87ffe9bdc96bd62f620b0  ./hdmi/serializer.sv
++893269fdccd2dc147e8570519f35308ac5e5460ad7f54bf673b3c31e9a8259de  ./hdmi/source_product_description_info_frame.sv
++6f08a9fd1ed88c6e375c676176415c85fd3b6b248a4ac13804a2f796193c49d5  ./hdmi/tmds_channel.sv
++61df0cd2fdc1120a54a7230eedeb3c2f5c4c1dd37c633db720b6fe5685a168f7  ./mistle/mcu_spi.v
++dae9677d4100c561028dbb68e08367a0a9771a636eaa0dcf8782cb88cb6770be  ./mistle/osd_u8g2.v
++9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  ./mistle/sd_card.v
++a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  ./mistle/sd_rw.v
++326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  ./mistle/sdcmd_ctrl.v
++aa9e91a7fd5062e9d50a8d731cadf6485f084efe4eaf2f4095018210df5e50f1  ./mistle/sector_dpram.v
++3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  ./pacman/LICENSE
++9d3b3b61a70de933b64a785fce336d1defb6b34dc6c7e5fdb285bb7d5dfda1a1  ./pacman/video.v
++4aab03489834221fe944eaa85fb8b1f66cfb03a98d9da53541a7ccc3af1c3903  ./porting/companion_rom_loader.v
++823a062b8be873505ac16e627351a5105101243a11483bf8f2446214893b739e  ./T80/T80_ALU.vhd
++cbce9829da887a0298655e893479546ae8f54ce560d71408f4fa333fd0b9b3a0  ./T80/T80_MCode.vhd
++90d5ea223629b169b25167de9ce2940b29a72cce24ede4a001a508d70ed7b193  ./T80/T80_Pack.vhd
++b40f92eb96fc55fa0adc8ca1bbb20d99133ae1dfe3728b146e37ee00ef588783  ./T80/T80_Reg.vhd
++f921a7e349d994ec2c891fcbdb76141bb4297d6be6dc47e3df2ba327d0f60e52  ./T80/T80.vhd
++9100e7e610eea0fe18be6bc81b147da9ed4e53bdd7684586ecbdc98ea33e4a26  ./T80/T80pa.vhd
+diff --git a/cores/pacman/vendor/porting/companion_rom_loader.v b/cores/pacman/vendor/porting/companion_rom_loader.v
+new file mode 100644
+index 0000000..4f47323
+--- /dev/null
++++ b/cores/pacman/vendor/porting/companion_rom_loader.v
+@@ -0,0 +1,174 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Loads one cartridge or ROM file that the FPGA Companion has mounted as a
++// drive, and delivers it as a byte stream with flow control. For a core with no
++// menu processor of its own (see porting notes, section 2).
++//
++// Connect to one slot of NanoMig's sd_card.v (rstart[n], image_mounted[n]).
++// The file is read one 512 byte sector at a time into a block RAM and handed on
++// from there, so the consumer may take as long as it likes per byte. Works with
++// contiguous files (the card is read directly) and with fragmented ones (the
++// Companion translates every sector).
++//
++// Written for this project; simulated by porting/sim/run.sh, NOT yet run on a
++// board.
++module companion_rom_loader #(
++    parameter [31:0]  MAX_BYTES   = 32'd4194304,  // larger files are refused
++    // clocks to wait after a mount before the first request, as 2^SETTLE_BITS.
++    // The Companion sends "inserted" and then, separately, the start sector of a
++    // contiguous file; asking in between would take the slow path needlessly.
++    parameter integer SETTLE_BITS = 16,
++    // clocks `loading` stays high after the last byte was taken, so that the
++    // consumer's last memory write can finish in load mode (1..255)
++    parameter [7:0]   TAIL_CLOCKS = 8'd16
++) (
++    input  wire        clk,            // the clock of sd_card.v
++    input  wire        reset,          // configuration or PLL reset only, never
++                                       // the console's reset
++
++    // sd_card.v, one slot
++    input  wire        mounted,        // image_mounted[slot]
++    input  wire [63:0] image_size,     // sd_card's image_size
++    output wire        sd_rstart,      // rstart[slot]
++    output reg  [31:0] sd_rsector,     // rsector
++    input  wire        sd_rbusy,
++    input  wire        sd_rdone,
++    input  wire        sd_outen,
++    input  wire [8:0]  sd_outaddr,
++    input  wire [7:0]  sd_outbyte,
++    output wire        sd_active,      // owns the card interface (for a second user)
++
++    // the core
++    output reg         loading,        // a file is on its way; falls only when
++                                       // the whole file has been delivered
++    output reg         loaded,         // the last file arrived completely
++    output reg         start,          // one clock: reset your write pointer
++    output reg  [31:0] size,           // bytes of the file, valid from `start`
++    output reg         rejected,       // the last file was larger than MAX_BYTES
++    output wire [7:0]  data,
++    output reg         valid,          // `data` is the next byte of the file
++    input  wire        ready           // taken when valid and ready
++);
++    localparam [2:0] IDLE = 3'd0, SETTLE = 3'd1, REQUEST = 3'd2, TRANSFER = 3'd3,
++                     FETCH = 3'd4, SEND = 3'd5, TAIL = 3'd6;
++
++    reg [2:0]             state;
++    reg                   dirty;   // an abandoned request may still complete: the
++                                   // next completion must be thrown away
++    reg [SETTLE_BITS-1:0] wait_cnt;
++    reg [31:0]            left;    // bytes still to deliver
++    reg [8:0]             index;   // position in the sector buffer
++    reg [7:0]             tail_cnt;
++
++    assign sd_rstart = state == REQUEST;
++    assign sd_active = state == REQUEST || state == TRANSFER || dirty;
++
++    // the sector buffer, one block RAM
++    reg [7:0] sector_buf [0:511];
++    reg [7:0] buf_q;
++    wire      buf_we = sd_outen && (state == REQUEST || state == TRANSFER) && !dirty;
++    always @(posedge clk) begin
++        if (buf_we) sector_buf[sd_outaddr] <= sd_outbyte;
++        buf_q <= sector_buf[index];
++    end
++    assign data = buf_q;
++
++    wire size_zero = image_size == 64'd0;
++    wire size_big  = image_size > {32'd0, MAX_BYTES};
++
++    always @(posedge clk) begin
++        if (reset) begin
++            state <= IDLE;
++            dirty <= 1'b0;
++            loading <= 1'b0;
++            loaded <= 1'b0;
++            start <= 1'b0;
++            rejected <= 1'b0;
++            size <= 32'd0;
++            left <= 32'd0;
++            valid <= 1'b0;
++            index <= 9'd0;
++            sd_rsector <= 32'd0;
++            wait_cnt <= {SETTLE_BITS{1'b0}};
++            tail_cnt <= 8'd0;
++        end else begin
++            start <= 1'b0;
++
++            if (mounted) begin
++                // Whatever was going on is over. A request already made may
++                // have been accepted by sd_card and will then still complete.
++                if (state == REQUEST || state == TRANSFER) dirty <= 1'b1;
++                valid <= 1'b0;
++                index <= 9'd0;
++                sd_rsector <= 32'd0;
++                wait_cnt <= {SETTLE_BITS{1'b0}};
++                if (!size_zero && !size_big) begin
++                    state <= SETTLE;
++                    size <= image_size[31:0];
++                    left <= image_size[31:0];
++                    loading <= 1'b1;
++                    loaded <= 1'b0;
++                    rejected <= 1'b0;
++                    start <= 1'b1;
++                end else begin
++                    // Ejected (size 0) or too large. A finished game keeps
++                    // running. A load that was cut short leaves `loading` high,
++                    // so half a game is never started; the next file restarts.
++                    state <= state == TAIL ? TAIL : IDLE;
++                    if (size_big) rejected <= 1'b1;
++                end
++            end else case (state)
++                SETTLE: begin
++                    wait_cnt <= wait_cnt + 1'b1;
++                    if (&wait_cnt) state <= REQUEST;
++                end
++                // Hold the request until the card starts on it. There is no
++                // time limit: the Companion may be busy for a long time.
++                // (sd_rdone here can only be the end of an abandoned transfer
++                // that was already running: stay and keep asking)
++                REQUEST:
++                    if (sd_rdone) dirty <= 1'b0;
++                    else if (sd_rbusy) state <= TRANSFER;
++                TRANSFER:
++                    if (sd_rdone) begin
++                        if (dirty) begin
++                            dirty <= 1'b0;
++                            state <= REQUEST;          // now the one wanted
++                        end else begin
++                            index <= 9'd0;
++                            state <= FETCH;
++                        end
++                    end
++                FETCH: begin                           // block RAM read
++                    valid <= 1'b1;
++                    state <= SEND;
++                end
++                SEND:
++                    if (ready) begin
++                        valid <= 1'b0;
++                        left <= left - 32'd1;
++                        if (left == 32'd1) begin
++                            tail_cnt <= 8'd1;
++                            state <= TAIL;
++                        end else if (index == 9'd511) begin
++                            index <= 9'd0;
++                            sd_rsector <= sd_rsector + 32'd1;
++                            state <= REQUEST;
++                        end else begin
++                            index <= index + 9'd1;
++                            state <= FETCH;
++                        end
++                    end
++                TAIL: begin
++                    tail_cnt <= tail_cnt + 8'd1;
++                    if (tail_cnt >= TAIL_CLOCKS) begin
++                        loading <= 1'b0;
++                        loaded <= 1'b1;
++                        state <= IDLE;
++                    end
++                end
++                default: ;
++            endcase
++        end
++    end
++endmodule
+diff --git a/tangnano9k/src/video.v b/tangnano9k/src/video.v
+index de16cd7..6f76571 100644
+--- a/tangnano9k/src/video.v
++++ b/tangnano9k/src/video.v
+@@ -11,6 +11,18 @@ module video #(
+ ) (
+ 	input clk, resetn,
+ 
++    // arcade port (see patches/video.v.patch): the picture logic steps on the
++    // clock enable ce (one x step every second clock) and its ROMs are outside
++    input ce,
++    output [11:0] rom_sprite_addr,
++    input  [7:0]  rom_sprite_data,
++    output [11:0] rom_tile_addr,
++    input  [7:0]  rom_tile_data,
++    output [7:0]  rom_cmap_addr,
++    input  [3:0]  rom_cmap_data,
++    output [4:0]  rom_pal_addr,
++    input  [7:0]  rom_pal_data,
++
+     // CPU interface
+     input mem_en,
+     input mem_spr_en,
+@@ -95,7 +107,7 @@ module video #(
+     // data and color rom access has one clock delay each, thus x-2
+     wire [`XBITS-1:0] xs = x - `XBITS'd2;
+ 
+-    always @(posedge clk) begin
++    always @(posedge clk) if (ce) begin
+         // sprite palette is delayed by one pixel as the palette is not
+         // needed during the data read phase but one cycle later for the
+         // color mapping
+@@ -153,7 +165,7 @@ module video #(
+   
+     // latch ram output on last two pixels of previous cell
+     reg [7:0] tile_index;
+- 	always @(posedge clk) begin
++ 	always @(posedge clk) if (ce) begin
+         // tile_index is latched in last pixel of previous tile, so
+         // it's valid over all pixels of current tile
+         if(xd[3:0] == 4'd15) tile_index <= ram_dout;
+@@ -168,9 +180,9 @@ module video #(
+         // port a: CPU interface (RW)
+ 		.clka(clk),
+ 		.reseta(!resetn),
+-        .cea(mem_en),
++        .cea(1'b1),
+         .ocea(1'b1),
+-        .wrea(!mem_wr_n),
++        .wrea(mem_en && !mem_wr_n),
+         .ada(mem_addr),
+         .dina(mem_din),
+         .douta(mem_dout),
+@@ -178,7 +190,7 @@ module video #(
+         // port B: video interface (read only)
+ 		.clkb(clk),
+ 		.resetb(!resetn),
+-        .ceb(1'b1),
++        .ceb(ce),
+         .oceb(1'b1),
+         .wreb(1'b0),      // never write
+         .dinb(8'h00),
+@@ -189,40 +201,22 @@ module video #(
+     // rom pacman.5f contains the graphics data for the 
+     // 16x16 sprites. For each pixel two bits are
+     // stored.
+-	pacman_5f pacman_5f_inst (
+-		.clk(clk),
+-		.reset(!resetn),
+-        .oce(1'b1),
+-        .ce(1'b1),
+-        .ad( sprite_addr ),
+-        .dout({sprite_pixel_hi, sprite_pixel_lo})
+-    );
++	assign rom_sprite_addr = sprite_addr;
++	assign {sprite_pixel_hi, sprite_pixel_lo} = rom_sprite_data;
+ 
+     // rom pacman.5e contains the graphics data for the
+     // 256 8x8 background tiles. For each pixel two bits are
+     // stored which are then used to address the tile color
+     // map which returns a color index
+-	pacman_5e pacman_5e_inst (
+-		.clk(clk),
+-		.reset(!resetn),
+-        .oce(1'b1),
+-        .ce(1'b1),
+-        .ad( tile_addr ),
+-        .dout({tile_pixel_hi, tile_pixel_lo})
+-    );
++	assign rom_tile_addr = tile_addr;
++	assign {tile_pixel_hi, tile_pixel_lo} = rom_tile_data;
+ 
+     // prom 82s126.4a contains the tile color map
+     // The pixels of each tile can have one of four colors and
+     // each tile has a palette_index. The tile color map contains
+     // 64 palette entries with four colors each.
+-	prom_82s126_4a prom_82s126_4a_inst (
+-		.clk(clk),
+-		.reset(!resetn),
+-        .oce(1'b1),
+-        .ce(1'b1),
+-        .ad( { palette, pixel } ),
+-        .dout(color)
+-    );
++	assign rom_cmap_addr = { palette, pixel };
++	assign color = rom_cmap_data;
+ 
+     // Calculate x position of current screen pixel relative to sprite x position
+     // These are offset by two to give one cycle to latch the data and
+@@ -242,7 +236,7 @@ module video #(
+     // latch pixel data of current pixel of each sprite if this pixel is within the
+     // horizontal position of the sprite. Otherwise latch 0
+     reg [3:0] p0, p1, p2, p3, p4, p5, p6, p7;
+-	always @(posedge clk) begin
++	always @(posedge clk) if (ce) begin
+         p0 <= (sx0 < 16)?sprite_linebuffer[  7'd0 + sx0]:4'h0; // sprite 0 = line buffer 0..15
+         p1 <= (sx1 < 16)?sprite_linebuffer[ 7'd16 + sx1]:4'h0;
+         p2 <= (sx2 < 16)?sprite_linebuffer[ 7'd32 + sx2]:4'h0;
+@@ -257,29 +251,19 @@ module video #(
+     wire [3:0] final_color = p0?p0: p1?p1: p2?p2: p3?p3: p4?p4: p5?p5: p6?p6: p7?p7: color;
+ 
+     // prom 82s123.7f contains the color table
+-	prom_82s123_7f prom_82s123_7f_inst (
+-		.clk(clk),
+-		.reset(!resetn),
+-        .oce(1'b1),
+-        .ce(1'b1),
+-`ifdef DEBUG
+-        .ad( { 1'b0, (x < XSTART+448+16-1)?final_color:sprite_linebuffer[x-(XSTART+448+16-1)] } ),
+-`else
+-        .ad( { 1'b0, final_color } ),
+-`endif
+-        .dout(bgr233)
+-    );
++	assign rom_pal_addr = { 1'b0, final_color };
++	assign bgr233 = rom_pal_data;
+ 
+ `ifdef DEBUG
+     integer i;
+ `endif
+ 
+-	always @(posedge clk) begin
++	always @(posedge clk) if (ce) begin
+ 		if (!resetn) begin
+ 		end else begin
+             vbi <= 1'b0;
+ 
+-            if (x == 0 && y == 576)
++            if (x == 0 && y == 577)
+                 vbi <= 1'b1;  // trigger vertical blank interrupt
+ 
+             // default background dark blue

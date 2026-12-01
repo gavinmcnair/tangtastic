@@ -1,0 +1,18 @@
+@ 22 22 5
+//   - Six button pad (added for this project, after MiSTer): every CLR pulse
+//     also swaps between the ordinary reply and a second one in which all
+//     four directions read as pressed (how a game recognises the pad) and the
+//     other nibble is VI, V, IV, III.
+//
+@ 38 38 1
+    input  wire        six_en,       // OSD Controller = 6 Buttons
+@ 51 53 7
+reg        high_set = 1'b0;      // six button pad: this scan is the second set
+
+wire [7:0] p1_six = (six_en && high_set) ? {p1_turbo, 4'b1111} : p1_eff;
+wire [7:0] p2_six = (six_en && high_set) ? {p2_turbo, 4'b1111} : p2_eff;
+
+wire [7:0] port_data = (joy_port == 3'd0) ? ~p1_six :
+                       (joy_port == 3'd1) ? ~p2_six : 8'hFF;
+@ 60 60 1
+        high_set <= ~high_set;

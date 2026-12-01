@@ -1,0 +1,11 @@
+Atari 2600 core (a2600)
+
+ORIGIN
+  Repository : https://github.com/MiSTle-Dev/A2600Nano
+  Release    : v2.5   (file a2600nano_tn20k.bin)
+  Commit     : 705bf787675579721d339806cb522905dec73ed3   (what the tag v2.5 resolves to; git ls-remote --tags, checked fresh)
+  Licence    : GPL-3.0 (LICENSE at the commit). Per our notes (a2600_sound/README.md) some parts have their own terms: audio_argh2600.vhd BSD 2-clause, T65 BSD style, HDMI by Sameer Puri; no per-file list was written.
+  How known  : Our notes (BACKLOG.md 29 Nov; a2600_sound/README.md) identify the served file as release v2.5, tag commit 705bf78. The release file was downloaded afresh and its SHA-256 equals our served boot.core and the digest pinned in server/make_folder.py. The note says the release .fs is dated about two hours before the tag commit, so that the tag is what built it is likely, not proven. A trial build of the tag with our Gowin 1.9.11.03 met timing but did not give the same bytes (their Gowin was 1.9.12.02); built only, never loaded.
+  Release file SHA-256 (as downloaded): e73e467858bb4da491163df89aa52beec0c5b6a8bbb3f1656edb625e3d8d36e5
+
+OUR CHANGE TO THE SOURCE: none. The served core is the origin's released file, not rebuilt and not edited. There is no source of ours to diff, so NO PATCH was produced.

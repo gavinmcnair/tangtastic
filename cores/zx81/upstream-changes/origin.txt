@@ -1,0 +1,30 @@
+zx81 - origin
+
+Repository : https://github.com/MiSTer-devel/ZX81_MiSTer   (commit message "Release 20260603.")
+Commit     : 9b24af6d924f9032ddd4a7dee9cd52ba97d41bd2
+How known  : cores/zx81/README.md "Where it comes from" (9b24af6d924f) and the full hash, with the commit message, in
+             cores/zx81/setup.sh (COMMIT=...); the header of rtl/zx_machine.sv names "commit 9b24af6". The full hash was fetched
+             afresh and rev-parse HEAD matched.
+Licence    : the origin has NO licence file (none at the repository root). File headers state GPL-2.0-or-later (ZX81.sv, the
+             MiST/MiSTer parts) or BSD-style / non-commercial terms in some files (e.g. rtl/keyboard.sv, which we do not use).
+             Therefore the patch is ADDITIONS-ONLY.
+
+Patch: zx81-since-9b24af6d924f.patch  (+ apply_delta.py)
+  - Format "delta-v1": only our own lines, with the positions they replace in the origin file; none of the origin's own lines.
+    Read the header of the patch file; apply with
+        python3 -I apply_delta.py zx81-since-9b24af6d924f.patch <origin checkout> <new empty output folder>
+  - Layout of the target tree: the origin's four changed files are changed in place; everything else we wrote or derived is in a
+    new folder tang20k/ (our folder layout of the port):
+      in place : rtl/T80/T80.vhd, rtl/T80/T80_MCode.vhd, rtl/T80/T80pa.vhd (from tools/prepare.py = patches/t80-gowin.patch),
+                 rtl/ym2149.sv (patches/ym2149-icarus.patch). prepare.py was re-run on the fetched origin and its three patch files
+                 are byte for byte identical to the ones in the this repositorysitory.
+      derived  : tang20k/rtl/zx_machine.sv, derived from the origin's ZX81.sv (the origin file is kept; "=== derive" record; the
+                 origin's CRLF line ends are read as LF, as our patches/zx_machine.diff does).
+      new      : tang20k/rtl/* (14 files), build.sh, build.tcl, setup.sh, zx81.cst, zx81.sdc, config.xml, mistle.sha256, tools/*,
+                 software/* (BASIC programs, CC0), vendor/porting/companion_rom_loader.v (our shared ROM loader).
+  - Not in the patch, on purpose: README.md, LICENSE, LICENCES.md, .gitignore (overlay); the generated gen/zx8x.hex (made from the
+    origin's rtl/zx8x.mif by tools/prepare.py, so a build product); patches/*.patch and zx_machine.diff (same changes, already applied);
+    vendor/hdmi/* (hdl-util/hdmi, MIT/Apache, a different project: our one change to it is patches/hdmi-50hz.patch, 720p50 selectable at
+    run time); the MiSTle SPI/SD modules (fetched by shared/fetch.py, no licence). Binary files: none.
+  - Verification: apply_delta.py run on a fresh checkout of the origin at 9b24af6d924f gives a tree in which all 124 text files of the
+    target tree are byte for byte identical (0 mismatches). (git apply is not applicable to this format.)

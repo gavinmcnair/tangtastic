@@ -1,0 +1,3447 @@
+# file rtl/scramble.vhd strip-cr
+@ 71 71 8
+    -- Galaxian: input ports read at 6000, 6800 and 7000; write strobes of the
+    -- sound latches (6000-67FF, 6800-6FFF, 7800-7FFF)
+    I_IN0                 : in    std_logic_vector( 7 downto 0);
+    I_IN1                 : in    std_logic_vector( 7 downto 0);
+    I_DSW                 : in    std_logic_vector( 7 downto 0);
+    O_WR_6000             : out   std_logic;
+    O_WR_6800             : out   std_logic;
+    O_WR_7800             : out   std_logic;
+@ 161 161 1
+    signal objram_data      : std_logic_vector(7 downto 0);
+@ 273 273 1
+      O_OBJRAM_DATA   => objram_data,
+@ 412 413 1
+      elsif I_HWSEL = I_HWSEL_SCRAMBLE or I_HWSEL = I_HWSEL_MARS or I_HWSEL = I_HWSEL_MIMONKEY or I_HWSEL = I_HWSEL_CAVELON or I_HWSEL = I_HWSEL_GALAXIAN then
+@ 450 451 6
+    if I_HWSEL = I_HWSEL_GALAXIAN then
+      if (page_4to7_l = '0') and (cpu_rfsh_l = '1') then
+        if (cpu_addr(13 downto 11) = "010") then waen_l <= '0'; end if;
+        if (cpu_addr(13 downto 11) = "011") then objen_l <= '0'; end if;
+      end if;
+    elsif I_HWSEL = I_HWSEL_TURTLES then
+@ 476 477 6
+    if I_HWSEL = I_HWSEL_GALAXIAN then
+      if (page_4to7_l = '0') and (cpu_rd_l = '0') then
+        if (cpu_addr(13 downto 11) = "010") then vramrd_l <= '0'; end if;
+        if (cpu_addr(13 downto 11) = "011") then objramrd_l <= '0'; end if;
+      end if;
+    elsif I_HWSEL = I_HWSEL_DARKPLNT or I_HWSEL = I_HWSEL_STRATGYX or I_HWSEL = I_HWSEL_TURTLES then
+@ 495 496 7
+    if I_HWSEL = I_HWSEL_GALAXIAN then
+      if (page_4to7_l = '0') and (cpu_wr_l = '0') and (wren = '1') then
+        if (cpu_addr(13 downto 11) = "010") then vramwr_l <= '0'; end if;
+        if (cpu_addr(13 downto 11) = "011") then objramwr_l <= '0'; end if;
+        if (cpu_addr(13 downto 11) = "110") then select_l <= '0'; end if; -- 7000
+      end if;
+    elsif I_HWSEL = I_HWSEL_TURTLES then
+@ 582 583 8
+    if I_HWSEL = I_HWSEL_GALAXIAN then
+      -- 7001 NMI enable, 7004 stars, 7006 flip x, 7007 flip y
+      intst_l <= control_reg(1);
+      iopc7   <= '0';
+      starson <= control_reg(4);
+      hcma    <= control_reg(6);
+      vcma    <= control_reg(7);
+    elsif I_HWSEL = I_HWSEL_TURTLES then
+@ 636 637 1
+	pgm_rom : entity work.dpram generic map (14,8)
+@ 641 643 2
+		we_i     => dl_wr and not dl_addr(15) and not dl_addr(14),
+		addr_a_i => dl_addr(13 downto 0),
+@ 646 647 1
+		addr_b_i => rom_addr(13 downto 0),
+@ 656 657 1
+	u_cpu_ram : entity work.dpram2 generic map (11,8)
+@ 682 683 1
+  p_cpu_data_in_mux : process(I_HWSEL, cpu_addr, cpu_rd_l, cpu_mreq_l, cpu_rfsh_l, ram_dout, rom_dout, vramrd_l, vram_data, I_DATA_OE_L, I_DATA, objramrd_l, objram_data, I_IN0, I_IN1, I_DSW )
+@ 693 694 18
+    if I_HWSEL = I_HWSEL_GALAXIAN then
+      cpu_data_in <= x"FF";
+      if (cpu_mreq_l = '0') and (cpu_rfsh_l = '1') then
+        if (cpu_addr(15 downto 14) = "00") then
+          cpu_data_in <= rom_dout;
+        elsif (cpu_addr(15 downto 14) = "01") then
+          case cpu_addr(13 downto 11) is
+            when "000" => cpu_data_in <= ram_dout;
+            when "010" => cpu_data_in <= vram_data;
+            when "011" => cpu_data_in <= objram_data;
+            when "100" => cpu_data_in <= I_IN0;
+            when "101" => cpu_data_in <= I_IN1;
+            when "110" => cpu_data_in <= I_DSW;
+            when others => cpu_data_in <= x"FF";
+          end case;
+        end if;
+      end if;
+    elsif (vramrd_l = '0') then
+@ 718 718 12
+  p_galaxian_sound : process(I_HWSEL, page_4to7_l, cpu_wr_l, wren, cpu_addr)
+  begin
+    O_WR_6000 <= '0';
+    O_WR_6800 <= '0';
+    O_WR_7800 <= '0';
+    if I_HWSEL = I_HWSEL_GALAXIAN and page_4to7_l = '0' and cpu_wr_l = '0' and wren = '1' then
+      if (cpu_addr(13 downto 11) = "100") then O_WR_6000 <= '1'; end if;
+      if (cpu_addr(13 downto 11) = "101") then O_WR_6800 <= '1'; end if;
+      if (cpu_addr(13 downto 11) = "111") then O_WR_7800 <= '1'; end if;
+    end if;
+  end process;
+
+# file rtl/scramble_video.vhd strip-cr
+@ 42 42 81
+------------------------------------------------------------------------------
+-- FPGA STARS
+--
+-- Version : 2.00
+--
+-- Copyright(c) 2004 Katsumi Degawa , All rights reserved
+--
+-- Important !
+--
+-- This program is freeware for non-commercial use.
+-- The author does not guarantee this program.
+-- You can use this at your own risk.
+--
+------------------------------------------------------------------------------
+library ieee;
+	use ieee.std_logic_1164.all;
+	use ieee.numeric_std.all;
+
+entity MC_STARS is
+	port (
+		I_CLK         : in  std_logic;
+		I_H_FLIP      : in  std_logic;
+		I_V_SYNC      : in  std_logic;
+		I_8HF         : in  std_logic;
+		I_256HnX      : in  std_logic;
+		I_1VF         : in  std_logic;
+		I_STARSON     : in  std_logic;
+
+		O_RGB         : out std_logic_vector(5 downto 0)
+	);
+end;
+
+architecture RTL of MC_STARS is
+	signal CLK_1C    : std_logic := '0';
+	signal CLK_1C_r  : std_logic := '0';
+	signal W_2D_Qn   : std_logic := '0';
+	signal CLK_1AB   : std_logic := '0';
+	signal CLK_1AB_r : std_logic := '0';
+	signal W_1AB_Q   : std_logic_vector(15 downto 0) := (others => '0');
+	signal W_1C_Q    : std_logic := '0';
+	signal DIV       : unsigned( 1 downto 0);
+begin
+	O_RGB <= W_1AB_Q(13 downto 8) when (W_1AB_Q(7 downto 0) = x"ff") and ((I_8HF xor I_1VF) and W_2D_Qn and I_256HnX) = '1' else (others => '0');
+
+	CLK_1C  <= not (DIV(0) and (not DIV(1) )and (not I_V_SYNC) and I_256HnX);
+	CLK_1AB <= not (CLK_1C or (not (I_H_FLIP or W_1C_Q)));
+
+	process(I_CLK)
+	begin
+		if rising_edge(I_CLK) then
+			CLK_1C_r <= CLK_1C;
+			CLK_1AB_r <= CLK_1AB;
+			DIV <= DIV + 1;
+		end if;
+	end process;
+
+	process(I_CLK, I_V_SYNC)
+	begin
+		if(I_V_SYNC = '1') then
+			W_1C_Q <= '0';
+		elsif rising_edge(I_CLK) then
+			if CLK_1C_r = '0' and CLK_1C = '1' then
+				W_1C_Q <= '1';
+			end if;
+		end if;
+	end process;
+
+	process(I_CLK, I_STARSON)
+	begin
+		if(I_STARSON = '0') then
+			W_1AB_Q <= (others => '0');
+			W_2D_Qn <= '1';
+		elsif rising_edge(I_CLK) then
+			if CLK_1AB_r = '0' and CLK_1AB = '1' then
+				W_1AB_Q <= W_1AB_Q(14 downto 0) & (W_2D_Qn xor W_1AB_Q(4));
+				W_2D_Qn <= not W_1AB_Q(15);
+			end if;
+		end if;
+	end process;
+end RTL;
+
+@ 64 64 1
+    O_OBJRAM_DATA         : out std_logic_vector(7 downto 0);
+@ 349 350 1
+	u_vram : entity work.dpram generic map (10,8)
+@ 364 364 1
+  O_OBJRAM_DATA <= hpla;
+@ 401 402 1
+	u_object_ram : entity work.dpram generic map (8,8)
+@ 486 487 1
+	obj_rom0 : entity work.dpram generic map (11,8) --5H
+@ 493 494 1
+		addr_a_i => dl_addr(10 downto 0),
+@ 497 498 1
+		addr_b_i => obj_rom_addr(10 downto 0),
+@ 501 502 1
+	obj_rom_0_wr <= '1' when dl_wr = '1' and dl_addr(15 downto 11) = "10100" else '0'; -- A000-A7FF
+@ 503 504 1
+	obj_rom1 : entity work.dpram generic map (11,8) --5F
+@ 510 511 1
+		addr_a_i => dl_addr(10 downto 0),
+@ 514 515 1
+		addr_b_i => obj_rom_addr(10 downto 0),
+@ 518 519 1
+	obj_rom_1_wr <= '1' when dl_wr = '1' and dl_addr(15 downto 11) = "11000" else '0'; -- C000-C7FF
+@ 719 720 1
+	u_sprite_ram : entity work.dpram generic map (11,8)
+@ 778 779 1
+	col_rom : entity work.dpram generic map (5,8)
+@ 794 810 1
+	obj_lut_out2 <= (others => '0'); -- Strategy X's second PROM: not built
+@ 846 847 1
+      if I_HWSEL /= I_HWSEL_FROGGER and I_GALAXIAN = '0' then
+@ 863 865 9
+        if shell_reg = '1' then      -- white
+          video(0) := "00111";
+          video(1) := "00111";
+          video(2) := "00111";
+        end if;
+        if missile_reg = '1' then    -- yellow
+          video(1) := "00111";
+          video(2) := "00111";
+        end if;
+@ 918 919 1
+	stars : entity work.MC_STARS
+@ 1003 1084 0
+# file rtl/scramble_audio.vhd strip-cr
+@ 286 287 1
+  snd_rom : entity work.dpram generic map (13,8)
+@ 325 326 1
+	u_ram_6c_6d : entity work.dpram generic map (10,8)
+@ 738 739 1
+  mult_3C : entity work.MULT18X18
+@ 747 748 1
+  mult_3D : entity work.MULT18X18
+# file rtl/scramble_pack.vhd strip-cr
+@ 19 19 1
+    constant I_HWSEL_GALAXIAN : integer := 14; -- Galaxian (added)
+# file rtl/T80/T80.vhd strip-cr
+@ 125 125 2
+	attribute syn_romstyle : string;
+	attribute syn_romstyle of T80 : entity is "logic";
+@ 264 265 1
+	mcode : entity work.T80_MCode
+@ 332 333 1
+	alu : entity work.T80_ALU
+@ 612 613 1
+						ioq := (ioq and "000000111") xor ('0'&BusA);
+@ 931 932 1
+	Regs : entity work.T80_Reg
+# file rtl/T80/T80_MCode.vhd strip-cr
+@ 147 147 2
+	attribute syn_romstyle : string;
+	attribute syn_romstyle of T80_MCode : entity is "logic";
+# file rtl/T80/T80s.vhd strip-cr
+@ 113 114 1
+	u0 : entity work.T80
+# file cores/arcade/arcade.cst strip-cr
+@ 0 0 56
+// SPDX-License-Identifier: GPL-3.0-only
+// As sms/sms.cst of this project.
+// Tang Nano 20K pins, those verified on the board by loader/loader.cst (and
+// used by MiSTeryNano). The SDRAM pins have none: Gowin connects the
+// O_sdram_* / IO_sdram_* ports to the memory in the package by name.
+
+IO_LOC "clk" 4;
+IO_PORT "clk" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// companion (Pico) SPI: MiSTle M0S pins 0..4
+IO_LOC "spi_miso" 42;
+IO_PORT "spi_miso" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_mosi" 41;
+IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_csn" 56;
+IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_sck" 54;
+IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_irqn" 51;
+IO_PORT "spi_irqn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+
+IO_LOC "sd_clk" 83;
+IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_cmd" 82;
+IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[0]" 84;
+IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[1]" 85;
+IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[2]" 80;
+IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[3]" 81;
+IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC "leds_n[0]" 15;
+IO_LOC "leds_n[1]" 16;
+IO_LOC "leds_n[2]" 17;
+IO_LOC "leds_n[3]" 18;
+IO_LOC "leds_n[4]" 19;
+IO_LOC "leds_n[5]" 20;
+IO_PORT "leds_n[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+
+// HDMI
+IO_LOC "tmds_clk_p" 33,34;
+IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[0]" 35,36;
+IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[1]" 37,38;
+IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[2]" 39,40;
+IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
+# file cores/arcade/arcade.sdc strip-cr
+@ 0 0 12
+// 27 MHz crystal and the clocks the two PLLs make from it
+create_clock -name clk_osc -period 37.037 -waveform {0 18.518} [get_ports {clk}]
+create_clock -name clk_core -period 41.152 -waveform {0 20.576} [get_nets {clk_core}]
+create_clock -name clk_mem -period 20.576 -waveform {0 10.288} [get_nets {clk_mem}]
+create_clock -name clk_x5 -period 2.694 -waveform {0 1.347} [get_nets {clk_x5}]
+create_clock -name clk_pixel -period 13.468 -waveform {0 6.734} [get_nets {clk_pixel}]
+// the SPI clock from the Pico (20 MHz)
+create_clock -name clk_spi -period 50 -waveform {0 25} [get_ports {spi_sck}]
+// The domains meet only through synchronised toggles, whose data stand still
+// until the next toggle, and through the two-clock line buffer: no path between
+// them is timed.
+set_clock_groups -asynchronous -group [get_clocks {clk_spi}] -group [get_clocks {clk_core}] -group [get_clocks {clk_mem}] -group [get_clocks {clk_pixel clk_x5}] -group [get_clocks {clk_osc}]
+# file cores/arcade/build.sh strip-cr
+@ 0 0 89
+#!/bin/sh
+# Builds a core with Gowin and leaves it in out/<name>.bin, checked. Touches no
+# hardware.
+#   ./build.sh [arcade|dkong]          arcade (Galaxian, Frogger) by default
+set -eu
+cd "$(dirname "$0")"
+name=${1:-arcade}
+case $name in arcade|dkong) ;; *) echo "usage: $0 [arcade|dkong]" >&2; exit 2 ;; esac
+. tools/files.sh
+tools/prepare.sh
+dir=build/$name
+out=out/$name
+mkdir -p $dir $out
+
+platform="rtl/arcade_machine.sv rtl/fb_sdram.sv rtl/fb_video.sv
+    rtl/companion_arcade.v rtl/sysctrl_arcade.v rtl/hid_arcade.v
+    vendor/porting/companion_rom_loader.v
+    vendor/mistle/mcu_spi.v vendor/mistle/osd_u8g2.v vendor/mistle/sd_card.v
+    vendor/mistle/sd_rw.v vendor/mistle/sdcmd_ctrl.v vendor/mistle/sector_dpram.v
+    vendor/hdmi/audio_clock_regeneration_packet.sv vendor/hdmi/audio_info_frame.sv
+    vendor/hdmi/audio_sample_packet.sv
+    vendor/hdmi/auxiliary_video_information_info_frame.sv vendor/hdmi/hdmi.sv
+    vendor/hdmi/packet_assembler.sv vendor/hdmi/packet_picker.sv
+    vendor/hdmi/serializer.sv vendor/hdmi/source_product_description_info_frame.sv
+    vendor/hdmi/tmds_channel.sv"
+if [ $name = arcade ]; then
+    top=rtl/arcade_tn20k_top.sv
+    sources="$top rtl/arcade_core.sv rtl/galaxian_sound.v $platform $VHDL_FILES"
+    config=gen/config.hex
+    roms="gen/config.hex gen/fir.hex gen/hit.hex"
+else
+    # the same top with the other core's menu; $readmemh paths are relative to
+    # rtl/, where the module that reads it is
+    top=gen/dkong/arcade_tn20k_top.sv
+    sed 's#"\.\./gen/config\.hex"#"../gen/dkong/config.hex"#' \
+        rtl/arcade_tn20k_top.sv > $top
+    grep -q '"\.\./gen/dkong/config\.hex"' $top
+    sources="$top $platform $DK_VERILOG $DK_T80 $DK_T48"
+    config=gen/dkong/config.hex
+    roms="gen/dkong/config.hex"
+fi
+{
+    echo "set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C"
+    for f in $sources arcade.cst arcade.sdc; do echo "add_file ../../$f"; done
+    echo "set_option -synthesis_tool gowinsynthesis"
+    echo "set_option -output_base_name $name"
+    echo "set_option -verilog_std sysv2017"
+    echo "set_option -vhdl_std vhd2008"
+    echo "set_option -top_module arcade_tn20k_top"
+    # the SD card pins are dual purpose; the JTAG pins are left alone, so that
+    # the next core can be loaded
+    echo "set_option -use_sspi_as_gpio 1"
+    echo "set_option -place_option 2"
+    echo "set_option -route_option 1"
+    echo "set_option -rw_check_on_ram 1"
+    echo "set_option -bit_compress 0"
+    echo "run all"
+} > $dir/build.tcl
+
+free_kb=$(df -k . | awk 'NR==2 {print $4}')
+[ "$free_kb" -gt 1572864 ] || { echo "less than 1.5 GB free, not building" >&2; exit 1; }
+
+rm -f out/$name.bin $out/unchecked.bin $dir/impl/pnr/$name.fs
+# (the extra words stop macOS putting the windowless tool to sleep, App Nap;
+# the script ignores them)
+if ! (cd $dir && nice -n 15 ../../tools/gowin_slot.sh ../../../../shared/tang/tools/gw_sh.sh \
+        build.tcl -NSAppSleepDisabled YES < /dev/null > ../../$out/build.log 2>&1); then
+    echo "build failed, see $out/build.log" >&2; grep -E '^ERROR' $out/build.log | head >&2; exit 1
+fi
+if grep -E '^ERROR|Cannot open file|can.t open file' $out/build.log; then exit 1; fi
+# a signal used before its declaration may be silently disconnected
+if grep EX3638 $out/build.log; then exit 1; fi
+[ -f $dir/impl/pnr/$name.fs ] || { echo "no bitstream, see $out/build.log" >&2; exit 1; }
+
+# out/<name>.bin appears only if every check passes
+python3 ../../shared/tang/tools/fs_to_bin.py $dir/impl/pnr/$name.fs $out/unchecked.bin
+cmp -s $out/unchecked.bin $dir/impl/pnr/$name.bin || echo "note: differs from Gowin's own .bin"
+cp $dir/impl/pnr/$name.rpt.txt $out/resources.rpt.txt
+cp $dir/impl/pnr/${name}_tr_content.html $out/timing.html
+cp $dir/impl/pnr/$name.pin.html $out/pins.html
+cp $dir/impl/pnr/device.cfg $out/device.cfg
+grep -q '^set JTAG regular_io = false' $out/device.cfg ||
+    { echo "the JTAG pins are not left as JTAG: see $out/device.cfg" >&2; exit 1; }
+size=$(wc -c < $out/unchecked.bin | tr -d ' ')
+[ "$size" -le 913408 ] || { echo "bitstream of $size bytes is too large" >&2; exit 1; }
+python3 tools/check_config_rom.py $out/unchecked.bin $roms
+python3 tools/check_timing.py $out/timing.html
+mv $out/unchecked.bin out/$name.bin
+echo "out/$name.bin: $size bytes, no timing violations, JTAG pins left alone"
+# file cores/arcade/mistle.sha256 strip-cr
+@ 0 0 4
+61df0cd2fdc1120a54a7230eedeb3c2f5c4c1dd37c633db720b6fe5685a168f7  vendor/mistle/mcu_spi.v  cores/amiga500/upstream/src/misc/mcu_spi.v
+9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  vendor/mistle/sd_card.v  cores/amiga500/upstream/src/misc/sd_card.v
+a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  vendor/mistle/sd_rw.v  cores/amiga500/upstream/src/misc/sd_rw.v
+326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  vendor/mistle/sdcmd_ctrl.v  cores/amiga500/upstream/src/misc/sdcmd_ctrl.v
+# file cores/arcade/sources.sha256 strip-cr
+@ 0 0 90
+9677900c2c28f3ab2404a1c8f039e3421246f78647b3936c841b1d8c43059ebe  vendor/dkong/T80/T80.vhd
+823a062b8be873505ac16e627351a5105101243a11483bf8f2446214893b739e  vendor/dkong/T80/T80_ALU.vhd
+0e24fa45984d9a51a8dc7b2608fa6d616c8a52accbad0524a4852f9c78230ed8  vendor/dkong/T80/T80_MCode.vhd
+90d5ea223629b169b25167de9ce2940b29a72cce24ede4a001a508d70ed7b193  vendor/dkong/T80/T80_Pack.vhd
+b40f92eb96fc55fa0adc8ca1bbb20d99133ae1dfe3728b146e37ee00ef588783  vendor/dkong/T80/T80_Reg.vhd
+9100e7e610eea0fe18be6bc81b147da9ed4e53bdd7684586ecbdc98ea33e4a26  vendor/dkong/T80/T80pa.vhd
+1aa3adb42a219163624deac9d45e32b8efd1d437e2b9ffc2dc9e50de4524dbb0  vendor/dkong/dkong_adec.v
+fa10810386950d69b7d57fb0c693e34449b5ff0bf127b6d50ff26e32b7ef05eb  vendor/dkong/dkong_bram.v
+e80dc94888e15620d80f546c7306fc033643a97a3eb93deedbe2c260a704ff2b  vendor/dkong/dkong_col_pal.v
+2749726f429a0f43db21c965b3999191f6e49743c04d8e9543c848fe5fc583a2  vendor/dkong/dkong_dma.v
+2be702d801dbdd852131e1fa39a5377f7d6c3879126bc658611dea1081783c1f  vendor/dkong/dkong_hv_count.v
+aa9ebf1fe52d7abff57d2a55de4390de33c4f3c998b0416d3ed40059dd8b4530  vendor/dkong/dkong_logic.v
+ff358e3483ffab1df8c4ee3517ff2b830bce83a82e4edeb697d1e6932f322dba  vendor/dkong/dkong_obj.v
+bd75e26b7c3d6a5c7109d3b2d6b6d220a580413c6a45c033a55c161c16dd148d  vendor/dkong/dkong_sound.v
+16deb80b9aa75081ae1f0048bca648e51cbf556c4d526fc00234f48879c5a1da  vendor/dkong/dkong_soundboard.sv
+0fd92616ce1306a2376ab53c145957f546fe73d351d0152e9a7de17712d4ef8a  vendor/dkong/dkong_top.v
+5b15a88b75facdb455bbb673b623307630d20cc5efe324d85dd3e40b1a95fca1  vendor/dkong/dkong_vram.v
+b3b664998266c951a048e51f2435d6d9f476ac4376ec000792421dc31cff450e  vendor/dkong/dkong_wav_sound.sv
+e6779eccf63f3ffdd2459161c4ae50e6b19c199a15205334b85bff5542fea0d6  vendor/dkong/dkongjr_dac.sv
+047a26a778e685310905016a0064bdc9fe34c51f6c9cf9c893cbd1b1d28deca5  vendor/dkong/dkongjr_iir_filter.v
+3639afcd080384f12d05db14648e91da03d4fefa686f6b87e4cfa3f80d5d5e00  vendor/dkong/i8035ip.v
+0316a65b087593d512a95b158b0b0dc080c567c5b24d72d80b38b9edb21ecacb  vendor/dkong/mister-discrete/LFSR.sv
+7ceb1ab35221114b90daa47eb01fe74a30c2c87802a56d376d9c93eb965e5d90  vendor/dkong/mister-discrete/Log2highacc.sv
+c2313790c45db1564370146f5dd016f873ada27a2fb7c22380cb1152400cc4c8  vendor/dkong/mister-discrete/astable_555_vco.sv
+6ef608bfb31e969e34456b72eb51af7f8ffeea2d5bcb62c215483bb5daba776e  vendor/dkong/mister-discrete/dk_walk.sv
+e020eae9f413f3fc96c5cedeaa6c538f69b6652283a5a3f076bb167280b042fb  vendor/dkong/mister-discrete/invertor_square_wave_oscilator.sv
+2108c7a1325791cf1c299661275b73e0a2c5999d1288cca3308e433a145ac1a7  vendor/dkong/mister-discrete/natural_log.sv
+c974fc91fccddafffdc17b6bf8da85faf10c207d24dfb111f72adbbf5876d54e  vendor/dkong/mister-discrete/rate_of_change_limiter.sv
+b6d9524796bcaf573e8e70801f1a18f4001aa345908c3020700d10f48977f29f  vendor/dkong/mister-discrete/resistive_two_way_mixer.sv
+dabe60616a85394b7d811b7a153c96803db8c5ec3fe27939df01bd59c98b40fe  vendor/dkong/mister-discrete/resistor_capacitor_high_pass_filter.sv
+3d1f3c6fc46e2d549cfa40496f3d4b3df16d637db65b22b0ef21288d87939f56  vendor/dkong/mister-discrete/resistor_capacitor_low_pass_filter.sv
+46bd817ef296b3ce503df3634b1f9357425a60ff8951c294d1f0f0e28df0c214  vendor/dkong/radarscp_stars.v
+dcc100d4161cc0b7177545ab6e47216f84857cda3843847c792a25289852dcaa  vendor/dkong/t48/COPYING
+1ccba2d8a85c44a71dcf051bc960b900576dab970d95f71891b3164d38c792ef  vendor/dkong/t48/README
+1399a68018be53a251f8becbb2feb5dd8d18d60a6d970f9b4d1744ec133d6bf2  vendor/dkong/t48/alu.vhd
+b60ba7aa23ff1b5c2f674bd49104db3730901bef6d601cf6fd03bbf06a1d3c5f  vendor/dkong/t48/alu_pack-p.vhd
+6b8ec40405b1f50f99ea87047bbaf75aba52ca43900c988e1d724d2dde5e2606  vendor/dkong/t48/bus_mux.vhd
+738be6090081d8a6a4eb6bbbfdb3bea51e1f07b2fdf35291395f6aa1ee8eb0f4  vendor/dkong/t48/clock_ctrl.vhd
+03dc54847467be4c2ac1f8f237f9e3510e3002b38e5f239e55b379180fb9d7f4  vendor/dkong/t48/cond_branch.vhd
+113fdddad734d1dce478ca859c7053fe97dacb29152bb41c7bf1ef4304682978  vendor/dkong/t48/cond_branch_pack-p.vhd
+18f76c393691d2333746056016f5edd1b2146dcfb2ee9801fd2cebe885b48468  vendor/dkong/t48/db_bus.vhd
+22dbb494fb3a78cbeed9483122dbffe00d3e387ef0a12ba8092592350165fbd0  vendor/dkong/t48/decoder.vhd
+1079a9fab26703015744d891fbdf0af8a0da300fb03faef7a0c283010e33da1b  vendor/dkong/t48/decoder_pack-p.vhd
+160a0c27bada985c9c54d713954f5bd7de8605c42e45a42f698d1baac66e353d  vendor/dkong/t48/dmem_ctrl.vhd
+079bc451ae89b3d50c7d0ec4fcefcd6a34cfa2dbf452739828fe2edd38df47b6  vendor/dkong/t48/dmem_ctrl_pack-p.vhd
+499c1823a320505917f77379d9348d70d4b16ce3a25b71b03a13c3eace1292a9  vendor/dkong/t48/int.vhd
+5b592203e15524a6d120afa969e724a74e99a20604d6f1a6124290572647abf2  vendor/dkong/t48/opc_decoder.vhd
+73ca3e972c43605828105d751586b0df8cf40680ff2edf10365f61cfeba41c72  vendor/dkong/t48/opc_table.vhd
+a78886dc5aa44a9deae8537a2d39a3c05199f29731c71bfd99202e949b231952  vendor/dkong/t48/p1.vhd
+70b84e615ff51699a613adc33138a911bd2a996857c264c4037f5a5cd78fd768  vendor/dkong/t48/p2.vhd
+10636ac2e34d6416ccdd581f2b6094cf3a13c44414d5ebbd1cb18aab5a698487  vendor/dkong/t48/pmem_ctrl.vhd
+44eca3287782e83dd8491fb6d49a109d1d7f1dfd3c4a88be167e037723eefe21  vendor/dkong/t48/pmem_ctrl_pack-p.vhd
+1bbc619a1e0f657c98c1cd2949ce7a3d024b81e8aa27dc0d641e347936c9d5a7  vendor/dkong/t48/psw.vhd
+889691c38f0e8ad1e9c5e73dba1e2e60081b3b0733a709ee4b0b83a59deb9db2  vendor/dkong/t48/syn_ram-e.vhd
+71198edf587223ed82cc9335af1446d52642174352a75dd3039d0198a0bcf150  vendor/dkong/t48/t48_comp_pack-p.vhd
+39dc15048b2312216e532d235abcd5d0f05bdb2a13008a2134bdcdc831aefbfb  vendor/dkong/t48/t48_core.vhd
+77e0d8acbebfd218f058247285ab6bf2c94515d44af09c30927e232fed3d07ed  vendor/dkong/t48/t48_core_comp_pack-p.vhd
+615b622d3d00395d15c41fab8781c8f1d0e23d55f81eb570e43de9769cd20988  vendor/dkong/t48/t48_pack-p.vhd
+51cb57226ebd9de66f801ceb59a6d56c2a207b31c4fedceecdde6e173734bde5  vendor/dkong/t48/timer.vhd
+889b274a5e639d531d9c17d17bda69eebf006228d1826477147f53ee2ecbed1e  vendor/galaxian/FIR.vhd
+47087b61512172b51c994bc61f9e7ede49c07037dc5ab480247512c895bf2738  vendor/galaxian/HIT.vhd
+f7c03ea6b50f4b29e9f683044ceb7937704d54a41fb83850f673b914b02f4f0b  vendor/galaxian/galaxian.vhd
+c5125be06056d076adad28e5a650554bad2b7085cec444631d3f218c25bf528c  vendor/galaxian/mc_adec.vhd
+0080908b5de21debb995383b3a6c5523aa268d8038c6c179289ac88d1029934e  vendor/galaxian/mc_sound_a.vhd
+1e9ab26fd53e3506078bbc463e8155b46e4cb7242ccce6b9e1e579b60c33d0b4  vendor/galaxian/mc_sound_b.vhd
+08045bb1eed4b0f88674ca7bd8241e780741751264a8848fc0d490ab98fd05d7  vendor/galaxian/mc_sound_vco.vhd
+1073c4e7af65c3b340b9b3377316367286b58a9e59d4b4f1b51385a2be42e3b3  vendor/galaxian/sine_package.vhd
+729df6b9ca9d018ed0fdfae98aa2b3455131de04b7257afc97383a0036e03881  vendor/hdmi/audio_clock_regeneration_packet.sv
+dedd552fa988d9e2875bdadc54f3c08d5041d54637da1ff565d46078eeb2ea89  vendor/hdmi/audio_info_frame.sv
+0e3a35ccb3e934eecfcd3916c5dac9ef269abea21472d66ebd2660a9d25e6a13  vendor/hdmi/audio_sample_packet.sv
+c151e2675ad97ef36254044e42657f2d758512d305040137859f9b8806135f64  vendor/hdmi/auxiliary_video_information_info_frame.sv
+29c303e9c106e810fcbdc2c577faf0efc6c3193d7ab54420b9e305c385803c4d  vendor/hdmi/hdmi.sv
+00d143e3b4226cb8ac7418bab35b9ea6f3a963e81fd0f2f7f3109844f4bde2c6  vendor/hdmi/packet_assembler.sv
+6d6bfd834d689b7a0b043a25ef264675066ebc3a6fa55bd0c8ac49a0b4fde3c6  vendor/hdmi/packet_picker.sv
+02e26b9dd11aca44f4dc9498321115b66f927580a7b87ffe9bdc96bd62f620b0  vendor/hdmi/serializer.sv
+893269fdccd2dc147e8570519f35308ac5e5460ad7f54bf673b3c31e9a8259de  vendor/hdmi/source_product_description_info_frame.sv
+6f08a9fd1ed88c6e375c676176415c85fd3b6b248a4ac13804a2f796193c49d5  vendor/hdmi/tmds_channel.sv
+f180bda2bea542efb36d42c04c9445bf5f0985dcedc61e88f406dd0d83939972  vendor/scramble/T80/T80.vhd
+8e1dfd1c47fc0ce4a902f3d789f657a93f2b9faa6a72df70e1f12f27649291b8  vendor/scramble/T80/T80_ALU.vhd
+a73c512d7f03bc34759de560efe78c1813785c5ae3f52714df149455b876e5a5  vendor/scramble/T80/T80_MCode.vhd
+b40f92eb96fc55fa0adc8ca1bbb20d99133ae1dfe3728b146e37ee00ef588783  vendor/scramble/T80/T80_Reg.vhd
+11386e3212858e197b9a406b202b4fe5240c7de1d772371dc0da3f45591b2e91  vendor/scramble/T80/T80s.vhd
+faed4251778194c96056ef3ad8d132eb6f2a2eb74b0b22561ebc96590ce69cb7  vendor/scramble/YM2149_linmix_sep.vhd
+faa840672adb21f328a97ba5c0228e05d44d361bd9a3dd4541f91c8730f6adeb  vendor/scramble/dpram.vhd
+43a7a8053bacdc2c2bd66bf1f5b9c275552be7550f16e9e8f6c5b65a6156c099  vendor/scramble/dpram2.vhd
+51857ef5a0431e36e7fbdf524907090991c545eb118b41f85eb40c1615a689c2  vendor/scramble/i82c55.vhd
+200c153e901a9453129f8e9ebdc8b3310b54be68a443f69903811bb6ef1bab11  vendor/scramble/scramble.vhd
+7305361ae1f82aaba0efafe55ddac4179a26d8284c2838afacaa9469e9351f5a  vendor/scramble/scramble_audio.vhd
+433c4f40ec50def5f7a55a452e8bbd721221f59df3824958aa33b8742ca0a6ab  vendor/scramble/scramble_pack.vhd
+d416921156f753bff2fa91709a875c32adb4742d870cc406a13ad1ef43082999  vendor/scramble/scramble_video.vhd
+# file cores/arcade/config/arcade.xml strip-cr
+@ 0 0 78
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Arcade core (Galaxian, Frogger): menu shown by the FPGA Companion -->
+<config name="Arcade" version="0">
+  <actions>
+    <action name="init">
+      <load file="arcade.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="arcade.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="Arcade">
+    <fileselector label="Game" ext="arc" index="0" action="hide"/>
+    <menu label="Picture">
+      <list label="Screen:" id="S" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x600" value="1"/>
+      </list>
+      <list label="Size:" id="P" default="0">
+        <listentry label="Sharp" value="0"/>
+        <listentry label="Full height" value="1"/>
+      </list>
+      <list label="Monitor:" id="O" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Upside down" value="1"/>
+        <listentry label="On its side" value="2"/>
+      </list>
+    </menu>
+    <menu label="Game settings">
+      <list label="Galaxian ships:" id="L" default="1">
+        <listentry label="2" value="0"/>
+        <listentry label="3" value="1"/>
+      </list>
+      <list label="Extra ship:" id="B" default="0">
+        <listentry label="7000" value="0"/>
+        <listentry label="10000" value="1"/>
+        <listentry label="12000" value="2"/>
+        <listentry label="20000" value="3"/>
+      </list>
+      <list label="Galaxian coins:" id="C" default="0">
+        <listentry label="1 per game" value="0"/>
+        <listentry label="2 per game" value="1"/>
+        <listentry label="2 games" value="2"/>
+        <listentry label="Free play" value="3"/>
+      </list>
+      <list label="Frogger lives:" id="F" default="0">
+        <listentry label="3" value="0"/>
+        <listentry label="5" value="1"/>
+        <listentry label="7" value="2"/>
+      </list>
+    </menu>
+    <list label="Volume:" id="A" default="3">
+      <listentry label="Mute" value="0"/>
+      <listentry label="25%" value="1"/>
+      <listentry label="50%" value="2"/>
+      <listentry label="100%" value="3"/>
+    </list>
+    <button label="Save settings" action="save"/>
+    <button label="Reset" action="reset_hide"/>
+  </menu>
+</config>
+# file cores/arcade/rtl/arcade_core.sv strip-cr
+@ 0 0 148
+// The arcade machine on its one clock: the clock enables, the VHDL hardware
+// (rtl/vhdl/arcade_hw.vhd), Galaxian's sound, the cabinet's wiring (controls
+// and DIP switches), and a plain pixel stream out of the video.
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// clk is four times the pixel rate (24.3 MHz on the board; the original is
+// 24.576 MHz, so the game runs 1.1 % slow, which puts it at 59.9 frames a
+// second beside the screen's 60).
+module arcade_core (
+    input  wire        clk,
+    input  wire        reset,          // holds the machine; ROM loading works
+    input  wire        galaxian,       // else Frogger
+
+    input  wire        dl_wr,
+    input  wire [15:0] dl_addr,
+    input  wire [7:0]  dl_data,
+
+    // controls, 1 = pressed: 0 right, 1 left, 2 up, 3 down, 4 fire,
+    // 5 coin, 6 start 1, 7 start 2
+    input  wire [7:0]  ctl,
+    // DIP switches
+    input  wire        gal_lives,      // 0: 2 ships, 1: 3
+    input  wire [1:0]  gal_bonus,      // 7000, 10000, 12000, 20000
+    input  wire [1:0]  gal_coinage,    // 1c/1p, 2c/1p, 1c/2p, free
+    input  wire [1:0]  frog_lives,     // 3, 5, 7
+
+    // visible picture, 256 x 224 as the beam draws it (the cabinet's monitor
+    // stands on its side)
+    output reg         pix_valid,      // one clock per visible pixel
+    output reg  [8:0]  pix_x,          // 0..255
+    output reg  [8:0]  pix_y,          // 0..223
+    output reg  [14:0] pix_rgb,        // {red, green, blue}, 5 bits each
+    output reg         frame_done,     // pulse when the picture is complete
+
+    output wire [15:0] audio,          // unsigned, before the volume control
+
+    // what this core takes as a game file: the bytes after the header, and the
+    // two game numbers it accepts
+    output wire [19:0] image_bytes,
+    output wire [15:0] image_games
+);
+    assign image_bytes = 20'hE020;
+    assign image_games = {8'd2, 8'd1};
+
+    // ---- enables ----
+    reg [1:0]  div = 2'd0;
+    reg        ce_12 = 1'b0, ce_6p = 1'b0, ce_6n = 1'b0, ce_snd = 1'b0;
+    reg [16:0] snd_acc = 17'd0;
+    // the sound board's 1.789772 MHz against the original 24.576 MHz master:
+    // 4773 / 65536, so that it keeps step with the game
+    wire [16:0] snd_next = {1'b0, snd_acc[15:0]} + 17'd4773;
+    always @(posedge clk) begin
+        div <= div + 2'd1;
+        ce_12 <= div[0];
+        ce_6p <= div[0] & ~div[1];
+        ce_6n <= div[0] & div[1];
+        snd_acc <= snd_next;
+        ce_snd <= snd_next[16];
+    end
+
+    // ---- cabinet wiring ----
+    wire right = ctl[0], left = ctl[1], up = ctl[2], down = ctl[3];
+    wire fire = ctl[4], coin = ctl[5], start1 = ctl[6], start2 = ctl[7];
+
+    // Galaxian, active high. The upright cabinet's second player uses the same
+    // controls, so they are wired to both.
+    wire [7:0] in0 = {3'b000, fire, right, left, 1'b0, coin};
+    wire [7:0] in1 = {gal_coinage, 1'b0, fire, right, left, start2, start1};
+    wire [7:0] dsw = {5'b00000, gal_lives, gal_bonus};
+
+    // Frogger, active low, as Arcade-Scramble.sv wires it. Upright cabinet,
+    // one coin one play.
+    wire [7:0] pa = ~{coin, 1'b0, left, right, fire, 1'b0, fire, up};
+    wire [7:0] pb = {~{start1, start2, left, right, fire, fire}, frog_lives};
+    wire [7:0] pc = {1'b1, ~down, 1'b1, ~up, 1'b0, 2'b00, ~down};
+    wire [7:0] pd = 8'hff;
+
+    wire [7:0] video_r, video_g, video_b;
+    wire       hblank, vblank, hsync, vsync;
+    wire [9:0] frog_audio;
+    wire       wr_6000, wr_6800, wr_7800;
+    wire [2:0] snd_addr;
+    wire [7:0] snd_data;
+
+    ARCADE_HW hw (
+        .I_GALAXIAN(galaxian),
+        .O_VIDEO_R(video_r), .O_VIDEO_G(video_g), .O_VIDEO_B(video_b),
+        .O_HSYNC(hsync), .O_VSYNC(vsync), .O_HBLANK(hblank), .O_VBLANK(vblank),
+        .O_AUDIO(frog_audio),
+        .I_PA(pa), .I_PB(pb), .I_PC(pc), .I_PD(pd),
+        .I_IN0(in0), .I_IN1(in1), .I_DSW(dsw),
+        .O_WR_6000(wr_6000), .O_WR_6800(wr_6800), .O_WR_7800(wr_7800),
+        .O_ADDR(snd_addr), .O_DATA(snd_data),
+        .RESET(reset), .CLK(clk),
+        .ENA_12(ce_12), .ENA_6(ce_6p), .ENA_6B(ce_6n), .ENA_1_79(ce_snd),
+        .DL_ADDR(dl_addr), .DL_WR(dl_wr), .DL_DATA(dl_data)
+    );
+
+    wire [10:0] gal_audio;
+    galaxian_sound #(
+        .FIRE_FILE("../gen/fir.hex"), .HIT_FILE("../gen/hit.hex"),
+        .SINE_FILE("../gen/sine.hex")
+    ) sound (
+        .clk(clk), .ce_6(ce_6p), .reset(reset || !galaxian),
+        .wr_6000(wr_6000), .wr_6800(wr_6800), .wr_7800(wr_7800),
+        .addr(snd_addr), .data(snd_data), .audio(gal_audio)
+    );
+
+    // Galaxian at the level MiSTer's core gives it. Frogger three times
+    // MiSTer's, clipped: in the game runs its sound used a twentieth of the
+    // range, a quarter of Galaxian's.
+    wire [11:0] frog_loud = {2'b00, frog_audio} + {1'b0, frog_audio, 1'b0};
+    wire [15:0] frog_level = frog_loud[11:10] != 2'b00 ? 16'hffff
+                                                       : {frog_loud[9:0], 6'd0};
+    assign audio = reset ? 16'd0 :
+                   galaxian ? {gal_audio, 5'd0} : frog_level;
+
+    // ---- the picture ----
+    reg       line_seen = 1'b0;    // the current line has had visible pixels
+    reg       vblank_was = 1'b1;
+    reg [8:0] x = 9'd0, y = 9'd0;
+    always @(posedge clk) begin
+        pix_valid <= 1'b0;
+        frame_done <= 1'b0;
+        if (ce_6p) begin
+            vblank_was <= vblank;
+            if (vblank) begin
+                x <= 9'd0;
+                y <= 9'd0;
+                line_seen <= 1'b0;
+                if (!vblank_was) frame_done <= 1'b1;
+            end else if (hblank) begin
+                x <= 9'd0;
+                if (line_seen) y <= y + 9'd1;
+                line_seen <= 1'b0;
+            end else begin
+                line_seen <= 1'b1;
+                if (!x[8] && y < 9'd224) begin
+                    pix_valid <= 1'b1;
+                    pix_x <= x;
+                    pix_y <= y;
+                    pix_rgb <= {video_r[7:3], video_g[7:3], video_b[7:3]};
+                end
+                if (x != 9'd511) x <= x + 9'd1;
+            end
+        end
+    end
+endmodule
+# file cores/arcade/rtl/arcade_machine.sv strip-cr
+@ 0 0 257
+// Everything of the arcade core but the clocks, HDMI encoder and pins, as
+// simulated: the Companion's side, the game file loader, the machine, the
+// turning picture's frame buffer, the video side and the sound's way out.
+// SPDX-License-Identifier: GPL-3.0-only
+module arcade_machine #(
+    parameter CONFIG_FILE = "config.hex",
+    parameter SD_SIMULATE = 0,
+    parameter integer LOADER_SETTLE_BITS = 16,
+    parameter integer SDRAM_INIT_CYCLES = 10000
+) (
+    input  wire        clk,            // 24.3 MHz: machine and Companion
+    input  wire        reset,          // power on only
+    input  wire        clk_mem,        // 48.6 MHz: frame buffer
+    input  wire        mem_reset,
+    input  wire        clk_pixel,      // 74.25 MHz
+    input  wire        pixel_reset,
+    input  wire [10:0] cx,
+    input  wire [9:0]  cy,
+    output wire [23:0] rgb,
+    output reg  [15:0] audio_sample,   // signed, in clk_pixel
+
+    input  wire        spi_csn,
+    input  wire        spi_sck,
+    input  wire        spi_mosi,
+    output wire        spi_miso,
+    output wire        spi_irqn,
+
+    output wire        sd_clk,
+    inout  wire        sd_cmd,
+    inout  wire [3:0]  sd_dat,
+
+    inout  wire [31:0] sdram_dq,
+    output wire [10:0] sdram_a,
+    output wire [1:0]  sdram_ba,
+    output wire [3:0]  sdram_dqm,
+    output wire        sdram_cs_n,
+    output wire        sdram_ras_n,
+    output wire        sdram_cas_n,
+    output wire        sdram_we_n,
+    output wire        sdram_cke,
+
+    output wire [5:0]  leds            // lit = 1
+);
+    // what the machine below takes as a game file
+    wire [19:0] image_bytes;
+    wire [15:0] image_games;
+
+    // ---- the Companion ----
+    wire        sd_rstart, sd_rbusy, sd_rdone, sd_outen;
+    wire [31:0] sd_rsector;
+    wire [8:0]  sd_outaddr;
+    wire [7:0]  sd_outbyte, mounted;
+    wire [63:0] image_size;
+    wire        osd_strobe, mcu_start;
+    wire [7:0]  mcu_data, pad_ctl;
+    wire        cfg_reset, cfg_small, cfg_full, cfg_lives, config_read;
+    wire [1:0]  cfg_monitor, cfg_volume, cfg_bonus, cfg_coinage, cfg_frog, pico_leds;
+
+    companion_arcade #(.CONFIG_FILE(CONFIG_FILE), .SD_SIMULATE(SD_SIMULATE)) companion (
+        .clk(clk), .reset(reset),
+        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
+        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
+        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
+        .sd_rstart(sd_rstart), .sd_rsector(sd_rsector), .sd_rbusy(sd_rbusy),
+        .sd_rdone(sd_rdone), .sd_outen(sd_outen), .sd_outaddr(sd_outaddr),
+        .sd_outbyte(sd_outbyte), .sd_image_mounted(mounted),
+        .sd_image_size(image_size),
+        .osd_strobe(osd_strobe), .mcu_start(mcu_start), .mcu_data(mcu_data),
+        .ctl(pad_ctl),
+        .cfg_reset(cfg_reset), .cfg_small(cfg_small), .cfg_full(cfg_full),
+        .cfg_monitor(cfg_monitor), .cfg_volume(cfg_volume),
+        .cfg_lives(cfg_lives), .cfg_bonus(cfg_bonus), .cfg_coinage(cfg_coinage),
+        .cfg_frog(cfg_frog),
+        .config_read(config_read), .leds(pico_leds)
+    );
+
+    // ---- the game file ----
+    wire        loading, loaded, load_start, rejected, byte_valid;
+    wire [31:0] file_size;
+    wire [7:0]  byte_data;
+
+    companion_rom_loader #(.MAX_BYTES(32'd1048576), .SETTLE_BITS(LOADER_SETTLE_BITS)) loader (
+        .clk(clk), .reset(reset),
+        .mounted(mounted[0]), .image_size(image_size),
+        .sd_rstart(sd_rstart), .sd_rsector(sd_rsector), .sd_rbusy(sd_rbusy),
+        .sd_rdone(sd_rdone), .sd_outen(sd_outen), .sd_outaddr(sd_outaddr),
+        .sd_outbyte(sd_outbyte), .sd_active(),
+        .loading(loading), .loaded(loaded), .start(load_start), .size(file_size),
+        .rejected(rejected), .data(byte_data), .valid(byte_valid), .ready(1'b1)
+    );
+
+    // 16 bytes of header: "ARC1", the game number; then the ROM image
+    reg [19:0] pos = 20'd0;
+    reg        bad = 1'b0, galaxian = 1'b0;
+    reg        dl_wr = 1'b0;
+    reg [15:0] dl_addr = 16'd0;
+    reg [7:0]  dl_data = 8'd0;
+    wire [19:0] offset = pos - 20'd16;
+    always @(posedge clk) begin
+        dl_wr <= 1'b0;
+        if (load_start) begin
+            pos <= 20'd0;
+            bad <= file_size != {12'd0, image_bytes} + 32'd16;
+        end else if (byte_valid && loading) begin
+            if (pos != 20'hfffff) pos <= pos + 20'd1;
+            if (pos < 20'd16) begin
+                case (pos[3:0])
+                    4'd0: if (byte_data != "A") bad <= 1'b1;
+                    4'd1: if (byte_data != "R") bad <= 1'b1;
+                    4'd2: if (byte_data != "C") bad <= 1'b1;
+                    4'd3: if (byte_data != "1") bad <= 1'b1;
+                    4'd4: begin
+                        galaxian <= byte_data == 8'd1;
+                        if (byte_data != image_games[7:0] &&
+                            byte_data != image_games[15:8]) bad <= 1'b1;
+                    end
+                    default: ;
+                endcase
+            end else if (!bad && offset < image_bytes) begin
+                dl_wr <= 1'b1;
+                dl_addr <= offset[15:0];
+                dl_data <= byte_data;
+            end
+        end
+        if (reset) begin pos <= 20'd0; bad <= 1'b0; end
+    end
+
+    wire running = loaded && !loading && !bad;
+    wire [1:0] status = loading ? 2'd1 : running ? 2'd3 :
+                        (loaded && bad) || rejected ? 2'd2 : 2'd0;
+
+    reg machine_reset = 1'b1;
+    always @(posedge clk) machine_reset <= reset || !running || cfg_reset;
+
+    // ---- controls ----
+    // Frogger has a four way stick: of a diagonal, the direction pressed last
+    wire horizontal = pad_ctl[0] || pad_ctl[1];
+    wire vertical = pad_ctl[2] || pad_ctl[3];
+    reg  h_was = 1'b0, v_was = 1'b0, prefer_v = 1'b0;
+    always @(posedge clk) begin
+        h_was <= horizontal;
+        v_was <= vertical;
+        if (vertical && !v_was) prefer_v <= 1'b1;
+        else if (horizontal && !h_was) prefer_v <= 1'b0;
+    end
+    wire both = horizontal && vertical && !galaxian;
+    // a tap of coin or start lasts at least a tenth of a second
+    reg [21:0] hold_coin = 22'd0, hold_1 = 22'd0, hold_2 = 22'd0;
+    always @(posedge clk) begin
+        hold_coin <= pad_ctl[5] ? 22'h27ffff : hold_coin != 0 ? hold_coin - 22'd1 : 22'd0;
+        hold_1 <= pad_ctl[6] ? 22'h27ffff : hold_1 != 0 ? hold_1 - 22'd1 : 22'd0;
+        hold_2 <= pad_ctl[7] ? 22'h27ffff : hold_2 != 0 ? hold_2 - 22'd1 : 22'd0;
+    end
+    reg [7:0] ctl = 8'd0;
+    always @(posedge clk)
+        ctl <= {hold_2 != 0, hold_1 != 0, hold_coin != 0, pad_ctl[4],
+                pad_ctl[3:2] & {2{!(both && !prefer_v)}},
+                pad_ctl[1:0] & {2{!(both && prefer_v)}}};
+
+    // ---- the machine ----
+    wire        pix_valid, frame_done;
+    wire [8:0]  pix_x, pix_y;
+    wire [14:0] pix_rgb;
+    wire [15:0] audio_raw;
+    arcade_core core (
+        .clk(clk), .reset(machine_reset), .galaxian(galaxian),
+        .dl_wr(dl_wr), .dl_addr(dl_addr), .dl_data(dl_data),
+        .ctl(ctl),
+        .gal_lives(cfg_lives), .gal_bonus(cfg_bonus), .gal_coinage(cfg_coinage),
+        .frog_lives(cfg_frog),
+        .pix_valid(pix_valid), .pix_x(pix_x), .pix_y(pix_y), .pix_rgb(pix_rgb),
+        .frame_done(frame_done), .audio(audio_raw),
+        .image_bytes(image_bytes), .image_games(image_games)
+    );
+
+    // ---- turning the picture ----
+    // The beam's picture is 256 x 224 with the monitor on its side. Upright,
+    // its line y becomes screen column 223 - y and its pixel x screen line x.
+    wire [8:0] turned_x = cfg_monitor == 2'd0 ? 9'd223 - pix_y :
+                          cfg_monitor == 2'd1 ? pix_y : pix_x;
+    wire [8:0] turned_y = cfg_monitor == 2'd0 ? pix_x :
+                          cfg_monitor == 2'd1 ? 9'd255 - pix_x : pix_y;
+    reg        wr_toggle = 1'b0, done_toggle = 1'b0;
+    reg [17:0] wr_addr = 18'd0;
+    reg [15:0] wr_data = 16'd0;
+    always @(posedge clk) begin
+        if (pix_valid) begin
+            wr_toggle <= !wr_toggle;
+            wr_addr <= {turned_y, turned_x};
+            wr_data <= {1'b0, pix_rgb};
+        end
+        if (frame_done) done_toggle <= !done_toggle;
+    end
+
+    wire        rd_toggle, rd_bank, screen_toggle, lb_we, mem_ready, mem_overflow;
+    wire [8:0]  rd_line;
+    wire [7:0]  rd_words, lb_addr;
+    wire [31:0] lb_data;
+
+    fb_sdram #(.INIT_CYCLES(SDRAM_INIT_CYCLES)) frames (
+        .clk(clk_mem), .reset(mem_reset),
+        .wr_toggle(wr_toggle), .wr_addr(wr_addr), .wr_data(wr_data),
+        .done_toggle(done_toggle),
+        .rd_toggle(rd_toggle), .rd_line(rd_line), .rd_bank(rd_bank),
+        .rd_words(rd_words), .screen_toggle(screen_toggle),
+        .lb_we(lb_we), .lb_addr(lb_addr), .lb_data(lb_data),
+        .ready(mem_ready), .overflow(mem_overflow),
+        .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n),
+        .sdram_ras_n(sdram_ras_n), .sdram_cas_n(sdram_cas_n),
+        .sdram_we_n(sdram_we_n), .sdram_a(sdram_a), .sdram_ba(sdram_ba),
+        .sdram_dqm(sdram_dqm), .sdram_dq(sdram_dq)
+    );
+
+    fb_video video (
+        .clk_mem(clk_mem), .lb_we(lb_we), .lb_addr(lb_addr), .lb_data(lb_data),
+        .clk(clk), .small_screen(cfg_small), .full_height(cfg_full),
+        .sideways(cfg_monitor == 2'd2), .status(status),
+        .osd_strobe(osd_strobe), .osd_start(mcu_start), .osd_data(mcu_data),
+        .clk_pixel(clk_pixel), .pixel_reset(pixel_reset), .cx(cx), .cy(cy),
+        .rgb(rgb),
+        .rd_toggle(rd_toggle), .rd_line(rd_line), .rd_bank(rd_bank),
+        .rd_words(rd_words), .screen_toggle(screen_toggle)
+    );
+
+    // ---- sound: 48 kHz, the constant part removed, volume ----
+    reg [8:0]  tick = 9'd0;
+    reg [25:0] level = 26'd0;           // the constant part, times 1024
+    reg signed [15:0] sample = 16'sd0;
+    reg        sample_toggle = 1'b0;
+    wire signed [16:0] input_s = {2'b00, audio_raw[15:1]};
+    wire signed [16:0] mean_s = {1'b0, level[25:10]};
+    wire signed [16:0] diff = input_s - mean_s;
+    wire signed [15:0] clipped = diff > 17'sd32767 ? 16'sd32767 :
+                                 diff < -17'sd32768 ? -16'sd32768 : diff[15:0];
+    always @(posedge clk) begin
+        tick <= tick == 9'd505 ? 9'd0 : tick + 9'd1;
+        if (tick == 9'd0) begin
+            level <= level + {{9{diff[16]}}, diff};
+            sample <= cfg_volume == 2'd0 ? 16'sd0 :
+                      cfg_volume == 2'd1 ? clipped >>> 2 :
+                      cfg_volume == 2'd2 ? clipped >>> 1 : clipped;
+            sample_toggle <= !sample_toggle;
+        end
+        if (reset) level <= 26'd0;
+    end
+    reg [2:0] s_sample = 3'd0;
+    always @(posedge clk_pixel) begin
+        s_sample <= {s_sample[1:0], sample_toggle};
+        if (s_sample[2] ^ s_sample[1]) audio_sample <= sample;
+    end
+
+    // ---- LEDs ----
+    reg [23:0] beat = 24'd0;
+    always @(posedge clk) beat <= beat + 24'd1;
+    assign leds = {pico_leds[0] || mem_overflow, bad || rejected,
+                   loading, loaded, config_read, beat[23]};
+endmodule
+# file cores/arcade/rtl/arcade_tn20k_top.sv strip-cr
+@ 0 0 170
+// Tang Nano 20K top level: clocks, HDMI output and pins. Only this file uses
+// Gowin primitives (the HDMI serialiser files do too). Written for this
+// project after sms/rtl/sms_tn20k_top.sv; the HDMI PLL settings are those of
+// the Nano 20K SMSTang fork.
+// SPDX-License-Identifier: GPL-3.0-only
+module arcade_tn20k_top (
+    input  wire        clk,            // 27 MHz crystal
+
+    // Companion (Pico) SPI, the MiSTle "M0S" pins
+    input  wire        spi_csn,
+    input  wire        spi_sck,
+    input  wire        spi_mosi,
+    output wire        spi_miso,
+    output wire        spi_irqn,
+
+    output wire        sd_clk,
+    inout  wire        sd_cmd,
+    inout  wire [3:0]  sd_dat,
+
+    // the SDRAM in the FPGA package: Gowin connects these names by itself
+    output wire        O_sdram_clk,
+    output wire        O_sdram_cke,
+    output wire        O_sdram_cs_n,
+    output wire        O_sdram_cas_n,
+    output wire        O_sdram_ras_n,
+    output wire        O_sdram_wen_n,
+    inout  wire [31:0] IO_sdram_dq,
+    output wire [10:0] O_sdram_addr,
+    output wire [1:0]  O_sdram_ba,
+    output wire [3:0]  O_sdram_dqm,
+
+    output wire [5:0]  leds_n,
+
+    output wire        tmds_clk_p,
+    output wire        tmds_clk_n,
+    output wire [2:0]  tmds_d_p,
+    output wire [2:0]  tmds_d_n
+);
+    // The SDRAM's clock lags by 135 degrees (7.7 ns): a command registered at
+    // one edge is taken 7.7 ns later, and CAS latency 2 data are stable from
+    // 6.9 ns before the capturing edge (the second after the registering one) to
+    // 10 ns after it, for tAC 6 ns and tOH 2.5 ns, before pad and routing
+    // delays. Not measured on the board and not covered by a timing constraint;
+    // each step of PSDA_SEL below is 22.5 degrees (1.3 ns).
+
+    // ---- 48.6 MHz for the SDRAM, half of it for the machine: 27 * 9 / 5 ----
+    wire clk_mem, clk_core, lock_core;
+    rPLL #(
+        .FCLKIN("27"),
+        .DYN_IDIV_SEL("false"),  .IDIV_SEL(4),
+        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(8),
+        .DYN_ODIV_SEL("false"),  .ODIV_SEL(16),
+        .DYN_DA_EN("false"),     .PSDA_SEL("0110"), .DUTYDA_SEL("1000"),
+        .DYN_SDIV_SEL(2),
+        .CLKFB_SEL("internal"),
+        .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"),
+        .CLKOUTD_SRC("CLKOUT"),  .CLKOUTD3_SRC("CLKOUT"),
+        .CLKOUT_FT_DIR(1'b1),    .CLKOUTP_FT_DIR(1'b1),
+        .CLKOUT_DLY_STEP(0),     .CLKOUTP_DLY_STEP(0),
+        .DEVICE("GW2AR-18C")
+    ) pll_core (
+        .CLKOUT(clk_mem), .LOCK(lock_core), .CLKOUTP(O_sdram_clk),
+        .CLKOUTD(clk_core), .CLKOUTD3(),
+        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(clk), .CLKFB(1'b0),
+        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
+        .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'b1111)
+    );
+
+    // ---- HDMI: 371.25 MHz (27 * 55 / 4) and its fifth, 74.25 MHz ----
+    wire clk_x5, clk_pixel, lock_hdmi;
+    rPLL #(
+        .FCLKIN("27"),
+        .DYN_IDIV_SEL("false"),  .IDIV_SEL(3),
+        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(54),
+        .DYN_ODIV_SEL("false"),  .ODIV_SEL(2),
+        .DYN_DA_EN("false"),     .PSDA_SEL("0000"), .DUTYDA_SEL("1000"),
+        .DYN_SDIV_SEL(2),
+        .CLKFB_SEL("internal"),
+        .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"),
+        .CLKOUTD_SRC("CLKOUT"),  .CLKOUTD3_SRC("CLKOUT"),
+        .CLKOUT_FT_DIR(1'b1),    .CLKOUTP_FT_DIR(1'b1),
+        .CLKOUT_DLY_STEP(0),     .CLKOUTP_DLY_STEP(0),
+        .DEVICE("GW2AR-18C")
+    ) pll_hdmi (
+        .CLKOUT(clk_x5), .LOCK(lock_hdmi), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(),
+        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(clk), .CLKFB(1'b0),
+        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
+        .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
+    );
+    CLKDIV #(.DIV_MODE("5"), .GSREN("false")) clkdiv (
+        .CLKOUT(clk_pixel), .HCLKIN(clk_x5), .RESETN(lock_hdmi), .CALIB(1'b0)
+    );
+
+    // ---- resets: about 3 ms after the PLL has locked ----
+    reg [16:0] por = 17'd0;
+    reg        reset = 1'b1;
+    always @(posedge clk_core or negedge lock_core)
+        if (!lock_core) begin
+            por <= 17'd0;
+            reset <= 1'b1;
+        end else if (!por[16])
+            por <= por + 17'd1;
+        else
+            reset <= 1'b0;
+
+    reg [2:0] mem_sync = 3'b111;
+    always @(posedge clk_mem or posedge reset)
+        if (reset) mem_sync <= 3'b111;
+        else mem_sync <= {mem_sync[1:0], 1'b0};
+
+    reg [2:0] pixel_sync = 3'b111;
+    wire pixel_arst = reset || !lock_hdmi;
+    always @(posedge clk_pixel or posedge pixel_arst)
+        if (pixel_arst) pixel_sync <= 3'b111;
+        else pixel_sync <= {pixel_sync[1:0], 1'b0};
+    wire pixel_reset = pixel_sync[2];
+
+    wire [10:0] cx;
+    wire [9:0]  cy;
+    wire [23:0] rgb;
+    wire [15:0] audio;
+    wire [5:0]  leds;
+    assign leds_n = ~leds;
+
+    arcade_machine #(.CONFIG_FILE("../gen/config.hex")) machine (
+        .clk(clk_core), .reset(reset),
+        .clk_mem(clk_mem), .mem_reset(mem_sync[2]),
+        .clk_pixel(clk_pixel), .pixel_reset(pixel_reset), .cx(cx), .cy(cy),
+        .rgb(rgb), .audio_sample(audio),
+        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
+        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
+        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
+        .sdram_dq(IO_sdram_dq), .sdram_a(O_sdram_addr), .sdram_ba(O_sdram_ba),
+        .sdram_dqm(O_sdram_dqm), .sdram_cs_n(O_sdram_cs_n),
+        .sdram_ras_n(O_sdram_ras_n), .sdram_cas_n(O_sdram_cas_n),
+        .sdram_we_n(O_sdram_wen_n), .sdram_cke(O_sdram_cke),
+        .leds(leds)
+    );
+
+    // ---- sound clock: 48 kHz made from the pixel clock ----
+    reg [31:0] audio_fraction = 32'd0;
+    reg        clk_audio = 1'b0;
+    // 2^32 * 2 * 48000 / 74250000
+    wire [32:0] audio_next = {1'b0, audio_fraction} + 33'd5553089;
+    always @(posedge clk_pixel) begin
+        audio_fraction <= audio_next[31:0];
+        if (audio_next[32]) clk_audio <= !clk_audio;
+    end
+    wire [15:0] samples [1:0];
+    assign samples[0] = audio;
+    assign samples[1] = audio;
+
+    wire [2:0] tmds;
+    wire       tmds_clock;
+    // standard 1280x720 at 60 Hz (1650 x 750)
+    hdmi #(
+        .VIDEO_ID_CODE(4), .DVI_OUTPUT(0), .VIDEO_REFRESH_RATE(60.0),
+        .IT_CONTENT(1), .AUDIO_RATE(48000), .AUDIO_BIT_WIDTH(16),
+        .START_X(0), .START_Y(0)
+    ) hdmi_out (
+        .clk_pixel_x5(clk_x5), .clk_pixel(clk_pixel), .clk_audio(clk_audio),
+        .rgb(rgb), .reset(pixel_reset), .reset_serializer(pixel_reset),
+        .audio_sample_word(samples), .tmds(tmds), .tmds_clock(tmds_clock),
+        .cx(cx), .cy(cy), .frame_width(), .frame_height()
+    );
+    ELVDS_OBUF tmds_buffers [3:0] (
+        .I({clk_pixel, tmds}), .O({tmds_clk_p, tmds_d_p}),
+        .OB({tmds_clk_n, tmds_d_n})
+    );
+endmodule
+# file cores/arcade/rtl/companion_arcade.v strip-cr
+@ 0 0 120
+// The whole Pico side of the core: SPI receiver, system control, input and SD
+// card. The overlay (SPI target 2) lives with the video; its bytes are passed
+// on. mcu_spi and sd_card are MiSTle's modules (NanoMig), used unchanged; the
+// wiring is that of sms/rtl/companion_sms.v of this project.
+// SPDX-License-Identifier: GPL-3.0-only
+module companion_arcade #(
+    parameter CONFIG_FILE = "config.hex",
+    parameter SD_CLK_DIV = 3'd0,     // 24.3 MHz / 2 = 12.15 MHz
+    parameter SD_SIMULATE = 0
+) (
+    input  wire        clk,
+    input  wire        reset,
+
+    input  wire        spi_csn,
+    input  wire        spi_sck,
+    input  wire        spi_mosi,
+    output wire        spi_miso,
+    output wire        spi_irqn,
+
+    output wire        sd_clk,
+    inout  wire        sd_cmd,
+    inout  wire [3:0]  sd_dat,
+
+    // the core's own sector access (the game file in drive 0)
+    input  wire        sd_rstart,
+    input  wire [31:0] sd_rsector,
+    output wire        sd_rbusy,
+    output wire        sd_rdone,
+    output wire        sd_outen,
+    output wire [8:0]  sd_outaddr,
+    output wire [7:0]  sd_outbyte,
+    output wire [7:0]  sd_image_mounted,
+    output wire [63:0] sd_image_size,
+
+    // overlay bytes
+    output wire        osd_strobe,
+    output wire        mcu_start,
+    output wire [7:0]  mcu_data,
+
+    output wire [7:0]  ctl,
+
+    output wire        cfg_reset,
+    output wire        cfg_small,
+    output wire        cfg_full,
+    output wire [1:0]  cfg_monitor,
+    output wire [1:0]  cfg_volume,
+    output wire        cfg_lives,
+    output wire [1:0]  cfg_bonus,
+    output wire [1:0]  cfg_coinage,
+    output wire [1:0]  cfg_frog,
+
+    output wire        config_read,
+    output wire [1:0]  leds
+);
+    wire       sys_strobe, hid_strobe, sdc_strobe, start;
+    wire [7:0] sys_data, hid_data, sdc_data;
+    assign mcu_start = start;
+
+    mcu_spi mcu (
+        .clk(clk), .reset(reset),
+        .spi_io_ss(spi_csn), .spi_io_clk(spi_sck),
+        .spi_io_din(spi_mosi), .spi_io_dout(spi_miso),
+        .mcu_sys_strobe(sys_strobe), .mcu_hid_strobe(hid_strobe),
+        .mcu_osd_strobe(osd_strobe), .mcu_sdc_strobe(sdc_strobe),
+        .mcu_start(start), .mcu_dout(mcu_data),
+        .mcu_sys_din(sys_data), .mcu_hid_din(hid_data),
+        .mcu_osd_din(8'h00),    .mcu_sdc_din(sdc_data)
+    );
+
+    // a pulse when the overlay is switched on
+    reg o_command, o_first, osd_opened;
+    always @(posedge clk) begin
+        osd_opened <= 1'b0;
+        if (osd_strobe) begin
+            if (start) begin
+                o_command <= mcu_data == 8'd1;
+                o_first <= 1'b1;
+            end else begin
+                o_first <= 1'b0;
+                if (o_command && o_first && mcu_data[0]) osd_opened <= 1'b1;
+            end
+        end
+    end
+
+    hid_arcade hid (
+        .clk(clk), .reset(reset), .release_pads(osd_opened),
+        .data_in_strobe(hid_strobe), .data_in_start(start),
+        .data_in(mcu_data), .data_out(hid_data), .ctl(ctl)
+    );
+
+    wire       sdc_int;
+    wire [7:0] int_ack;
+
+    sysctrl_arcade #(.CONFIG_FILE(CONFIG_FILE)) sysctrl (
+        .clk(clk), .reset(reset),
+        .data_in_strobe(sys_strobe), .data_in_start(start),
+        .data_in(mcu_data), .data_out(sys_data),
+        .int_out_n(spi_irqn),
+        .int_in({4'b0000, sdc_int, 3'b000}), .int_ack(int_ack),
+        .leds(leds), .config_read(config_read),
+        .cfg_reset(cfg_reset), .cfg_small(cfg_small), .cfg_full(cfg_full),
+        .cfg_monitor(cfg_monitor), .cfg_volume(cfg_volume),
+        .cfg_lives(cfg_lives), .cfg_bonus(cfg_bonus),
+        .cfg_coinage(cfg_coinage), .cfg_frog(cfg_frog)
+    );
+
+    // The card is shared: the Pico's file system and the core's game file.
+    sd_card #(.CLK_DIV(SD_CLK_DIV), .SIMULATE(SD_SIMULATE)) card (
+        .rstn(!reset), .clk(clk),
+        .sdclk(sd_clk), .sdcmd(sd_cmd), .sddat(sd_dat),
+        .data_strobe(sdc_strobe), .data_start(start),
+        .data_in(mcu_data), .data_out(sdc_data),
+        .irq(sdc_int), .iack(int_ack[3]),
+        .image_size(sd_image_size), .image_mounted(sd_image_mounted),
+        .rstart({7'd0, sd_rstart}), .wstart(8'd0), .rsector(sd_rsector),
+        .rsrc(), .rbusy(sd_rbusy), .rdone(sd_rdone),
+        .inbyte(8'd0), .outen(sd_outen), .outaddr(sd_outaddr),
+        .outbyte(sd_outbyte)
+    );
+endmodule
+# file cores/arcade/rtl/fb_sdram.sv strip-cr
+@ 0 0 236
+// Three picture buffers in the SDRAM of the FPGA package, written one pixel at
+// a time by the game (at any address: that is what turns the picture upright)
+// and read a whole screen line at a time by the video side. Written for this
+// project.
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// A picture line of up to 512 pixels is one SDRAM row (256 words of 32 bit,
+// two pixels a word): {buffer[1:0], line[8:0]} is the row, pixel[8:1] the
+// column, pixel[0] the half of the word.
+//
+// Three buffers, so that neither side waits and no picture is shown half
+// drawn: the game fills "wr"; when it has finished a frame that becomes
+// "ready" and the game moves to the buffer that is neither that one nor the
+// one on screen; at the start of a screen frame "ready" goes on screen.
+//
+// clk: 48.6 MHz. The SDRAM gets the same clock lagging by 135 degrees: a
+// command registered at one edge is taken by the memory 7.7 ns later, and CAS
+// latency 2 data are stable at the second FPGA edge after the registering one.
+//
+// Load: a pixel every 8 clocks while the beam is in the picture, 6 clocks a
+// write; a line fetch is split into bursts of 16 words so that writes wait at
+// most about 25 clocks (the queue holds 16).
+module fb_sdram #(
+    parameter integer INIT_CYCLES = 10000,     // 200 us
+    parameter integer REFRESH_CYCLES = 370     // 7.6 us
+) (
+    input  wire        clk,
+    input  wire        reset,
+
+    // writes, from the game's clock: data stable from one change of wr_toggle
+    // to the next (8 clocks of clk or more)
+    input  wire        wr_toggle,
+    input  wire [17:0] wr_addr,        // {line[8:0], pixel[8:0]}
+    input  wire [15:0] wr_data,
+    input  wire        done_toggle,    // the frame is complete
+
+    // reads, from the video clock: data stable from one change of rd_toggle to
+    // the next
+    input  wire        rd_toggle,
+    input  wire [8:0]  rd_line,
+    input  wire        rd_bank,        // which half of the line buffer
+    input  wire [7:0]  rd_words,       // 1..128
+    input  wire        screen_toggle,  // the screen starts a new frame
+
+    // into the line buffer (written with clk)
+    output reg         lb_we,
+    output reg  [7:0]  lb_addr,        // {rd_bank, word[6:0]}
+    output reg  [31:0] lb_data,
+
+    output reg         ready,          // the memory is initialised
+    output reg         overflow,       // sticky: a pixel was lost (never)
+
+    // the SDRAM
+    output wire        sdram_cke,
+    output wire        sdram_cs_n,
+    output wire        sdram_ras_n,
+    output wire        sdram_cas_n,
+    output wire        sdram_we_n,
+    output reg  [10:0] sdram_a,
+    output reg  [1:0]  sdram_ba,
+    output reg  [3:0]  sdram_dqm,
+    inout  wire [31:0] sdram_dq
+);
+    localparam [3:0] NOP = 4'b0111, PRE = 4'b0010, REF = 4'b0001,
+                     MODE = 4'b0000, ACT = 4'b0011, RD = 4'b0101, WR = 4'b0100;
+    reg [3:0] command = NOP;
+    assign {sdram_cs_n, sdram_ras_n, sdram_cas_n, sdram_we_n} = command;
+    assign sdram_cke = 1'b1;
+    reg        drive = 1'b0;
+    reg [31:0] dq_out = 32'd0;
+    assign sdram_dq = drive ? dq_out : 32'bz;
+
+    // ---- the other clocks' events ----
+    reg [2:0] s_wr = 3'd0, s_done = 3'd0, s_rd = 3'd0, s_screen = 3'd0;
+    always @(posedge clk) begin
+        s_wr <= {s_wr[1:0], wr_toggle};
+        s_done <= {s_done[1:0], done_toggle};
+        s_rd <= {s_rd[1:0], rd_toggle};
+        s_screen <= {s_screen[1:0], screen_toggle};
+    end
+    // pixels drawn while the memory is still being initialised are dropped
+    wire push = (s_wr[2] ^ s_wr[1]) && ready;
+    wire game_done = s_done[2] ^ s_done[1];
+    wire fetch = s_rd[2] ^ s_rd[1];
+    wire screen = s_screen[2] ^ s_screen[1];
+
+    // ---- the write queue ----
+    reg [33:0] queue [0:15];
+    reg [4:0]  head = 5'd0, tail = 5'd0;
+    wire       empty = head == tail;
+    wire       full = (head - tail) == 5'd16;
+    wire [33:0] front = queue[tail[3:0]];
+    always @(posedge clk) begin
+        if (push && !full) queue[head[3:0]] <= {wr_addr, wr_data};
+    end
+
+    // ---- which buffer is which ----
+    reg [1:0] wr_buf = 2'd0, ready_buf = 2'd1, shown_buf = 2'd2;
+    reg       fresh = 1'b0;       // ready_buf holds a frame not yet shown
+    reg       done_pending = 1'b0;
+
+    // ---- the line fetch ----
+    reg       fetching = 1'b0;
+    reg [8:0] line = 9'd0;
+    reg       bank = 1'b0;
+    reg [7:0] words = 8'd0, issued = 8'd0, received = 8'd0;
+    reg [1:0] pipe = 2'd0;
+
+    localparam [3:0] S_POWER = 0, S_PRE = 1, S_REF1 = 2, S_REF2 = 3, S_MODE = 4,
+                     S_IDLE = 5, S_W_ACT = 6, S_W_END = 7, S_R_ACT = 8,
+                     S_R_BURST = 9, S_R_DRAIN = 10, S_R_END = 11, S_REF = 12;
+    reg [3:0]  state = S_POWER;
+    reg [13:0] init_count = 14'd0;
+    reg [9:0]  refresh_count = 10'd0;
+    reg [3:0]  wait_count = 4'd0;
+    reg [4:0]  burst = 5'd0;
+    reg [33:0] job = 34'd0;
+    wire [8:0] job_line = job[33:25];
+    wire [8:0] job_pixel = job[24:16];
+    wire       read_turn = fetching && issued != words;
+
+    always @(posedge clk) begin
+        command <= NOP;
+        drive <= 1'b0;
+        lb_we <= 1'b0;
+        if (push) begin
+            if (full) overflow <= 1'b1;
+            else head <= head + 5'd1;
+        end
+        // read data, two edges after the READ command was registered
+        pipe <= {pipe[0], 1'b0};
+        if (pipe[1]) begin
+            lb_we <= 1'b1;
+            lb_addr <= {bank, received[6:0]};
+            lb_data <= sdram_dq;
+            received <= received + 8'd1;
+            if (received + 8'd1 == words) fetching <= 1'b0;
+        end
+        if (fetch) begin
+            fetching <= rd_words != 8'd0;
+            line <= rd_line;
+            bank <= rd_bank;
+            words <= rd_words;
+            issued <= 8'd0;
+            received <= 8'd0;
+        end
+        // buffers: the frame is complete once its last pixels are in memory
+        if (game_done) done_pending <= 1'b1;
+        if (screen && fresh) begin
+            shown_buf <= ready_buf;
+            fresh <= 1'b0;
+        end else if (done_pending && empty && state == S_IDLE) begin
+            done_pending <= 1'b0;
+            ready_buf <= wr_buf;
+            fresh <= 1'b1;
+            wr_buf <= 2'd3 - wr_buf - shown_buf;
+        end
+
+        if (ready && refresh_count != REFRESH_CYCLES)
+            refresh_count <= refresh_count + 10'd1;
+        if (wait_count != 4'd0) wait_count <= wait_count - 4'd1;
+
+        case (state)
+        S_POWER:
+            if (init_count == INIT_CYCLES - 1) begin
+                command <= PRE; sdram_a <= 11'h400; sdram_ba <= 2'd0;
+                wait_count <= 4'd2; state <= S_PRE;
+            end else
+                init_count <= init_count + 14'd1;
+        S_PRE: if (wait_count == 0) begin command <= REF; wait_count <= 4'd5; state <= S_REF1; end
+        S_REF1: if (wait_count == 0) begin command <= REF; wait_count <= 4'd5; state <= S_REF2; end
+        S_REF2: if (wait_count == 0) begin
+            command <= MODE; sdram_a <= 11'h020;      // burst 1, CAS latency 2
+            sdram_ba <= 2'd0; wait_count <= 4'd2; state <= S_MODE;
+        end
+        S_MODE: if (wait_count == 0) begin ready <= 1'b1; state <= S_IDLE; end
+        S_IDLE: begin
+            sdram_dqm <= 4'h0;
+            if (refresh_count == REFRESH_CYCLES) begin
+                command <= REF; refresh_count <= 10'd0;
+                wait_count <= 4'd4; state <= S_REF;
+            end else if (read_turn && (head - tail) < 5'd8) begin
+                command <= ACT; sdram_ba <= 2'd0;
+                sdram_a <= {shown_buf, line};
+                wait_count <= 4'd1; state <= S_R_ACT;
+            end else if (!empty) begin
+                job <= front;
+                tail <= tail + 5'd1;
+                command <= ACT; sdram_ba <= 2'd0;
+                sdram_a <= {wr_buf, front[33:25]};
+                wait_count <= 4'd1; state <= S_W_ACT;
+            end
+        end
+        S_W_ACT: if (wait_count == 0) begin
+            command <= WR;
+            sdram_a <= {3'b100, job_pixel[8:1]};      // auto precharge
+            sdram_dqm <= job_pixel[0] ? 4'b0011 : 4'b1100;
+            dq_out <= {job[15:0], job[15:0]};
+            drive <= 1'b1;
+            wait_count <= 4'd2; state <= S_W_END;
+        end
+        S_W_END: begin
+            sdram_dqm <= 4'h0;
+            if (wait_count == 0) state <= S_IDLE;
+        end
+        S_R_ACT: if (wait_count == 0) begin burst <= 5'd0; state <= S_R_BURST; end
+        S_R_BURST: begin
+            command <= RD;
+            sdram_dqm <= 4'h0;
+            sdram_a <= {3'b000, 1'b0, issued[6:0]};
+            pipe[0] <= 1'b1;
+            issued <= issued + 8'd1;
+            burst <= burst + 5'd1;
+            if (issued + 8'd1 == words || burst == 5'd15) begin
+                wait_count <= 4'd3; state <= S_R_DRAIN;
+            end
+        end
+        S_R_DRAIN: if (wait_count == 0) begin
+            command <= PRE; sdram_a <= 11'h400;
+            wait_count <= 4'd1; state <= S_R_END;
+        end
+        S_R_END: if (wait_count == 0) state <= S_IDLE;
+        S_REF: if (wait_count == 0) state <= S_IDLE;
+        default: state <= S_POWER;
+        endcase
+
+        if (reset) begin
+            state <= S_POWER; init_count <= 14'd0; refresh_count <= 10'd0;
+            wait_count <= 4'd0; command <= NOP; drive <= 1'b0;
+            ready <= 1'b0; overflow <= 1'b0; head <= 5'd0; tail <= 5'd0;
+            fetching <= 1'b0; pipe <= 2'd0; done_pending <= 1'b0; fresh <= 1'b0;
+            wr_buf <= 2'd0; ready_buf <= 2'd1; shown_buf <= 2'd2;
+            lb_we <= 1'b0; sdram_dqm <= 4'hf; sdram_a <= 11'd0; sdram_ba <= 2'd0;
+        end
+    end
+endmodule
+# file cores/arcade/rtl/fb_video.sv strip-cr
+@ 0 0 198
+// The 1280x720 screen: reads the picture a line at a time out of the frame
+// buffer (rtl/fb_sdram.sv), scales it into the chosen window, and lays the
+// Companion's overlay over it. The overlay wiring follows sms/rtl/sms_video.sv
+// of this project. Written for this project.
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// The picture in memory is 224 x 256 (turned upright) or 256 x 224 (as the
+// beam drew it, for a screen standing on its side).
+//
+//   screen    size         upright           on its side
+//   1280x720  sharp        448 x 512         768 x 672   (2x, 3x)
+//   1280x720  full height  540 x 720         960 x 720   (3:4, 4:3)
+//   1024x600  sharp        448 x 512         512 x 448   (2x, 2x)
+//   1024x600  full height  450 x 600         800 x 600
+//
+// For 1024x600 the picture sits in the top left 1024x600 of the 720p frame,
+// which is all that such a screen shows when it does not scale.
+module fb_video #(
+    parameter integer FRAME_W = 1650,
+    parameter integer FRAME_H = 750
+) (
+    // memory clock side: the line buffer's write port
+    input  wire        clk_mem,
+    input  wire        lb_we,
+    input  wire [7:0]  lb_addr,
+    input  wire [31:0] lb_data,
+
+    // game clock side
+    input  wire        clk,
+    input  wire        small_screen,     // 1024x600
+    input  wire        full_height,
+    input  wire        sideways,
+    input  wire [1:0]  status,           // 0 waiting, 1 loading, 2 bad file, 3 running
+    // overlay bytes from the Companion
+    input  wire        osd_strobe,
+    input  wire        osd_start,
+    input  wire [7:0]  osd_data,
+
+    // pixel clock side
+    input  wire        clk_pixel,
+    input  wire        pixel_reset,
+    input  wire [10:0] cx,
+    input  wire [9:0]  cy,
+    output wire [23:0] rgb,              // one clock behind cx / cy
+
+    // requests to the frame buffer (data stable between toggles)
+    output reg         rd_toggle,
+    output reg  [8:0]  rd_line,
+    output reg         rd_bank,
+    output reg  [7:0]  rd_words,
+    output reg         screen_toggle
+);
+    // ---- slowly changing signals, to the pixel clock ----
+    reg [4:0] m1 = 5'd0, m2 = 5'd0;
+    always @(posedge clk_pixel) begin
+        m1 <= {small_screen, full_height, sideways, status};
+        m2 <= m1;
+    end
+    // taken over once a frame, in the blanking, so that a change of settings
+    // never splits a picture
+    reg       p_small = 1'b0, p_full = 1'b0, p_side = 1'b0;
+    reg [1:0] p_status = 2'd0;
+    always @(posedge clk_pixel)
+        if (cx == 11'd8 && cy == 10'd723) begin
+            p_small <= m2[4];
+            p_full <= m2[3];
+            p_side <= m2[2];
+            p_status <= m2[1:0];
+        end
+
+    reg [10:0] x0, w;
+    reg [9:0]  y0, h;
+    always @* begin
+        case ({p_small, p_full, p_side})
+            3'b000: begin x0 = 11'd416; y0 = 10'd104; w = 11'd448; h = 10'd512; end
+            3'b001: begin x0 = 11'd256; y0 = 10'd24;  w = 11'd768; h = 10'd672; end
+            3'b010: begin x0 = 11'd370; y0 = 10'd0;   w = 11'd540; h = 10'd720; end
+            3'b011: begin x0 = 11'd160; y0 = 10'd0;   w = 11'd960; h = 10'd720; end
+            3'b100: begin x0 = 11'd288; y0 = 10'd44;  w = 11'd448; h = 10'd512; end
+            3'b101: begin x0 = 11'd256; y0 = 10'd76;  w = 11'd512; h = 10'd448; end
+            3'b110: begin x0 = 11'd287; y0 = 10'd0;   w = 11'd450; h = 10'd600; end
+            3'b111: begin x0 = 11'd112; y0 = 10'd0;   w = 11'd800; h = 10'd600; end
+        endcase
+    end
+    wire [10:0] src_w = p_side ? 11'd256 : 11'd224;
+    wire [9:0]  src_h = p_side ? 10'd224 : 10'd256;
+
+    // ---- one line ahead: which source line the next screen line shows ----
+    wire [9:0]  next_cy = cy == FRAME_H - 1 ? 10'd0 : cy + 10'd1;
+    wire        first = next_cy == y0;
+    wire        in_lines = next_cy >= y0 && {1'b0, next_cy} < {1'b0, y0} + {1'b0, h};
+    reg [8:0]   next_row;
+    reg [10:0]  yacc;
+    reg         next_vis, cur_vis, cur_bank;
+    wire [10:0] ysum = yacc + {1'b0, src_h};
+    wire        advance = ysum >= {1'b0, h};
+    wire [8:0]  row_after = first ? 9'd0 : next_row + {8'd0, advance};
+
+    always @(posedge clk_pixel) begin
+        if (cx == 11'd0) begin
+            cur_vis <= next_vis;
+            cur_bank <= next_row[0];
+            next_vis <= in_lines;
+            if (in_lines) begin
+                next_row <= row_after;
+                yacc <= first ? 11'd0 : advance ? ysum - {1'b0, h} : ysum;
+                if (first || advance) begin
+                    rd_toggle <= !rd_toggle;
+                    rd_line <= row_after;
+                    rd_bank <= row_after[0];
+                    rd_words <= src_w[8:1];
+                end
+            end
+            if (cy == 10'd721) screen_toggle <= !screen_toggle;
+        end
+        if (pixel_reset) begin
+            rd_toggle <= 1'b0; screen_toggle <= 1'b0; next_vis <= 1'b0;
+            cur_vis <= 1'b0; cur_bank <= 1'b0; next_row <= 9'd0; yacc <= 11'd0;
+            rd_line <= 9'd0; rd_bank <= 1'b0; rd_words <= 8'd112;
+        end
+    end
+
+    // ---- the line buffer: two lines of 128 words, two pixels a word ----
+    reg [31:0] lbuf [0:255];
+    always @(posedge clk_mem) if (lb_we) lbuf[lb_addr] <= lb_data;
+
+    // col / in_window describe the pixel after the one cx names
+    reg [8:0]   col;
+    reg [10:0]  xacc;
+    reg         in_window;
+    wire [11:0] next2 = {1'b0, cx} + 12'd2;
+    wire [11:0] xsum = {1'b0, xacc} + {1'b0, src_w};
+    reg [31:0]  pair;
+    reg         half, visible;
+
+    always @(posedge clk_pixel) begin
+        if (next2 == {1'b0, x0}) begin
+            col <= 9'd0;
+            xacc <= 11'd0;
+            in_window <= 1'b1;
+        end else if (in_window) begin
+            if (next2 == {1'b0, x0} + {1'b0, w})
+                in_window <= 1'b0;
+            else if (xsum >= {1'b0, w}) begin
+                xacc <= xsum - {1'b0, w};
+                col <= col + 9'd1;
+            end else
+                xacc <= xsum[10:0];
+        end
+        pair <= lbuf[{cur_bank, col[7:1]}];
+        half <= col[0];
+        visible <= in_window && cur_vis;
+        if (pixel_reset) begin
+            in_window <= 1'b0;
+            visible <= 1'b0;
+        end
+    end
+
+    wire [14:0] shown = half ? pair[30:16] : pair[14:0];
+    // Without a running game the whole screen says why: blue waiting for a
+    // game, green loading one, red the file could not be used.
+    wire [23:0] game_rgb =
+        p_status == 2'd0 ? 24'h000055 :
+        p_status == 2'd1 ? 24'h005500 :
+        p_status == 2'd2 ? 24'h550000 :
+        visible ? {shown[14:10], shown[14:12], shown[9:5], shown[9:7],
+                   shown[4:0], shown[4:2]} : 24'h000000;
+
+    // ---- the Companion's overlay ----
+    reg       o_toggle = 1'b0, o_start;
+    reg [7:0] o_data;
+    always @(posedge clk)
+        if (osd_strobe) begin
+            o_toggle <= !o_toggle;
+            o_start <= osd_start;
+            o_data <= osd_data;
+        end
+    reg [2:0] o_sync = 3'd0;
+    always @(posedge clk_pixel) o_sync <= {o_sync[1:0], o_toggle};
+    wire p_strobe = o_sync[2] ^ o_sync[1];
+
+    // The overlay centres itself on the sync pulses it is given. These are
+    // placed so that its window lands in the middle of the screen.
+    wire [10:0] osd_hs = p_small ? FRAME_W / 2 + 512 : FRAME_W / 2 + 640;
+    wire [9:0]  osd_vs = p_small ? FRAME_H / 2 + 300 : FRAME_H / 2 + 360;
+    wire ohs = cx >= osd_hs && cx < osd_hs + 11'd40;
+    wire ovs = !(cy >= osd_vs && cy < osd_vs + 10'd5);
+
+    wire [5:0] r, g, b;
+    osd_u8g2 osd (
+        .clk(clk_pixel), .reset(pixel_reset),
+        .data_in_strobe(p_strobe), .data_in_start(o_start), .data_in(o_data),
+        .hs(ohs), .vs(ovs),
+        .r_in(game_rgb[23:18]), .g_in(game_rgb[15:10]), .b_in(game_rgb[7:2]),
+        .r_out(r), .g_out(g), .b_out(b), .osd_status()
+    );
+    assign rgb = {r, r[5:4], g, g[5:4], b, b[5:4]};
+endmodule
+# file cores/arcade/rtl/hid_arcade.v strip-cr
+@ 0 0 116
+// The Companion's input target (SPI target 1) for the arcade core. Written for
+// this project, grown from sms/rtl/hid_sms.v.
+// SPDX-License-Identifier: GPL-3.0-only
+//
+//   command 0  status: replies version 1.0
+//   command 1  key: bit 7 set = released, bits 6:0 = USB HID usage code
+//              (modifiers are sent as 0x68 + modifier bit number)
+//   command 3  joystick: device, buttons, analogue x, analogue y, extra
+//              buttons. buttons: 0 right, 1 left, 2 down, 3 up, 4..7 A B X Y.
+//              extra: 0 L, 1 R, 2 Select, 3 Start
+//
+// One player's controls come out; every pad (devices 0..3) and the keyboard
+// drive them, as an upright cabinet has one set that both players share.
+//
+//   control      pad                 keyboard
+//   directions   d-pad or stick      cursor keys
+//   fire / hop   A, B, X, Y          Space, Z, X, left or right Ctrl, left Alt
+//   coin         Select or L         5, 6, C, Tab, right Shift
+//   start 1      Start               1, Enter
+//   start 2      R                   2
+//
+// ctl: 0 right, 1 left, 2 up, 3 down, 4 fire, 5 coin, 6 start 1, 7 start 2
+module hid_arcade (
+    input  wire       clk,
+    input  wire       reset,
+    input  wire       release_pads,   // the overlay opened: no more reports come
+    input  wire       data_in_strobe,
+    input  wire       data_in_start,
+    input  wire [7:0] data_in,
+    output reg  [7:0] data_out,
+    output wire [7:0] ctl
+);
+    reg [7:0] command;
+    reg [3:0] state;
+    reg [7:0] device;
+    reg [7:0] joy [0:3];       // buttons byte
+    reg [3:0] extra [0:3];     // L, R, Select, Start
+
+    // one flag per mapped key, so that releasing one of two keys with the same
+    // meaning does not release the other
+    reg k_right, k_left, k_up, k_down;
+    reg k_space, k_z, k_x, k_lctrl, k_rctrl, k_lalt;
+    reg k_5, k_6, k_c, k_tab, k_rshift;
+    reg k_1, k_enter, k_2;
+
+    wire pressed = !data_in[7];
+    integer i;
+
+    always @(posedge clk) begin
+        if (data_in_strobe) begin
+            if (data_in_start) begin
+                command <= data_in;
+                state <= 4'd0;
+                data_out <= 8'h00;
+            end else begin
+                if (state != 4'd15) state <= state + 4'd1;
+                data_out <= 8'h00;
+                case (command)
+                    8'd0: if (state == 4'd0) data_out <= 8'h01;
+                    8'd1: if (state == 4'd0)
+                        case (data_in[6:0])
+                            7'h4f: k_right  <= pressed;
+                            7'h50: k_left   <= pressed;
+                            7'h51: k_down   <= pressed;
+                            7'h52: k_up     <= pressed;
+                            7'h2c: k_space  <= pressed;
+                            7'h1d: k_z      <= pressed;
+                            7'h1b: k_x      <= pressed;
+                            7'h68: k_lctrl  <= pressed;
+                            7'h6c: k_rctrl  <= pressed;
+                            7'h6a: k_lalt   <= pressed;
+                            7'h22: k_5      <= pressed;
+                            7'h23: k_6      <= pressed;
+                            7'h06: k_c      <= pressed;
+                            7'h2b: k_tab    <= pressed;
+                            7'h6d: k_rshift <= pressed;
+                            7'h1e: k_1      <= pressed;
+                            7'h28: k_enter  <= pressed;
+                            7'h1f: k_2      <= pressed;
+                            default: ;
+                        endcase
+                    8'd3: begin
+                        if (state == 4'd0) device <= data_in;
+                        if (state == 4'd1 && device < 8'd4) joy[device[1:0]] <= data_in;
+                        if (state == 4'd4 && device < 8'd4) extra[device[1:0]] <= data_in[3:0];
+                    end
+                    default: ;
+                endcase
+            end
+        end
+        if (release_pads)
+            // the Pico sends gamepad reports to its menu while that is open, so
+            // a button held while opening it would otherwise stay held
+            for (i = 0; i < 4; i = i + 1) begin joy[i] <= 8'd0; extra[i] <= 4'd0; end
+        if (reset) begin
+            command <= 8'hff; state <= 4'd0; device <= 8'hff; data_out <= 8'h00;
+            for (i = 0; i < 4; i = i + 1) begin joy[i] <= 8'd0; extra[i] <= 4'd0; end
+            {k_right, k_left, k_up, k_down} <= 4'd0;
+            {k_space, k_z, k_x, k_lctrl, k_rctrl, k_lalt} <= 6'd0;
+            {k_5, k_6, k_c, k_tab, k_rshift} <= 5'd0;
+            {k_1, k_enter, k_2} <= 3'd0;
+        end
+    end
+
+    wire [7:0] j = joy[0] | joy[1] | joy[2] | joy[3];
+    wire [3:0] e = extra[0] | extra[1] | extra[2] | extra[3];
+
+    assign ctl = {e[1] | k_2,
+                  e[3] | k_1 | k_enter,
+                  e[2] | e[0] | k_5 | k_6 | k_c | k_tab | k_rshift,
+                  |j[7:4] | k_space | k_z | k_x | k_lctrl | k_rctrl | k_lalt,
+                  j[2] | k_down,
+                  j[3] | k_up,
+                  j[1] | k_left,
+                  j[0] | k_right};
+endmodule
+# file cores/arcade/rtl/sysctrl_arcade.v strip-cr
+@ 0 0 138
+// System control target (SPI target 0) of the MiSTle companion protocol for
+// the arcade core. Written for this project: sms/rtl/sysctrl_sms.v with this
+// core's settings, which follows MiSTeryNano's sysctrl.v and the Pico's
+// sysctrl.c.
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Byte timing: a strobe delivers each byte after the target byte. The first has
+// data_in_start set and is the command. What is put in data_out on one strobe
+// is returned to the Pico during the following byte.
+module sysctrl_arcade #(
+    parameter CONFIG_FILE  = "config.hex",
+    parameter CONFIG_BYTES = 1024
+) (
+    input  wire       clk,
+    input  wire       reset,
+
+    input  wire       data_in_strobe,
+    input  wire       data_in_start,
+    input  wire [7:0] data_in,
+    output reg  [7:0] data_out,
+
+    output wire       int_out_n,      // to the Pico, low = something pending
+    input  wire [7:0] int_in,         // bit 3: SD card
+    output reg  [7:0] int_ack,
+
+    output reg  [1:0] leds,
+    output reg        config_read,    // the Pico has read the core's config
+
+    // settings from the on screen menu (ids are those of config.xml)
+    output reg        cfg_reset,      // R: hold the machine in reset
+    output reg        cfg_small,      // S: 1024x600 screen
+    output reg        cfg_full,       // P: full height picture
+    output reg  [1:0] cfg_monitor,    // O: normal, upside down, on its side
+    output reg  [1:0] cfg_volume,     // A: 0 mute, 1 25%, 2 50%, 3 100%
+    output reg        cfg_lives,      // L: Galaxian 2 or 3 ships
+    output reg  [1:0] cfg_bonus,      // B: Galaxian extra ship
+    output reg  [1:0] cfg_coinage,    // C: Galaxian coins
+    output reg  [1:0] cfg_frog        // F: Frogger lives
+);
+    localparam CMD_STATUS = 8'd0, CMD_LEDS = 8'd1, CMD_BUTTONS = 8'd3,
+               CMD_SET = 8'd4, CMD_IRQ_CTRL = 8'd5, CMD_IRQ_SRC = 8'd6,
+               CMD_CONFIG = 8'd8;
+
+    // The XML (gzip compressed) the Pico reads to learn the core's name and
+    // menu. Zero padded.
+    reg [7:0] config_rom [0:CONFIG_BYTES-1];
+    initial $readmemh(CONFIG_FILE, config_rom);
+
+    reg [$clog2(CONFIG_BYTES)-1:0] rom_addr;
+    reg [7:0] rom_data;
+    always @(posedge clk) rom_data <= config_rom[rom_addr];
+
+    reg [7:0] command;
+    reg [3:0] state;
+    reg [7:0] id;
+    reg       coldboot;       // set until the Pico has seen this fresh core
+    reg       sys_int;
+
+    assign int_out_n = !(int_in != 8'h00 || sys_int);
+
+    always @(posedge clk) begin
+        if (reset) begin
+            command <= 8'hff;
+            state <= 4'd0;
+            id <= 8'h00;
+            data_out <= 8'h00;
+            int_ack <= 8'h00;
+            leds <= 2'b00;
+            coldboot <= 1'b1;
+            sys_int <= 1'b1;      // announce the power-on
+            config_read <= 1'b0;
+            rom_addr <= 0;
+            // defaults; the Pico sends the menu's values soon after start
+            cfg_reset <= 1'b1;    // held until the Pico says otherwise
+            cfg_small <= 1'b0;
+            cfg_full <= 1'b0;
+            cfg_monitor <= 2'd0;
+            cfg_volume <= 2'd3;
+            cfg_lives <= 1'b1;
+            cfg_bonus <= 2'd0;
+            cfg_coinage <= 2'd0;
+            cfg_frog <= 2'd0;
+        end else begin
+            int_ack <= 8'h00;
+            if (int_ack[0]) sys_int <= 1'b0;
+
+            if (data_in_strobe) begin
+                if (data_in_start) begin
+                    command <= data_in;
+                    state <= 4'd0;
+                    rom_addr <= 0;
+                    data_out <= 8'h00;
+                end else begin
+                    if (state != 4'd15) state <= state + 4'd1;
+                    data_out <= 8'h00;
+                    case (command)
+                        CMD_STATUS: begin
+                            // magic bytes, then core id 0 (generic core)
+                            if (state == 4'd0) data_out <= 8'h5c;
+                            if (state == 4'd1) data_out <= 8'h42;
+                        end
+                        CMD_LEDS:
+                            if (state == 4'd0) leds <= data_in[1:0];
+                        CMD_BUTTONS: ;                    // none wired: 0
+                        CMD_SET: begin
+                            if (state == 4'd0) id <= data_in;
+                            if (state == 4'd1) begin
+                                if (id == "R") cfg_reset <= data_in[1:0] != 2'd0;
+                                if (id == "S") cfg_small <= data_in[0];
+                                if (id == "P") cfg_full <= data_in[0];
+                                if (id == "O") cfg_monitor <= data_in[1:0];
+                                if (id == "A") cfg_volume <= data_in[1:0];
+                                if (id == "L") cfg_lives <= data_in[0];
+                                if (id == "B") cfg_bonus <= data_in[1:0];
+                                if (id == "C") cfg_coinage <= data_in[1:0];
+                                if (id == "F") cfg_frog <= data_in[1:0];
+                            end
+                        end
+                        CMD_IRQ_CTRL: begin
+                            if (state == 4'd0) int_ack <= data_in;
+                            data_out <= {int_in[7:1], sys_int};
+                        end
+                        CMD_IRQ_SRC: begin
+                            data_out <= {7'd0, coldboot};
+                            if (state == 4'd0) coldboot <= 1'b0;
+                        end
+                        CMD_CONFIG: begin
+                            data_out <= rom_data;
+                            rom_addr <= rom_addr + 1'b1;
+                            config_read <= 1'b1;
+                        end
+                        default: ;                        // ignored
+                    endcase
+                end
+            end
+        end
+    end
+endmodule
+# file cores/arcade/rtl/vhdl/arcade_hw.vhd strip-cr
+@ 0 0 142
+-- The two arcade boards of this core, as one VHDL entity: MikeJ's Konami
+-- machine (patched: a Galaxian memory map) and its sound board (Frogger only).
+-- Derived from scramble_top.vhd of Arcade-Scramble_MiSTer. Galaxian's discrete
+-- sound is outside, in rtl/galaxian_sound.v.
+-- SPDX-License-Identifier: GPL-3.0-only
+library ieee;
+use ieee.std_logic_1164.all;
+use work.scramble_pack.all;
+
+entity ARCADE_HW is
+	port (
+		I_GALAXIAN : in  std_logic;                     -- else Frogger
+
+		O_VIDEO_R  : out std_logic_vector(7 downto 0);
+		O_VIDEO_G  : out std_logic_vector(7 downto 0);
+		O_VIDEO_B  : out std_logic_vector(7 downto 0);
+		O_HSYNC    : out std_logic;
+		O_VSYNC    : out std_logic;
+		O_HBLANK   : out std_logic;
+		O_VBLANK   : out std_logic;
+
+		O_AUDIO    : out std_logic_vector(9 downto 0);  -- Frogger
+
+		-- Frogger: the 8255 input ports (active low)
+		I_PA       : in  std_logic_vector(7 downto 0);
+		I_PB       : in  std_logic_vector(7 downto 0);
+		I_PC       : in  std_logic_vector(7 downto 0);
+		I_PD       : in  std_logic_vector(7 downto 0);
+		-- Galaxian: ports at 6000, 6800, 7000 (active high)
+		I_IN0      : in  std_logic_vector(7 downto 0);
+		I_IN1      : in  std_logic_vector(7 downto 0);
+		I_DSW      : in  std_logic_vector(7 downto 0);
+		-- Galaxian: writes to the sound latches
+		O_WR_6000  : out std_logic;
+		O_WR_6800  : out std_logic;
+		O_WR_7800  : out std_logic;
+		O_ADDR     : out std_logic_vector(2 downto 0);
+		O_DATA     : out std_logic_vector(7 downto 0);
+
+		RESET      : in  std_logic;
+		CLK        : in  std_logic;   -- four times the pixel rate
+		ENA_12     : in  std_logic;
+		ENA_6      : in  std_logic;
+		ENA_6B     : in  std_logic;
+		ENA_1_79   : in  std_logic;
+
+		DL_ADDR    : in  std_logic_vector(15 downto 0);
+		DL_WR      : in  std_logic;
+		DL_DATA    : in  std_logic_vector(7 downto 0)
+	);
+end;
+
+architecture RTL of ARCADE_HW is
+	signal hwsel           : integer range 0 to 15;
+	signal audio_addr      : std_logic_vector(15 downto 0);
+	signal audio_data_out  : std_logic_vector(7 downto 0);
+	signal audio_data_in   : std_logic_vector(7 downto 0);
+	signal audio_data_oe_l : std_logic;
+	signal main_data_oe_l  : std_logic;
+	signal audio_rd_l      : std_logic;
+	signal audio_wr_l      : std_logic;
+	signal audio_iopc7     : std_logic;
+	signal audio_reset_l   : std_logic;
+	signal board_reset_l   : std_logic;
+begin
+
+	hwsel <= I_HWSEL_GALAXIAN when I_GALAXIAN = '1' else I_HWSEL_FROGGER;
+
+	-- Galaxian has no sound board: it stays in reset and off the data bus
+	board_reset_l  <= audio_reset_l and (not I_GALAXIAN);
+	main_data_oe_l <= audio_data_oe_l or I_GALAXIAN;
+
+	O_ADDR <= audio_addr(2 downto 0);
+	O_DATA <= audio_data_out;
+
+	u_scramble : entity work.SCRAMBLE
+	port map (
+		I_HWSEL          => hwsel,
+		I_GALAXIAN_VIDEO => I_GALAXIAN,
+		O_VIDEO_R        => O_VIDEO_R,
+		O_VIDEO_G        => O_VIDEO_G,
+		O_VIDEO_B        => O_VIDEO_B,
+		O_HSYNC          => O_HSYNC,
+		O_VSYNC          => O_VSYNC,
+		O_HBLANK         => O_HBLANK,
+		O_VBLANK         => O_VBLANK,
+		O_ADDR           => audio_addr,
+		O_DATA           => audio_data_out,
+		I_DATA           => audio_data_in,
+		I_DATA_OE_L      => main_data_oe_l,
+		O_RD_L           => audio_rd_l,
+		O_WR_L           => audio_wr_l,
+		O_IOPC7          => audio_iopc7,
+		O_RESET_WD_L     => audio_reset_l,
+		I_IN0            => I_IN0,
+		I_IN1            => I_IN1,
+		I_DSW            => I_DSW,
+		O_WR_6000        => O_WR_6000,
+		O_WR_6800        => O_WR_6800,
+		O_WR_7800        => O_WR_7800,
+		ENA              => ENA_6,
+		ENAB             => ENA_6B,
+		ENA_12           => ENA_12,
+		RESET            => RESET,
+		CLK              => CLK,
+		dl_addr          => DL_ADDR,
+		dl_wr            => DL_WR,
+		dl_data          => DL_DATA,
+		PAUSE            => '0',
+		hs_address       => (others => '0'),
+		hs_data_out      => open,
+		hs_data_in       => (others => '0'),
+		hs_write         => '0',
+		FlipVertical     => '0'
+	);
+
+	u_audio : entity work.SCRAMBLE_AUDIO
+	port map (
+		I_HWSEL        => hwsel,
+		I_ADDR         => audio_addr,
+		I_DATA         => audio_data_out,
+		O_DATA         => audio_data_in,
+		O_DATA_OE_L    => audio_data_oe_l,
+		I_RD_L         => audio_rd_l,
+		I_WR_L         => audio_wr_l,
+		I_IOPC7        => audio_iopc7,
+		O_AUDIO        => O_AUDIO,
+		I_PA           => I_PA,
+		I_PB           => I_PB,
+		I_PC           => I_PC,
+		I_PD           => I_PD,
+		O_COIN_COUNTER => open,
+		I_RESET_L      => board_reset_l,
+		ENA            => ENA_6,
+		ENA_1_79       => ENA_1_79,
+		CLK            => CLK,
+		dl_addr        => DL_ADDR,
+		dl_wr          => DL_WR,
+		dl_data        => DL_DATA
+	);
+
+end RTL;
+# file cores/arcade/rtl/vhdl/dpram.vhd strip-cr
+@ 0 0 61
+-- Inferred replacement for the Altera altsyncram wrapper "dpram" of the MiSTer
+-- Galaxian and Donkey Kong cores (same entity, same ports): true dual port,
+-- registered read, a port reads the new data while it writes.
+-- SPDX-License-Identifier: GPL-3.0-only
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity dpram is
+	generic (
+		 addr_width_g : integer := 8;
+		 data_width_g : integer := 8
+	);
+	port (
+		address_a : in  std_logic_vector(addr_width_g-1 downto 0);
+		address_b : in  std_logic_vector(addr_width_g-1 downto 0);
+		clock_a   : in  std_logic := '1';
+		clock_b   : in  std_logic;
+		data_a    : in  std_logic_vector(data_width_g-1 downto 0);
+		data_b    : in  std_logic_vector(data_width_g-1 downto 0) := (others => '0');
+		enable_a  : in  std_logic := '1';
+		enable_b  : in  std_logic := '1';
+		wren_a    : in  std_logic := '0';
+		wren_b    : in  std_logic := '0';
+		q_a       : out std_logic_vector(data_width_g-1 downto 0);
+		q_b       : out std_logic_vector(data_width_g-1 downto 0)
+	);
+end dpram;
+
+architecture rtl of dpram is
+	type ram_t is array (0 to 2**addr_width_g-1) of std_logic_vector(data_width_g-1 downto 0);
+	shared variable ram : ram_t;
+begin
+	process (clock_a)
+	begin
+		if rising_edge(clock_a) then
+			if enable_a = '1' then
+				if wren_a = '1' then
+					ram(to_integer(unsigned(address_a))) := data_a;
+					q_a <= data_a;
+				else
+					q_a <= ram(to_integer(unsigned(address_a)));
+				end if;
+			end if;
+		end if;
+	end process;
+
+	process (clock_b)
+	begin
+		if rising_edge(clock_b) then
+			if enable_b = '1' then
+				if wren_b = '1' then
+					ram(to_integer(unsigned(address_b))) := data_b;
+					q_b <= data_b;
+				else
+					q_b <= ram(to_integer(unsigned(address_b)));
+				end if;
+			end if;
+		end if;
+	end process;
+end rtl;
+# file cores/arcade/rtl/vhdl/mult18x18.vhd strip-cr
+@ 0 0 19
+-- Inferred replacement for the Altera lpm_mult wrapper MULT18X18 of the MiSTer
+-- Scramble core: signed 18 x 18 bit, no registers (a Gowin DSP block).
+-- SPDX-License-Identifier: GPL-3.0-only
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity MULT18X18 is
+	port (
+		A : in  std_logic_vector(17 downto 0);
+		B : in  std_logic_vector(17 downto 0);
+		P : out std_logic_vector(35 downto 0)
+	);
+end MULT18X18;
+
+architecture rtl of MULT18X18 is
+begin
+	P <= std_logic_vector(signed(A) * signed(B));
+end rtl;
+# file cores/arcade/rtl/vhdl/spram.vhd strip-cr
+@ 0 0 40
+-- Inferred replacement for the Altera altsyncram wrapper "spram" of the MiSTer
+-- Galaxian core (same entity, same ports).
+-- SPDX-License-Identifier: GPL-3.0-only
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity spram is
+	generic (
+		 addr_width_g : integer := 8;
+		 data_width_g : integer := 8
+	);
+	port (
+		address : in  std_logic_vector(addr_width_g-1 downto 0);
+		clken   : in  std_logic := '1';
+		clock   : in  std_logic := '1';
+		data    : in  std_logic_vector(data_width_g-1 downto 0);
+		wren    : in  std_logic;
+		q       : out std_logic_vector(data_width_g-1 downto 0)
+	);
+end spram;
+
+architecture rtl of spram is
+	type ram_t is array (0 to 2**addr_width_g-1) of std_logic_vector(data_width_g-1 downto 0);
+	signal ram : ram_t;
+begin
+	process (clock)
+	begin
+		if rising_edge(clock) then
+			if clken = '1' then
+				if wren = '1' then
+					ram(to_integer(unsigned(address))) <= data;
+					q <= data;
+				else
+					q <= ram(to_integer(unsigned(address)));
+				end if;
+			end if;
+		end if;
+	end process;
+end rtl;
+# file cores/arcade/vendor/porting/companion_rom_loader.v strip-cr
+@ 0 0 174
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Loads one cartridge or ROM file that the FPGA Companion has mounted as a
+// drive, and delivers it as a byte stream with flow control. For a core with no
+// menu processor of its own (see porting notes, section 2).
+//
+// Connect to one slot of NanoMig's sd_card.v (rstart[n], image_mounted[n]).
+// The file is read one 512 byte sector at a time into a block RAM and handed on
+// from there, so the consumer may take as long as it likes per byte. Works with
+// contiguous files (the card is read directly) and with fragmented ones (the
+// Companion translates every sector).
+//
+// Written for this project; simulated by porting/sim/run.sh, NOT yet run on a
+// board.
+module companion_rom_loader #(
+    parameter [31:0]  MAX_BYTES   = 32'd4194304,  // larger files are refused
+    // clocks to wait after a mount before the first request, as 2^SETTLE_BITS.
+    // The Companion sends "inserted" and then, separately, the start sector of a
+    // contiguous file; asking in between would take the slow path needlessly.
+    parameter integer SETTLE_BITS = 16,
+    // clocks `loading` stays high after the last byte was taken, so that the
+    // consumer's last memory write can finish in load mode (1..255)
+    parameter [7:0]   TAIL_CLOCKS = 8'd16
+) (
+    input  wire        clk,            // the clock of sd_card.v
+    input  wire        reset,          // configuration or PLL reset only, never
+                                       // the console's reset
+
+    // sd_card.v, one slot
+    input  wire        mounted,        // image_mounted[slot]
+    input  wire [63:0] image_size,     // sd_card's image_size
+    output wire        sd_rstart,      // rstart[slot]
+    output reg  [31:0] sd_rsector,     // rsector
+    input  wire        sd_rbusy,
+    input  wire        sd_rdone,
+    input  wire        sd_outen,
+    input  wire [8:0]  sd_outaddr,
+    input  wire [7:0]  sd_outbyte,
+    output wire        sd_active,      // owns the card interface (for a second user)
+
+    // the core
+    output reg         loading,        // a file is on its way; falls only when
+                                       // the whole file has been delivered
+    output reg         loaded,         // the last file arrived completely
+    output reg         start,          // one clock: reset your write pointer
+    output reg  [31:0] size,           // bytes of the file, valid from `start`
+    output reg         rejected,       // the last file was larger than MAX_BYTES
+    output wire [7:0]  data,
+    output reg         valid,          // `data` is the next byte of the file
+    input  wire        ready           // taken when valid and ready
+);
+    localparam [2:0] IDLE = 3'd0, SETTLE = 3'd1, REQUEST = 3'd2, TRANSFER = 3'd3,
+                     FETCH = 3'd4, SEND = 3'd5, TAIL = 3'd6;
+
+    reg [2:0]             state;
+    reg                   dirty;   // an abandoned request may still complete: the
+                                   // next completion must be thrown away
+    reg [SETTLE_BITS-1:0] wait_cnt;
+    reg [31:0]            left;    // bytes still to deliver
+    reg [8:0]             index;   // position in the sector buffer
+    reg [7:0]             tail_cnt;
+
+    assign sd_rstart = state == REQUEST;
+    assign sd_active = state == REQUEST || state == TRANSFER || dirty;
+
+    // the sector buffer, one block RAM
+    reg [7:0] sector_buf [0:511];
+    reg [7:0] buf_q;
+    wire      buf_we = sd_outen && (state == REQUEST || state == TRANSFER) && !dirty;
+    always @(posedge clk) begin
+        if (buf_we) sector_buf[sd_outaddr] <= sd_outbyte;
+        buf_q <= sector_buf[index];
+    end
+    assign data = buf_q;
+
+    wire size_zero = image_size == 64'd0;
+    wire size_big  = image_size > {32'd0, MAX_BYTES};
+
+    always @(posedge clk) begin
+        if (reset) begin
+            state <= IDLE;
+            dirty <= 1'b0;
+            loading <= 1'b0;
+            loaded <= 1'b0;
+            start <= 1'b0;
+            rejected <= 1'b0;
+            size <= 32'd0;
+            left <= 32'd0;
+            valid <= 1'b0;
+            index <= 9'd0;
+            sd_rsector <= 32'd0;
+            wait_cnt <= {SETTLE_BITS{1'b0}};
+            tail_cnt <= 8'd0;
+        end else begin
+            start <= 1'b0;
+
+            if (mounted) begin
+                // Whatever was going on is over. A request already made may
+                // have been accepted by sd_card and will then still complete.
+                if (state == REQUEST || state == TRANSFER) dirty <= 1'b1;
+                valid <= 1'b0;
+                index <= 9'd0;
+                sd_rsector <= 32'd0;
+                wait_cnt <= {SETTLE_BITS{1'b0}};
+                if (!size_zero && !size_big) begin
+                    state <= SETTLE;
+                    size <= image_size[31:0];
+                    left <= image_size[31:0];
+                    loading <= 1'b1;
+                    loaded <= 1'b0;
+                    rejected <= 1'b0;
+                    start <= 1'b1;
+                end else begin
+                    // Ejected (size 0) or too large. A finished game keeps
+                    // running. A load that was cut short leaves `loading` high,
+                    // so half a game is never started; the next file restarts.
+                    state <= state == TAIL ? TAIL : IDLE;
+                    if (size_big) rejected <= 1'b1;
+                end
+            end else case (state)
+                SETTLE: begin
+                    wait_cnt <= wait_cnt + 1'b1;
+                    if (&wait_cnt) state <= REQUEST;
+                end
+                // Hold the request until the card starts on it. There is no
+                // time limit: the Companion may be busy for a long time.
+                // (sd_rdone here can only be the end of an abandoned transfer
+                // that was already running: stay and keep asking)
+                REQUEST:
+                    if (sd_rdone) dirty <= 1'b0;
+                    else if (sd_rbusy) state <= TRANSFER;
+                TRANSFER:
+                    if (sd_rdone) begin
+                        if (dirty) begin
+                            dirty <= 1'b0;
+                            state <= REQUEST;          // now the one wanted
+                        end else begin
+                            index <= 9'd0;
+                            state <= FETCH;
+                        end
+                    end
+                FETCH: begin                           // block RAM read
+                    valid <= 1'b1;
+                    state <= SEND;
+                end
+                SEND:
+                    if (ready) begin
+                        valid <= 1'b0;
+                        left <= left - 32'd1;
+                        if (left == 32'd1) begin
+                            tail_cnt <= 8'd1;
+                            state <= TAIL;
+                        end else if (index == 9'd511) begin
+                            index <= 9'd0;
+                            sd_rsector <= sd_rsector + 32'd1;
+                            state <= REQUEST;
+                        end else begin
+                            index <= index + 9'd1;
+                            state <= FETCH;
+                        end
+                    end
+                TAIL: begin
+                    tail_cnt <= tail_cnt + 8'd1;
+                    if (tail_cnt >= TAIL_CLOCKS) begin
+                        loading <= 1'b0;
+                        loaded <= 1'b1;
+                        state <= IDLE;
+                    end
+                end
+                default: ;
+            endcase
+        end
+    end
+endmodule
+# file cores/arcade/vendor/mistle/sector_dpram.v strip-cr
+@ 0 0 35
+// 512 x 8 true dual port RAM, in the shape MiSTle's sd_card.v instantiates
+// (it normally gets a Gowin IP block of this name). Written for this project;
+// inferred as block RAM by Gowin and simulated by Icarus as it stands.
+module sector_dpram (
+    input  wire       clka,
+    input  wire       reseta,
+    input  wire       cea,
+    input  wire       ocea,
+    input  wire [8:0] ada,
+    input  wire       wrea,
+    input  wire [7:0] dina,
+    output reg  [7:0] douta,
+    input  wire       clkb,
+    input  wire       resetb,
+    input  wire       ceb,
+    input  wire       oceb,
+    input  wire [8:0] adb,
+    input  wire       wreb,
+    input  wire [7:0] dinb,
+    output reg  [7:0] doutb
+);
+    reg [7:0] mem [0:511];
+
+    always @(posedge clka)
+        if (cea) begin
+            if (wrea) mem[ada] <= dina;
+            else douta <= mem[ada];
+        end
+
+    always @(posedge clkb)
+        if (ceb) begin
+            if (wreb) mem[adb] <= dinb;
+            else doutb <= mem[adb];
+        end
+endmodule
+# file cores/arcade/tools/check_config_rom.py strip-cr
+@ 0 0 38
+#!/usr/bin/env python3
+"""check_config_rom.py BITSTREAM.bin HEXFILE...
+
+Fails unless the initialised block ROMs are really in the bitstream: Gowin only
+warns when a memory file is missing. The bits set in the block RAM section of
+the bitstream must be exactly those of the files given (the configuration ROM
+and Galaxian's two sample ROMs: every other block RAM starts empty).
+(Method of loader/tools/check_bitstream.py, by way of sms/tools.)"""
+import re
+import sys
+
+stream = open(sys.argv[1], "rb").read()
+
+
+def bits(data):
+    return sum(bin(byte).count("1") for byte in data)
+
+
+# after the logic frames come the block RAM frames, 430 bytes each: six 0xff,
+# the data, a two byte checksum
+SYNC, FRAME = b"\xff" * 6, 430
+start = next(m.start() for m in re.finditer(SYNC, stream)
+             if m.start() > 577000 and
+             stream[m.start() + FRAME:m.start() + FRAME + 6] == SYNC)
+found = sum(bits(stream[at + 6:at + FRAME - 2])
+            for at in range(start, len(stream) - FRAME, FRAME)
+            if stream[at:at + 6] == SYNC and
+            stream[at + FRAME:at + FRAME + 6] == SYNC)
+parts = []
+for name in sys.argv[2:]:
+    parts.append((name, bits(bytes(int(line, 16) for line in open(name)))))
+wanted = sum(count for _, count in parts)
+if found != wanted:
+    sys.exit(f"bitstream block RAM holds {found} set bits, expected {wanted} "
+             + " + ".join(f"{count} ({name})" for name, count in parts)
+             + ": is a ROM missing?")
+print(f"the ROM contents are in the bitstream ({found} bits: "
+      + ", ".join(f"{count} of {name}" for name, count in parts) + ")")
+# file cores/arcade/tools/check_order.py strip-cr
+@ 0 0 38
+#!/usr/bin/env python3
+"""check_order.py FILE.v|FILE.sv...: signals used above their declaration.
+Gowin may silently disconnect such a signal (it removed Donkey Kong's sprite
+DMA that way). A rough, line based check: it reports, for each module, the
+wires and registers whose name appears before the line that declares them."""
+import re
+import sys
+
+KEY = r"(?:wire|reg|logic|integer)"
+bad = 0
+for path in sys.argv[1:]:
+    text = open(path, encoding="latin-1").read()
+    # comments out, line numbers kept
+    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    lines = text.split("\n")
+    start = 0
+    for end, line in enumerate(lines + ["endmodule"]):
+        if not re.match(r"\s*endmodule", line):
+            continue
+        body = lines[start:end]
+        header_end = next((i for i, l in enumerate(body) if ");" in l), 0)
+        declared = {}
+        for i, l in enumerate(body):
+            for m in re.finditer(r"(?<![\w.])" + KEY + r"\s+(?:signed\s+)?(?:\[[^\]]*\]\s*)*"
+                                 r"([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?=[;=\[,)])", l):
+                for name in re.split(r"\s*,\s*", m.group(1)):
+                    declared.setdefault(name, i)
+        for name, at in declared.items():
+            for i in range(header_end + 1, at):
+                if re.search(r"(?<![\w.'])" + name + r"(?![\w])(?!\s*\()", body[i]) and \
+                        not re.search(r"\.\s*" + name + r"\s*\(", body[i]):
+                    print(f"{path}:{start + i + 1}: {name} used before its declaration "
+                          f"on line {start + at + 1}")
+                    bad += 1
+                    break
+        start = end + 1
+sys.exit(1 if bad else 0)
+# file cores/arcade/tools/check_timing.py strip-cr
+@ 0 0 24
+#!/usr/bin/env python3
+"""Prints Gowin's clock speeds and fails if any timing path is violated.
+check_timing.py impl/pnr/loader_tr_content.html"""
+import html
+import re
+import sys
+
+page = open(sys.argv[1], errors="replace").read()
+rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
+         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
+
+violations = {}
+for cells in rows:
+    # clock speeds: number, clock name, constraint, actual, levels, entity
+    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
+        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
+    for kind in ("Setup", "Hold"):
+        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
+            violations[kind.lower()] = int(cells[1])
+if len(violations) != 2:
+    sys.exit("timing report not understood")
+print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
+sys.exit(1 if any(violations.values()) else 0)
+# file cores/arcade/tools/files.sh strip-cr
+@ 0 0 64
+# The VHDL of the machine in compile order (paths from the project folder).
+VHDL_FILES="
+gen/vhdl/scramble_pack.vhd
+gen/vhdl/T80/T80_ALU.vhd
+gen/vhdl/T80/T80_MCode.vhd
+gen/vhdl/T80/T80_Reg.vhd
+gen/vhdl/T80/T80.vhd
+gen/vhdl/T80/T80s.vhd
+gen/vhdl/dpram.vhd
+gen/vhdl/dpram2.vhd
+gen/vhdl/i82c55.vhd
+gen/vhdl/YM2149_linmix_sep.vhd
+rtl/vhdl/mult18x18.vhd
+gen/vhdl/scramble_video.vhd
+gen/vhdl/scramble_audio.vhd
+gen/vhdl/scramble.vhd
+rtl/vhdl/arcade_hw.vhd
+"
+
+# Donkey Kong: its two processors are VHDL, the rest Verilog.
+DK_T80="
+gen/dkong/T80/T80_Pack.vhd
+gen/dkong/T80/T80_ALU.vhd
+gen/dkong/T80/T80_MCode.vhd
+gen/dkong/T80/T80_Reg.vhd
+gen/dkong/T80/T80.vhd
+gen/dkong/T80/T80pa.vhd
+"
+DK_T48=""
+for f in t48_pack-p alu_pack-p cond_branch_pack-p decoder_pack-p dmem_ctrl_pack-p \
+    pmem_ctrl_pack-p t48_comp_pack-p t48_core_comp_pack-p alu bus_mux clock_ctrl \
+    cond_branch db_bus decoder dmem_ctrl int opc_decoder opc_table p1 p2 \
+    pmem_ctrl psw syn_ram-e timer t48_core; do
+    DK_T48="$DK_T48 gen/dkong/t48/$f.vhd"
+done
+DK_VERILOG="
+rtl/dkong/dkong_core.sv
+rtl/dkong/dpram.v
+gen/dkong/dkong_adec.v
+gen/dkong/dkong_bram.v
+gen/dkong/dkong_col_pal.v
+gen/dkong/dkong_dma.v
+gen/dkong/dkong_hv_count.v
+gen/dkong/dkong_logic.v
+gen/dkong/dkong_obj.v
+gen/dkong/dkong_sound.v
+gen/dkong/dkong_soundboard.sv
+gen/dkong/dkong_top.v
+gen/dkong/dkong_vram.v
+gen/dkong/dkong_wav_sound.sv
+gen/dkong/dkongjr_dac.sv
+gen/dkong/dkongjr_iir_filter.v
+gen/dkong/i8035ip.v
+gen/dkong/mister-discrete/Log2highacc.sv
+gen/dkong/mister-discrete/natural_log.sv
+gen/dkong/mister-discrete/LFSR.sv
+gen/dkong/mister-discrete/resistive_two_way_mixer.sv
+gen/dkong/mister-discrete/astable_555_vco.sv
+gen/dkong/mister-discrete/resistor_capacitor_low_pass_filter.sv
+gen/dkong/mister-discrete/resistor_capacitor_high_pass_filter.sv
+gen/dkong/mister-discrete/rate_of_change_limiter.sv
+gen/dkong/mister-discrete/invertor_square_wave_oscilator.sv
+gen/dkong/mister-discrete/dk_walk.sv
+"
+# file cores/arcade/tools/gowin_slot.sh strip-cr
+@ 0 0 31
+#!/bin/sh
+# Runs a command while holding one of the two Gowin build slots shared by the
+# porting agents on this Mac. Waits up to two hours; run it in the background
+# when both are taken. Without the slot folder it just runs the command.
+#   tools/gowin_slot.sh command args...
+S=/tmp/gowin-slots
+[ -d "$S" ] || exec "$@"
+held=
+release() {
+    case "$held" in
+        1) rmdir /tmp/gowin-slots/slot1 ;;
+        2) rmdir /tmp/gowin-slots/slot2 ;;
+    esac
+    held=
+}
+trap release EXIT
+trap 'release; exit 130' INT TERM
+n=0
+while :; do
+    if mkdir "$S/slot1" 2>/dev/null; then held=1; break; fi
+    if mkdir "$S/slot2" 2>/dev/null; then held=2; break; fi
+    [ $n -eq 0 ] && echo "both Gowin slots are taken, waiting"
+    n=$((n + 1))
+    [ $n -gt 240 ] && { echo "no Gowin slot after two hours" >&2; exit 1; }
+    sleep 30
+done
+echo "took Gowin slot $held"
+"$@"
+status=$?
+release
+exit $status
+# file cores/arcade/tools/make_arc.py strip-cr
+@ 0 0 137
+#!/usr/bin/env python3
+"""Builds the core's game files from the user's own MAME sets.
+
+    make_arc.py ROMDIR OUTDIR [GAME...] [--samples FILE]
+
+ROMDIR holds galaxian.zip, frogger.zip and dkong.zip (read only). Each chip is
+found by its CRC32, so the names inside the zip do not matter. Nothing is
+downloaded and nothing is changed in ROMDIR; a missing chip is reported by
+name. Without GAME names all three are built.
+
+A game file is a 16 byte header, "ARC1" and the game number, followed by the
+bytes the core writes into its ROM memories, in the core's own address order.
+
+Arcade core ("Galaxian.arc", "Frogger.arc"), 0xE020 bytes:
+
+    0000-3FFF program     8000-9FFF sound program (Frogger)
+    A000-A7FF graphics 1  C000-C7FF graphics 2      E000-E01F colour PROM
+
+Donkey Kong core ("Donkey Kong.arc"), 0x10000 bytes:
+
+    0000-3FFF program     4000-77FF the jump and stomp sounds (--samples, from
+    8000-DFFF graphics    tools/make_dk_samples.py; silence without)
+    E000-EFFF sound program                         F000-F4FF colour PROMs
+
+The rest is 0xFF.
+"""
+import pathlib
+import sys
+import zipfile
+import zlib
+
+# image size of each core's game files
+SIZES = {1: 0xE020, 2: 0xE020, 3: 0x10000}
+SAMPLES_AT, SAMPLES = 0x4000, 0x3800
+
+# (address, length, CRC32, MAME name)
+GAMES = {
+    "Galaxian": (1, "galaxian.zip", [
+        (0x0000, 0x800, 0x745e2d61, "galmidw.u"),
+        (0x0800, 0x800, 0x9c999a40, "galmidw.v"),
+        (0x1000, 0x800, 0xb5894925, "galmidw.w"),
+        (0x1800, 0x800, 0x6b3ca10b, "galmidw.y"),
+        (0x2000, 0x800, 0x1b933207, "7l"),
+        # 1h is the high bit of each pixel, which this core takes at C000
+        (0xa000, 0x800, 0x7e3f56a2, "1k.bin"),
+        (0xc000, 0x800, 0x39fb43a4, "1h.bin"),
+        (0xe000, 0x20, 0xc3ac9467, "6l.bpr"),
+    ]),
+    "Frogger": (2, "frogger.zip", [
+        (0x0000, 0x1000, 0x597696d6, "frogger.26"),
+        (0x1000, 0x1000, 0xb6e6fcc3, "frogger.27"),
+        (0x2000, 0x1000, 0xaca22ae0, "frsm3.7"),
+        (0x8000, 0x800, 0xe8ab0256, "frogger.608"),
+        (0x8800, 0x800, 0x7380a48f, "frogger.609"),
+        (0x9000, 0x800, 0x31d7eb27, "frogger.610"),
+        (0xa000, 0x800, 0xf524ee30, "frogger.606"),
+        (0xc000, 0x800, 0x05f7d883, "frogger.607"),
+        (0xe000, 0x20, 0x413703bf, "pr-91.6l"),
+    ]),
+    # the layout the MiSTer core's set-up file gives; chips smaller than their
+    # place appear twice, as there
+    "Donkey Kong": (3, "dkong.zip", [
+        (0x0000, 0x1000, 0xba70b88b, "c_5et_g.bin"),
+        (0x1000, 0x1000, 0x5ec461ec, "c_5ct_g.bin"),
+        (0x2000, 0x1000, 0x1c97d324, "c_5bt_g.bin"),
+        (0x3000, 0x1000, 0xb9005ac0, "c_5at_g.bin"),
+    ] + [(a + k, 0x800, crc, n) for a, crc, n in (
+            (0x8000, 0x15e9c5e9, "v_3pt.bin"), (0x9000, 0x12c8c95d, "v_5h_b.bin"),
+            (0xa000, 0x59f8054d, "l_4m_b.bin"), (0xb000, 0x672e4714, "l_4n_b.bin"),
+            (0xc000, 0xfeaa59ee, "l_4r_b.bin"), (0xd000, 0x20f2ef7e, "l_4s_b.bin"))
+         for k in (0, 0x800)] + [
+        (0xe000, 0x800, 0x45a4ed06, "s_3i_b.bin"),
+        (0xe800, 0x800, 0x4743fe92, "s_3j_b.bin"),
+        (0xf000, 0x100, 0xe273ede5, "c-2k.bpr"),
+        (0xf100, 0x100, 0xe273ede5, "c-2k.bpr"),
+        (0xf200, 0x100, 0xd6412358, "c-2j.bpr"),
+        (0xf300, 0x100, 0xd6412358, "c-2j.bpr"),
+        (0xf400, 0x100, 0xb869b8f5, "v-5e.bpr"),
+    ]),
+}
+
+
+def build(name, romdir, samples):
+    number, zipname, chips = GAMES[name]
+    path = romdir / zipname
+    if not path.is_file():
+        return None, f"{zipname} not found"
+    with zipfile.ZipFile(path) as archive:
+        by_crc = {info.CRC: info for info in archive.infolist()}
+        image = bytearray(b"\xff" * SIZES[number])
+        if number == 3:
+            image[0xf500:0x10000] = bytes(0x10000 - 0xf500)
+            sound = samples.read_bytes() if samples else b"\x80" * SAMPLES
+            if len(sound) != SAMPLES:
+                return None, f"{samples}: {len(sound)} bytes, expected {SAMPLES}"
+            image[SAMPLES_AT:SAMPLES_AT + SAMPLES] = sound
+        missing = []
+        for address, length, crc, chip in chips:
+            info = by_crc.get(crc)
+            if info is None:
+                missing.append(f"{chip} (CRC {crc:08x})")
+                continue
+            data = archive.read(info)
+            if len(data) != length or zlib.crc32(data) != crc:
+                return None, f"{chip}: wrong size or damaged"
+            image[address:address + length] = data
+    if missing:
+        return None, "missing in " + zipname + ": " + ", ".join(missing)
+    header = b"ARC1" + bytes([number]) + bytes(11)
+    return header + bytes(image), None
+
+
+def main():
+    args = sys.argv[1:]
+    samples = None
+    if "--samples" in args:
+        i = args.index("--samples")
+        samples = pathlib.Path(args[i + 1])
+        del args[i:i + 2]
+    if len(args) < 2 or any(n not in GAMES for n in args[2:]):
+        sys.exit(__doc__)
+    romdir, outdir = pathlib.Path(args[0]), pathlib.Path(args[1])
+    outdir.mkdir(parents=True, exist_ok=True)
+    failed = False
+    for name in args[2:] or GAMES:
+        data, error = build(name, romdir, samples)
+        if error:
+            print(f"{name}: {error}")
+            failed = True
+            continue
+        (outdir / (name + ".arc")).write_bytes(data)
+        print(f"{outdir / (name + '.arc')}: {len(data)} bytes")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
+# file cores/arcade/tools/make_config.py strip-cr
+@ 0 0 25
+#!/usr/bin/env python3
+"""config/*.xml -> gen/.../config.hex: gzip compressed, one byte per line, zero
+padded to the size of the ROM in rtl/sysctrl_arcade.v."""
+import gzip
+import pathlib
+import sys
+import xml.dom.minidom
+
+root = pathlib.Path(__file__).resolve().parent.parent
+# make_config.py [XML OUTDIR]: the Arcade core's by default
+xml_path = root / (sys.argv[1] if len(sys.argv) > 1 else "config/arcade.xml")
+out = root / (sys.argv[2] if len(sys.argv) > 2 else "gen")
+size = 1024
+text = xml_path.read_bytes()
+xml.dom.minidom.parseString(text)          # must be well formed
+packed = gzip.compress(text, compresslevel=9, mtime=0)
+if len(packed) >= size:
+    sys.exit(f"config.xml packs to {len(packed)} bytes, the ROM holds {size - 1}")
+if len(text) >= 8191:
+    sys.exit("config.xml is longer than the Pico reads")
+out.mkdir(parents=True, exist_ok=True)
+data = packed + bytes(size - len(packed))
+(out / "config.hex").write_text("".join(f"{b:02x}\n" for b in data))
+(out / "config.xml.gz").write_bytes(packed)
+print(f"{out.relative_to(root)}/config.hex: {len(text)} bytes of XML, {len(packed)} packed")
+# file cores/arcade/tools/make_deploy.sh strip-cr
+@ 0 0 49
+#!/bin/sh
+# deploy/<System>/: each built core, its game files made from the user's own
+# sets, and the licence notes. Run after ./build.sh (and ./build.sh dkong).
+#   [DEPLOY_DK=1] tools/make_deploy.sh [ROMDIR]   (default ~/roms/arcade, read only)
+# Donkey Kong is put into deploy/ only when asked for with DEPLOY_DK=1: that is
+# for a build whose comparison with MAME has passed (sim/dkong_cmp.sh and
+# sim/system.sh dkong). Its bitstream is written as boot.core.candidate, for the
+# main session to publish.
+#
+# Donkey Kong's jump and stomp sounds are recorded from the installed MAME
+# (without a window or sound output) into gen/dk_samples.bin the first time.
+set -eu
+cd "$(dirname "$0")/.."
+roms=${1:-$HOME/roms/arcade}
+[ -f out/arcade.bin ] || { echo "no out/arcade.bin: run ./build.sh" >&2; exit 1; }
+
+notices() {   # destination folder, source files...
+    dest=$1; shift
+    mkdir -p "$dest"
+    cp LICENCES.md "$dest/LICENCES.md"
+    # the notices the BSD-like licences ask to be reproduced with a
+    # synthesised form
+    for f in "$@"; do
+        sed -n '/^library/q;/^module/q;p' "$f" | tr -d '\r' > "$dest/$(basename "${f%.*}").txt"
+    done
+}
+
+mkdir -p deploy/Arcade/disk
+cp out/arcade.bin deploy/Arcade/boot.core
+python3 tools/make_arc.py "$roms" deploy/Arcade/disk Galaxian Frogger
+notices deploy/Arcade/licences vendor/scramble/scramble.vhd \
+    vendor/scramble/T80/T80.vhd vendor/scramble/YM2149_linmix_sep.vhd \
+    vendor/galaxian/mc_sound_b.vhd
+(cd deploy/Arcade && shasum -a 256 boot.core disk/*.arc)
+
+if [ "${DEPLOY_DK:-0}" = 1 ]; then
+    [ -f out/dkong.bin ] || { echo "no out/dkong.bin: run ./build.sh dkong" >&2; exit 1; }
+    dk="deploy/Donkey Kong"
+    mkdir -p "$dk/disk" gen
+    cp out/dkong.bin "$dk/boot.core.candidate"
+    [ -f gen/dk_samples.bin ] ||
+        python3 tools/make_dk_samples.py "$roms" gen/dk_samples.bin
+    python3 tools/make_arc.py "$roms" "$dk/disk" "Donkey Kong" \
+        --samples gen/dk_samples.bin
+    notices "$dk/licences" vendor/dkong/t48/t48_core.vhd \
+        vendor/dkong/T80/T80.vhd vendor/dkong/dkong_top.v \
+        vendor/dkong/mister-discrete/dk_walk.sv
+    (cd "$dk" && shasum -a 256 boot.core.candidate disk/*.arc)
+fi
+# file cores/arcade/tools/netlist.sh strip-cr
+@ 0 0 48
+#!/bin/sh
+# There is no VHDL simulator here: Gowin turns the very VHDL that is built
+# (gen/vhdl, rtl/vhdl) into its Verilog simulation netlist of the entity
+# ARCADE_HW, and tools/netlist_fast.py rewrites the logic of that netlist as
+# plain Verilog for Verilator (block RAM and DSP stay Gowin primitives, whose
+# models are copied out of the installed prim_sim.v into gen/netlist/prims.v).
+#
+# Gowin may end with "Failed to place ... IOBUF(s)" (the entity has more pins
+# than the package); the netlist is written all the same.
+set -eu
+cd "$(dirname "$0")/.."
+. tools/files.sh
+tools/prepare.sh
+OUT=gen/netlist
+stamp() { cat $VHDL_FILES tools/netlist_fast.py tools/netlist.sh | shasum -a 256; }
+if [ -f $OUT/arcade_hw_fast.v ] && [ -f $OUT/stamp ] && [ "$(stamp)" = "$(cat $OUT/stamp)" ]; then
+    exit 0
+fi
+echo "making the simulation netlist with Gowin"
+mkdir -p build/netlist $OUT
+{
+    echo "set_device GW2A-LV18PG256C8/I7 -name GW2A-18C"
+    for f in $VHDL_FILES; do echo "add_file ../../$f"; done
+    echo "set_option -synthesis_tool gowinsynthesis"
+    echo "set_option -output_base_name arcade_hw"
+    echo "set_option -vhdl_std vhd2008"
+    echo "set_option -top_module ARCADE_HW"
+    echo "set_option -use_sspi_as_gpio 1"
+    echo "set_option -use_mspi_as_gpio 1"
+    echo "set_option -gen_verilog_sim_netlist 1"
+    echo "run all"
+} > build/netlist/netlist.tcl
+rm -f build/netlist/impl/pnr/arcade_hw.vo
+(cd build/netlist && nice -n 15 ../../tools/gowin_slot.sh \
+    ../../../../shared/tang/tools/gw_sh.sh netlist.tcl -NSAppSleepDisabled YES \
+    < /dev/null > netlist.log 2>&1) || true
+VO=build/netlist/impl/pnr/arcade_hw.vo
+[ -s $VO ] && grep -q '^endmodule' $VO ||
+    { echo "no netlist: see build/netlist/netlist.log" >&2; exit 1; }
+if grep -E '^ERROR' build/netlist/netlist.log | grep -v PR; then
+    echo "unexpected Gowin error: see build/netlist/netlist.log" >&2; exit 1
+fi
+cp $VO $OUT/arcade_hw.vo
+python3 tools/netlist_fast.py $OUT/arcade_hw.vo $OUT/arcade_hw_fast.v ARCADE_HW $OUT/prims_all.v
+# prims.v: the same without block RAM, for sim/fast_bram.v
+NETLIST_OWN_MODELS="SDPB SP" python3 tools/netlist_fast.py $OUT/arcade_hw.vo \
+    $OUT/arcade_hw_fast.v ARCADE_HW $OUT/prims.v > /dev/null
+stamp > $OUT/stamp
+# file cores/arcade/tools/netlist_fast.py strip-cr
+@ 0 0 220
+#!/usr/bin/env python3
+"""Rewrites Gowin's simulation netlist (.vo, one module instance per LUT and
+flip-flop) as plain assigns and always blocks. Block RAM and DSP primitives are
+kept as instances, and their models are copied out of the installed
+simlib/gw2a/prim_sim.v into a second file.
+
+Taken from zx81/tools/netlist_fast.py of this project and extended.
+
+    netlist_fast.py in.vo out.v new_module_name prims.v
+"""
+import collections
+import os
+import re
+import sys
+
+PRIM_SIM = os.environ.get('GOWIN_PRIM_SIM', '/Applications/GowinIDE.app/Contents/'
+                          'Resources/Gowin_EDA/IDE/simlib/gw2a/prim_sim.v')
+KEEP = {'SDPB', 'SDPX9B', 'DPB', 'DPX9B', 'SP', 'SPX9', 'pROMX9', 'MULT18X18',
+        'MULT9X9', 'MULTALU18X18', 'MULTADDALU18X18', 'PADD18', 'ALU54D'}
+
+PRIM = re.compile(r'^(?!module|endmodule|defparam|wire|input|output|inout|assign)'
+                  r'([A-Za-z]\w*)\s+(\\\S+\s|\w+)\s*\($')
+
+ALU_S = {0: '({0}) ^ ({1})', 1: '({0}) ^ ~({1})',
+         2: '({2}) ? ({0}) ^ ({1}) : ({0}) ^ ~({1})', 3: '({0}) ^ ~({1})',
+         4: '({0}) ^ ~({1})', 5: '~({0}) ^ ({1})', 6: '({0})', 7: '~({0})',
+         8: '({2}) ? ({0}) : ~({0})', 9: '({0}) & ({1})'}
+ALU_C = {0: '({0})', 1: '({0})', 2: '({0})', 3: "1'b1", 4: '({0})',
+         5: '({1})', 6: "1'b0", 7: "1'b1", 8: '({0})', 9: '({0}) & ({1})'}
+
+
+def main(src, dst, name, prims):
+    lines = open(src, encoding='latin-1').read().splitlines()
+    head, instances, params = [], [], collections.defaultdict(dict)
+    i = 0
+    seen_instance = False
+    while i < len(lines):
+        line = lines[i]
+        m = PRIM.match(line.strip())
+        if m:
+            seen_instance = True
+            kind, inst = m.group(1), m.group(2).strip()
+            ports = {}
+            i += 1
+            body = []
+            while True:
+                body.append(lines[i].strip())
+                if lines[i].rstrip().endswith(');'):
+                    break
+                i += 1
+            text = ' '.join(body)[:-2].strip()
+            for pm in re.finditer(r'\.(\w+)\(((?:[^()]|\([^()]*\))*)\)', text):
+                ports[pm.group(1)] = pm.group(2).strip() + ' '
+            instances.append((kind, inst, ports, text))
+        elif line.startswith('defparam'):
+            d = re.match(r'defparam\s+(\\\S+|\w+)\s*\.(\w+)\s*=\s*(.*?);', line)
+            if not d:
+                sys.exit('defparam not understood: ' + line)
+            params[d.group(1).strip()][d.group(2)] = d.group(3).strip()
+        elif line.startswith('endmodule'):
+            break
+        elif not seen_instance:
+            head.append(line)
+        elif line.strip():
+            sys.exit('line not understood: ' + line)
+        i += 1
+
+    out = []
+    for line in head:
+        if line.startswith('`timescale'):
+            continue
+        out.append(re.sub(r'^module\s+\w+', 'module ' + name, line))
+    clocked = collections.defaultdict(list)     # clock -> statements
+    grouped = collections.defaultdict(list)     # (clock, reset, ce)
+    asynchronous = collections.defaultdict(list)
+    n = 0
+    counts = collections.Counter()
+    kept = set()
+    for kind, inst, p, text in instances:
+        n += 1
+        counts[kind] += 1
+        par = params.get(inst, {})
+        if kind in KEEP:
+            kept.add(kind)
+            out.append('%s u%d (%s);' % (kind, n, text))
+            for key, value in par.items():
+                out.append('defparam u%d.%s = %s;' % (n, key, value))
+        elif kind.startswith('LUT'):
+            width = int(kind[3])
+            init = par.get('INIT', "%d'h0" % (1 << width))
+            index = ', '.join(p['I%d' % k] for k in range(width - 1, -1, -1))
+            out.append('localparam [%d:0] L%d = %s;' % ((1 << width) - 1, n, init))
+            out.append('assign %s= L%d[{%s}];' % (p['F'], n, index))
+        elif kind == 'ALU':
+            mode = int(par.get('ALU_MODE', '0'))
+            a = (p['I0'], p['I1'], p.get('I3', "1'b0 "))
+            out.append('wire S%d = %s;' % (n, ALU_S[mode].format(*a)))
+            out.append('assign %s= S%d ^ (%s);' % (p['SUM'], n, p['CIN']))
+            if 'COUT' in p:
+                out.append('assign %s= S%d ? (%s) : (%s);'
+                           % (p['COUT'], n, p['CIN'], ALU_C[mode].format(*a)))
+        elif kind.startswith('MUX2'):
+            out.append('assign %s= (%s) ? (%s) : (%s);'
+                       % (p['O'], p['S0'], p['I1'], p['I0']))
+        elif kind in ('IBUF', 'OBUF'):
+            out.append('assign %s= %s;' % (p['O'], p['I']))
+        elif kind == 'INV':
+            out.append('assign %s= ~(%s);' % (p['O'], p['I']))
+        elif kind == 'GND':
+            out.append("assign %s= 1'b0;" % p['G'])
+        elif kind == 'VCC':
+            out.append("assign %s= 1'b1;" % p['V'])
+        elif kind == 'GSR':
+            pass
+        elif kind.startswith('RAM16'):
+            for b in range(4):
+                out.append('reg [15:0] M%d_%d = %s;'
+                           % (n, b, par.get('INIT_%d' % b, "16'h0000")))
+            read = p['AD'] if kind == 'RAM16S4' else p['RAD']
+            write = p['AD'] if kind == 'RAM16S4' else p['WAD']
+            out.append('wire [3:0] A%d = %s;' % (n, read))
+            out.append('wire [3:0] W%d = %s;' % (n, write))
+            out.append('wire [3:0] I%d = %s;' % (n, p['DI']))
+            out.append('assign %s= {M%d_3[A%d], M%d_2[A%d], M%d_1[A%d], M%d_0[A%d]};'
+                       % (p['DO'], n, n, n, n, n, n, n, n))
+            stmt = 'if (%s) begin %s end' % (
+                p['WRE'], ' '.join('M%d_%d[W%d] <= I%d[%d];' % (n, b, n, n, b)
+                                   for b in range(4)))
+            clocked[p['CLK']].append(stmt)
+        elif kind == 'pROM':
+            width = int(par['BIT_WIDTH'])
+            if par.get('READ_MODE', "1'b0") != "1'b0" or par.get('RESET_MODE') != '"SYNC"' or width not in (8, 16, 32):
+                sys.exit('pROM mode not handled')
+            whole = 0
+            for k in range(64):
+                v = par.get('INIT_RAM_%02X' % k)
+                if v:
+                    whole |= int(v.split("'h")[1].replace('_', ''), 16) << (256 * k)
+            depth = 16384 // width
+            low = {8: 3, 16: 4, 32: 5}[width]
+            out.append('reg [31:0] PR%d [0:%d];' % (n, depth - 1))
+            out.append('initial begin')
+            out += ["  PR%d[%d] = 32'h%x;" % (n, w, (whole >> (w * width)) & ((1 << width) - 1))
+                    for w in range(depth)]
+            out.append('end')
+            out.append('reg [31:0] Q%d = 32\'d0;' % n)
+            out.append('wire [13:0] PA%d = %s;' % (n, p['AD']))
+            out.append('assign %s= Q%d;' % (p['DO'], n))
+            clocked[p['CLK']].append(
+                "if (%s) Q%d <= 32'd0; else if (%s) Q%d <= PR%d[PA%d[13:%d]];"
+                % (p['RESET'], n, p['CE'], n, n, n, low))
+        elif kind.startswith('DFF'):
+            ones = kind in ('DFFS', 'DFFSE', 'DFFP', 'DFFPE')
+            init = par.get('INIT', "1'b1" if ones else "1'b0")
+            out.append('reg Q%d = %s;' % (n, init))
+            out.append('assign %s= Q%d;' % (p['Q'], n))
+            load = 'Q%d <= %s;' % (n, p['D'])
+            ce = p.get('CE')
+            if kind in ('DFF', 'DFFE'):
+                grouped[(p['CLK'], None, ce)].append((None, load))
+            elif kind in ('DFFR', 'DFFRE', 'DFFS', 'DFFSE'):
+                pin, value = ('SET', 1) if ones else ('RESET', 0)
+                grouped[(p['CLK'], p[pin], ce)].append(
+                    ("Q%d <= 1'b%d;" % (n, value), load))
+            elif kind in ('DFFC', 'DFFCE', 'DFFP', 'DFFPE'):
+                pin, value = ('PRESET', 1) if ones else ('CLEAR', 0)
+                asynchronous[(p['CLK'], p[pin], ce)].append(
+                    ("Q%d <= 1'b%d;" % (n, value), load))
+            else:
+                sys.exit('flip-flop not handled: ' + kind)
+        else:
+            sys.exit('primitive not handled: ' + kind)
+
+    def body(items, reset, ce):
+        loads = ' '.join(load for _, load in items)
+        if ce is not None:
+            loads = 'if (%s) begin %s end' % (ce, loads)
+        if reset is not None:
+            loads = 'if (%s) begin %s end else begin %s end' % (
+                reset, ' '.join(r for r, _ in items), loads)
+        return loads
+
+    for (clk, reset, ce), items in grouped.items():
+        clocked[clk].append(body(items, reset, ce))
+    for clk, stmts in clocked.items():
+        out.append('always @(posedge %s) begin' % clk)
+        out += ['  ' + s for s in stmts]
+        out.append('end')
+    controls = {}
+    for (clk, asyn, ce), items in asynchronous.items():
+        if asyn not in controls:
+            controls[asyn] = 'R%d' % (len(controls) + 1)
+            out.append('wire %s = %s;' % (controls[asyn], asyn))
+        r = controls[asyn]
+        out.append('always @(posedge %s or posedge %s)' % (clk, r))
+        out.append('  ' + body(items, r, ce))
+    print('%d groups of flip-flops' % (len(grouped) + len(asynchronous)))
+    out.append('endmodule')
+    open(dst, 'w').write('// generated by tools/netlist_fast.py from Gowin\'s '
+                         'netlist; do not edit\n`timescale 1ns/1ps\n'
+                         + '\n'.join(out) + '\n')
+    library = open(PRIM_SIM, encoding='latin-1').read()
+    models = ['// Gowin primitive models, copied from prim_sim.v for local '
+              'simulation\n`timescale 1ns/1ps\n']
+    own = set(os.environ.get('NETLIST_OWN_MODELS', '').split())
+    for kind in sorted(kept - own):
+        found = re.search(r'^module\s+%s\b.*?^endmodule' % kind, library,
+                          re.M | re.S)
+        if not found:
+            sys.exit('no model for ' + kind)
+        # the global reset is never pulled here
+        models.append(found.group(0).replace('GSR.GSRO', "1'b1") + '\n')
+    open(prims, 'w').write('\n'.join(models))
+    print('%s: %s' % (dst, ', '.join('%d %s' % (v, k) for k, v in sorted(counts.items()))))
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 5:
+        sys.exit(__doc__)
+    main(*sys.argv[1:])
+# file cores/arcade/tools/ppm2png.py strip-cr
+@ 0 0 20
+#!/usr/bin/env python3
+"""in.ppm out.png, for looking at simulated pictures."""
+import struct
+import sys
+import zlib
+
+data = open(sys.argv[1], "rb").read().split(b"\n", 3)
+width, height = map(int, data[1].split())
+pixels = data[3]
+raw = b"".join(b"\0" + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
+
+
+def chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+open(sys.argv[2], "wb").write(
+    b"\x89PNG\r\n\x1a\n"
+    + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+# file cores/arcade/tools/prepare.sh strip-cr
+@ 0 0 33
+#!/bin/sh
+# gen/: the sources as built (vendor/ with patches/ applied), the tables and the
+# two menus. A file is replaced in one step and only when it changes, so two
+# builds may run this at the same time.
+set -eu
+cd "$(dirname "$0")/.."
+(cd vendor && shasum -a 256 -c ../tools/vendor.sha256 > /dev/null) ||
+    { echo "vendor/ differs from tools/vendor.sha256" >&2; exit 1; }
+
+make_one() {   # source, destination, patch (used if it exists)
+    mkdir -p "$(dirname "$2")"
+    tmp="$2.new.$$"
+    LC_ALL=C tr -d '\r' < "$1" > "$tmp"
+    if [ -f "$3" ]; then
+        patch -s "$tmp" < "$3" || { echo "patch $3 does not apply" >&2; exit 1; }
+        [ ! -f "$tmp.orig" ] || rm "$tmp.orig"
+    fi
+    if cmp -s "$tmp" "$2"; then rm "$tmp"; else mv "$tmp" "$2"; fi
+}
+
+# Galaxian and Frogger
+for f in vendor/scramble/*.vhd vendor/scramble/T80/*.vhd; do
+    r=${f#vendor/scramble/}
+    make_one "$f" "gen/vhdl/$r" "patches/$(basename "$r" .vhd).patch"
+done
+# Donkey Kong
+(cd vendor/dkong && find . -type f) | while read -r f; do
+    r=${f#./}
+    make_one "vendor/dkong/$r" "gen/dkong/$r" "patches/dkong/$(printf '%s' "$r" | tr / _).patch"
+done
+python3 tools/make_tables.py > /dev/null
+python3 tools/make_config.py
+python3 tools/make_config.py config/dkong.xml gen/dkong
+# file cores/arcade/tools/sheet.py strip-cr
+@ 0 0 91
+#!/usr/bin/env python3
+"""A contact sheet of pictures: sheet.py out.png columns in.ppm|in.png ...
+Reads binary PPM and the 8 bit RGB(A) PNGs MAME writes."""
+import struct
+import sys
+import zlib
+
+
+def read_ppm(data):
+    head = data.split(b"\n", 3)
+    w, h = map(int, head[1].split())
+    return w, h, head[3]
+
+
+def read_png(data):
+    pos, idat, w, h, kind, palette = 8, b"", 0, 0, 2, None
+    while pos < len(data):
+        n = struct.unpack(">I", data[pos:pos + 4])[0]
+        tag, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + n]
+        if tag == b"IHDR":
+            w, h, depth, kind = struct.unpack(">IIBB", body[:10])
+            assert depth == 8 and kind in (2, 6, 3), (depth, kind)
+        elif tag == b"PLTE":
+            palette = body
+        elif tag == b"IDAT":
+            idat += body
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    bpp = {2: 3, 6: 4, 3: 1}[kind]
+    stride = w * bpp
+    out, prev = bytearray(), bytearray(stride)
+    p = 0
+    for _ in range(h):
+        f, line = raw[p], bytearray(raw[p + 1:p + 1 + stride])
+        p += 1 + stride
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                q = a + b - c
+                pa, pb, pc = abs(q - a), abs(q - b), abs(q - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        prev = line
+        for x in range(w):
+            if kind == 3:
+                out += palette[3 * line[x]:3 * line[x] + 3]
+            else:
+                out += line[x * bpp:x * bpp + 3]
+    return w, h, bytes(out)
+
+
+def chunk(tag, body):
+    return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+
+
+def load(name):
+    data = open(name, "rb").read()
+    w, h, px = read_ppm(data) if data[:2] == b"P6" else read_png(data)
+    if h >= 3 * w and h % 3 == 0:      # MAME's Galaxian screen: 3 samples a pixel
+        px = b"".join(px[y * w * 3:(y + 1) * w * 3] for y in range(0, h, 3))
+        h //= 3
+    return w, h, px
+
+
+def main():
+    out, cols, names = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+    images = [load(name) for name in names]
+    cw = max(i[0] for i in images) + 8
+    ch = max(i[1] for i in images) + 8
+    rows = (len(images) + cols - 1) // cols
+    W, H = cw * cols, ch * rows
+    canvas = bytearray(b"\x60" * (W * H * 3))
+    for k, (w, h, px) in enumerate(images):
+        ox, oy = (k % cols) * cw + 4, (k // cols) * ch + 4
+        for y in range(h):
+            at = ((oy + y) * W + ox) * 3
+            canvas[at:at + w * 3] = px[y * w * 3:(y + 1) * w * 3]
+    raw = b"".join(b"\0" + bytes(canvas[y * W * 3:(y + 1) * W * 3]) for y in range(H))
+    open(out, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+                          + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+if __name__ == "__main__":
+    main()
+# file cores/arcade/tools/vendor.sha256 strip-cr
+@ 0 0 97
+1aa3adb42a219163624deac9d45e32b8efd1d437e2b9ffc2dc9e50de4524dbb0  ./dkong/dkong_adec.v
+fa10810386950d69b7d57fb0c693e34449b5ff0bf127b6d50ff26e32b7ef05eb  ./dkong/dkong_bram.v
+e80dc94888e15620d80f546c7306fc033643a97a3eb93deedbe2c260a704ff2b  ./dkong/dkong_col_pal.v
+2749726f429a0f43db21c965b3999191f6e49743c04d8e9543c848fe5fc583a2  ./dkong/dkong_dma.v
+2be702d801dbdd852131e1fa39a5377f7d6c3879126bc658611dea1081783c1f  ./dkong/dkong_hv_count.v
+aa9ebf1fe52d7abff57d2a55de4390de33c4f3c998b0416d3ed40059dd8b4530  ./dkong/dkong_logic.v
+ff358e3483ffab1df8c4ee3517ff2b830bce83a82e4edeb697d1e6932f322dba  ./dkong/dkong_obj.v
+bd75e26b7c3d6a5c7109d3b2d6b6d220a580413c6a45c033a55c161c16dd148d  ./dkong/dkong_sound.v
+16deb80b9aa75081ae1f0048bca648e51cbf556c4d526fc00234f48879c5a1da  ./dkong/dkong_soundboard.sv
+0fd92616ce1306a2376ab53c145957f546fe73d351d0152e9a7de17712d4ef8a  ./dkong/dkong_top.v
+5b15a88b75facdb455bbb673b623307630d20cc5efe324d85dd3e40b1a95fca1  ./dkong/dkong_vram.v
+b3b664998266c951a048e51f2435d6d9f476ac4376ec000792421dc31cff450e  ./dkong/dkong_wav_sound.sv
+e6779eccf63f3ffdd2459161c4ae50e6b19c199a15205334b85bff5542fea0d6  ./dkong/dkongjr_dac.sv
+047a26a778e685310905016a0064bdc9fe34c51f6c9cf9c893cbd1b1d28deca5  ./dkong/dkongjr_iir_filter.v
+3639afcd080384f12d05db14648e91da03d4fefa686f6b87e4cfa3f80d5d5e00  ./dkong/i8035ip.v
+c2313790c45db1564370146f5dd016f873ada27a2fb7c22380cb1152400cc4c8  ./dkong/mister-discrete/astable_555_vco.sv
+6ef608bfb31e969e34456b72eb51af7f8ffeea2d5bcb62c215483bb5daba776e  ./dkong/mister-discrete/dk_walk.sv
+e020eae9f413f3fc96c5cedeaa6c538f69b6652283a5a3f076bb167280b042fb  ./dkong/mister-discrete/invertor_square_wave_oscilator.sv
+0316a65b087593d512a95b158b0b0dc080c567c5b24d72d80b38b9edb21ecacb  ./dkong/mister-discrete/LFSR.sv
+7ceb1ab35221114b90daa47eb01fe74a30c2c87802a56d376d9c93eb965e5d90  ./dkong/mister-discrete/Log2highacc.sv
+2108c7a1325791cf1c299661275b73e0a2c5999d1288cca3308e433a145ac1a7  ./dkong/mister-discrete/natural_log.sv
+c974fc91fccddafffdc17b6bf8da85faf10c207d24dfb111f72adbbf5876d54e  ./dkong/mister-discrete/rate_of_change_limiter.sv
+b6d9524796bcaf573e8e70801f1a18f4001aa345908c3020700d10f48977f29f  ./dkong/mister-discrete/resistive_two_way_mixer.sv
+dabe60616a85394b7d811b7a153c96803db8c5ec3fe27939df01bd59c98b40fe  ./dkong/mister-discrete/resistor_capacitor_high_pass_filter.sv
+3d1f3c6fc46e2d549cfa40496f3d4b3df16d637db65b22b0ef21288d87939f56  ./dkong/mister-discrete/resistor_capacitor_low_pass_filter.sv
+46bd817ef296b3ce503df3634b1f9357425a60ff8951c294d1f0f0e28df0c214  ./dkong/radarscp_stars.v
+b60ba7aa23ff1b5c2f674bd49104db3730901bef6d601cf6fd03bbf06a1d3c5f  ./dkong/t48/alu_pack-p.vhd
+1399a68018be53a251f8becbb2feb5dd8d18d60a6d970f9b4d1744ec133d6bf2  ./dkong/t48/alu.vhd
+6b8ec40405b1f50f99ea87047bbaf75aba52ca43900c988e1d724d2dde5e2606  ./dkong/t48/bus_mux.vhd
+738be6090081d8a6a4eb6bbbfdb3bea51e1f07b2fdf35291395f6aa1ee8eb0f4  ./dkong/t48/clock_ctrl.vhd
+113fdddad734d1dce478ca859c7053fe97dacb29152bb41c7bf1ef4304682978  ./dkong/t48/cond_branch_pack-p.vhd
+03dc54847467be4c2ac1f8f237f9e3510e3002b38e5f239e55b379180fb9d7f4  ./dkong/t48/cond_branch.vhd
+dcc100d4161cc0b7177545ab6e47216f84857cda3843847c792a25289852dcaa  ./dkong/t48/COPYING
+18f76c393691d2333746056016f5edd1b2146dcfb2ee9801fd2cebe885b48468  ./dkong/t48/db_bus.vhd
+1079a9fab26703015744d891fbdf0af8a0da300fb03faef7a0c283010e33da1b  ./dkong/t48/decoder_pack-p.vhd
+22dbb494fb3a78cbeed9483122dbffe00d3e387ef0a12ba8092592350165fbd0  ./dkong/t48/decoder.vhd
+079bc451ae89b3d50c7d0ec4fcefcd6a34cfa2dbf452739828fe2edd38df47b6  ./dkong/t48/dmem_ctrl_pack-p.vhd
+160a0c27bada985c9c54d713954f5bd7de8605c42e45a42f698d1baac66e353d  ./dkong/t48/dmem_ctrl.vhd
+499c1823a320505917f77379d9348d70d4b16ce3a25b71b03a13c3eace1292a9  ./dkong/t48/int.vhd
+5b592203e15524a6d120afa969e724a74e99a20604d6f1a6124290572647abf2  ./dkong/t48/opc_decoder.vhd
+73ca3e972c43605828105d751586b0df8cf40680ff2edf10365f61cfeba41c72  ./dkong/t48/opc_table.vhd
+a78886dc5aa44a9deae8537a2d39a3c05199f29731c71bfd99202e949b231952  ./dkong/t48/p1.vhd
+70b84e615ff51699a613adc33138a911bd2a996857c264c4037f5a5cd78fd768  ./dkong/t48/p2.vhd
+44eca3287782e83dd8491fb6d49a109d1d7f1dfd3c4a88be167e037723eefe21  ./dkong/t48/pmem_ctrl_pack-p.vhd
+10636ac2e34d6416ccdd581f2b6094cf3a13c44414d5ebbd1cb18aab5a698487  ./dkong/t48/pmem_ctrl.vhd
+1bbc619a1e0f657c98c1cd2949ce7a3d024b81e8aa27dc0d641e347936c9d5a7  ./dkong/t48/psw.vhd
+1ccba2d8a85c44a71dcf051bc960b900576dab970d95f71891b3164d38c792ef  ./dkong/t48/README
+889691c38f0e8ad1e9c5e73dba1e2e60081b3b0733a709ee4b0b83a59deb9db2  ./dkong/t48/syn_ram-e.vhd
+71198edf587223ed82cc9335af1446d52642174352a75dd3039d0198a0bcf150  ./dkong/t48/t48_comp_pack-p.vhd
+77e0d8acbebfd218f058247285ab6bf2c94515d44af09c30927e232fed3d07ed  ./dkong/t48/t48_core_comp_pack-p.vhd
+39dc15048b2312216e532d235abcd5d0f05bdb2a13008a2134bdcdc831aefbfb  ./dkong/t48/t48_core.vhd
+615b622d3d00395d15c41fab8781c8f1d0e23d55f81eb570e43de9769cd20988  ./dkong/t48/t48_pack-p.vhd
+51cb57226ebd9de66f801ceb59a6d56c2a207b31c4fedceecdde6e173734bde5  ./dkong/t48/timer.vhd
+823a062b8be873505ac16e627351a5105101243a11483bf8f2446214893b739e  ./dkong/T80/T80_ALU.vhd
+0e24fa45984d9a51a8dc7b2608fa6d616c8a52accbad0524a4852f9c78230ed8  ./dkong/T80/T80_MCode.vhd
+90d5ea223629b169b25167de9ce2940b29a72cce24ede4a001a508d70ed7b193  ./dkong/T80/T80_Pack.vhd
+b40f92eb96fc55fa0adc8ca1bbb20d99133ae1dfe3728b146e37ee00ef588783  ./dkong/T80/T80_Reg.vhd
+9677900c2c28f3ab2404a1c8f039e3421246f78647b3936c841b1d8c43059ebe  ./dkong/T80/T80.vhd
+9100e7e610eea0fe18be6bc81b147da9ed4e53bdd7684586ecbdc98ea33e4a26  ./dkong/T80/T80pa.vhd
+889b274a5e639d531d9c17d17bda69eebf006228d1826477147f53ee2ecbed1e  ./galaxian/FIR.vhd
+f7c03ea6b50f4b29e9f683044ceb7937704d54a41fb83850f673b914b02f4f0b  ./galaxian/galaxian.vhd
+47087b61512172b51c994bc61f9e7ede49c07037dc5ab480247512c895bf2738  ./galaxian/HIT.vhd
+c5125be06056d076adad28e5a650554bad2b7085cec444631d3f218c25bf528c  ./galaxian/mc_adec.vhd
+0080908b5de21debb995383b3a6c5523aa268d8038c6c179289ac88d1029934e  ./galaxian/mc_sound_a.vhd
+1e9ab26fd53e3506078bbc463e8155b46e4cb7242ccce6b9e1e579b60c33d0b4  ./galaxian/mc_sound_b.vhd
+08045bb1eed4b0f88674ca7bd8241e780741751264a8848fc0d490ab98fd05d7  ./galaxian/mc_sound_vco.vhd
+1073c4e7af65c3b340b9b3377316367286b58a9e59d4b4f1b51385a2be42e3b3  ./galaxian/sine_package.vhd
+729df6b9ca9d018ed0fdfae98aa2b3455131de04b7257afc97383a0036e03881  ./hdmi/audio_clock_regeneration_packet.sv
+dedd552fa988d9e2875bdadc54f3c08d5041d54637da1ff565d46078eeb2ea89  ./hdmi/audio_info_frame.sv
+0e3a35ccb3e934eecfcd3916c5dac9ef269abea21472d66ebd2660a9d25e6a13  ./hdmi/audio_sample_packet.sv
+c151e2675ad97ef36254044e42657f2d758512d305040137859f9b8806135f64  ./hdmi/auxiliary_video_information_info_frame.sv
+29c303e9c106e810fcbdc2c577faf0efc6c3193d7ab54420b9e305c385803c4d  ./hdmi/hdmi.sv
+00d143e3b4226cb8ac7418bab35b9ea6f3a963e81fd0f2f7f3109844f4bde2c6  ./hdmi/packet_assembler.sv
+6d6bfd834d689b7a0b043a25ef264675066ebc3a6fa55bd0c8ac49a0b4fde3c6  ./hdmi/packet_picker.sv
+02e26b9dd11aca44f4dc9498321115b66f927580a7b87ffe9bdc96bd62f620b0  ./hdmi/serializer.sv
+893269fdccd2dc147e8570519f35308ac5e5460ad7f54bf673b3c31e9a8259de  ./hdmi/source_product_description_info_frame.sv
+6f08a9fd1ed88c6e375c676176415c85fd3b6b248a4ac13804a2f796193c49d5  ./hdmi/tmds_channel.sv
+61df0cd2fdc1120a54a7230eedeb3c2f5c4c1dd37c633db720b6fe5685a168f7  ./mistle/mcu_spi.v
+dae9677d4100c561028dbb68e08367a0a9771a636eaa0dcf8782cb88cb6770be  ./mistle/osd_u8g2.v
+9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  ./mistle/sd_card.v
+a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  ./mistle/sd_rw.v
+326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  ./mistle/sdcmd_ctrl.v
+aa9e91a7fd5062e9d50a8d731cadf6485f084efe4eaf2f4095018210df5e50f1  ./mistle/sector_dpram.v
+4aab03489834221fe944eaa85fb8b1f66cfb03a98d9da53541a7ccc3af1c3903  ./porting/companion_rom_loader.v
+faa840672adb21f328a97ba5c0228e05d44d361bd9a3dd4541f91c8730f6adeb  ./scramble/dpram.vhd
+43a7a8053bacdc2c2bd66bf1f5b9c275552be7550f16e9e8f6c5b65a6156c099  ./scramble/dpram2.vhd
+51857ef5a0431e36e7fbdf524907090991c545eb118b41f85eb40c1615a689c2  ./scramble/i82c55.vhd
+7305361ae1f82aaba0efafe55ddac4179a26d8284c2838afacaa9469e9351f5a  ./scramble/scramble_audio.vhd
+433c4f40ec50def5f7a55a452e8bbd721221f59df3824958aa33b8742ca0a6ab  ./scramble/scramble_pack.vhd
+d416921156f753bff2fa91709a875c32adb4742d870cc406a13ad1ef43082999  ./scramble/scramble_video.vhd
+200c153e901a9453129f8e9ebdc8b3310b54be68a443f69903811bb6ef1bab11  ./scramble/scramble.vhd
+8e1dfd1c47fc0ce4a902f3d789f657a93f2b9faa6a72df70e1f12f27649291b8  ./scramble/T80/T80_ALU.vhd
+a73c512d7f03bc34759de560efe78c1813785c5ae3f52714df149455b876e5a5  ./scramble/T80/T80_MCode.vhd
+b40f92eb96fc55fa0adc8ca1bbb20d99133ae1dfe3728b146e37ee00ef588783  ./scramble/T80/T80_Reg.vhd
+f180bda2bea542efb36d42c04c9445bf5f0985dcedc61e88f406dd0d83939972  ./scramble/T80/T80.vhd
+11386e3212858e197b9a406b202b4fe5240c7de1d772371dc0da3f45591b2e91  ./scramble/T80/T80s.vhd
+faed4251778194c96056ef3ad8d132eb6f2a2eb74b0b22561ebc96590ce69cb7  ./scramble/YM2149_linmix_sep.vhd
+# file cores/arcade/tools/zoom.py strip-cr
+@ 0 0 30
+#!/usr/bin/env python3
+"""zoom.py out.png x y w h scale in...: the same piece of several pictures,
+enlarged, side by side."""
+import struct
+import sys
+import zlib
+
+sys.path.insert(0, __file__.rsplit("/", 1)[0])
+from sheet import chunk, load
+
+
+def main():
+    out = sys.argv[1]
+    x0, y0, w, h, k = map(int, sys.argv[2:7])
+    parts = []
+    for name in sys.argv[7:]:
+        iw, ih, px = load(name)
+        piece = []
+        for y in range(y0, y0 + h):
+            row = px[(y * iw + x0) * 3:(y * iw + x0 + w) * 3]
+            wide = b"".join(row[i:i + 3] * k for i in range(0, len(row), 3))
+            piece += [wide] * k
+        parts.append(piece)
+    W = len(parts) * (w * k + 8)
+    raw = b"".join(b"\0" + b"".join(p[y] + b"\x60" * 24 for p in parts) for y in range(h * k))
+    open(out, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, h * k, 8, 2, 0, 0, 0))
+                          + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+main()

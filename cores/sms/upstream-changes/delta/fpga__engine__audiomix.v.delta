@@ -1,0 +1,4 @@
+@ 19 20 3
+   // tang-sms: given its power-up value (a simulator starts it unknown,
+   // and it only ever inverts itself)
+   reg                  toggle = 1'b0;

@@ -1,0 +1,32 @@
+Sinclair QL core: origin
+========================
+Main origin       : https://github.com/pR-0000/NanoQL  (NanoQL v0.3.9; built on the QL_MiSTer and MiST QL cores, MiSTeryNano, NanoMig)
+Commit we started from : 3f8e88c87844917becff63d834f2118bdc19dad6   (committed Sat 12 Sep 2026, "Fix BL616 CI screenshot source staging")
+Licence           : GPL-3.0 (LICENSE at the root, verified in the fetched tree). Bundled inside it: FX68K (GPL-3.0), T48 8049 core (own notice),
+                    hdl-util/hdmi (MIT or Apache-2.0), QL-SD logic and virtual SD card (LGPL-3.0-or-later per the notes), MiSTle SD/SPI modules (see below).
+How the commit is known : cores/ql/README.md "Where it comes from" (3f8e88c87844, v0.3.9); cores/ql/tools/make_patches.sh and
+                    shared/fetch.py (pR-0000/NanoQL at 3f8e88c87844917becff63d834f2118bdc19dad6). Fetched with `git fetch --depth 1`; full hash matches.
+
+Second origin (NOT in the patch: no QL ROM is in the core)
+  https://github.com/MarcelKilgus/Minerva  commit 29e5365f6c0333d47410160a75f66fda3532ff1c (committed 2021-06-30)   licence GPL-2.0
+  The free QL ROM Minerva 1.98a1 is put at the front of the disk files (49152-byte ROM + cartridge image) by our build; the core itself holds no ROM.
+  We make no change to Minerva. Our built-in IPC stand-in (rtl/ql_ipc_builtin.sv) was written from the link protocol documented in Minerva's sources (its header says so).
+  Source: cores/ql/tools/deploy_minerva.txt, shared/fetch.py. Fetched and hash checked.
+
+Third origin (NOT in the patch)
+  MiSTle-Dev/NanoMig  mcu_spi.v, sd_card.v, sd_rw.v, sdcmd_ctrl.v, used UNCHANGED (cores/ql/mistle.sha256 lists their hashes; no change by us, so nothing to give;
+  no licence file at that repository's root). vendor/mistle/sector_dpram.v in our core is our own rewrite and is in the patch.
+
+Patch layout
+------------
+ql-since-3f8e88c87844.patch: normal unified diff (git diff, a/ b/ prefixes, -U3), paths relative to the NanoQL root. Origin is GPL-3.0, so original lines appear.
+ - Our modified copies of NanoQL files stay at their own paths: src/nanoql_hdmi.sv, src/ql_boot_status.sv, src/ql_hdmi_audio.sv, src/ql_hdmi_window.sv,
+   src/ql_sd_request_arbiter.sv, src/ql_video_test.sv, src/ql_zx8301.sv, src/ql_zx8302.sv, src/companion/{ql_companion_hid,ql_companion_osd,ql_sd_rom_loader}.sv,
+   src/ipc/ql_ipc_rom_loader.sv (12 files; the same as cores/ql/patches/*.patch, which were made file by file).
+ - Our own files are added under port/ (mirror of cores/ql/): port/rtl/{ql_core,ql_tn20k_top,ql_ipc_builtin,ql_rom_source,ql_sysctrl}.sv, port/config/ql.xml, port/ql.cst, port/ql.sdc,
+   port/build.sh, port/mistle.sha256, port/tools/*, port/software/* (SuperBASIC demo programs, text), port/vendor/mistle/sector_dpram.v.
+ - Left out: README.md, LICENSE, LICENCES.md, patches/ itself, simulation benches (sim/), the games and the built ROM images. Binary files: none in the patch.
+
+Verification
+------------
+`git apply --check -p1` on a copy of the origin tree at the commit: OK; `git apply` then succeeds (38 files: 12 modified, 26 new).

@@ -1,0 +1,4187 @@
+diff --git a/fpga/PSG_YM2149/YM2149.vhdl b/fpga/PSG_YM2149/YM2149.vhdl
+index 73f8671..4782fcb 100644
+--- a/fpga/PSG_YM2149/YM2149.vhdl
++++ b/fpga/PSG_YM2149/YM2149.vhdl
+@@ -418,7 +418,7 @@ begin
+     end if;
+   end process;
+ 
+-  p_envelope_shape       : process(env_reset, CLK, reg)
++  p_envelope_shape       : process(CLK)
+     variable is_bot    : boolean;
+     variable is_bot_p1 : boolean;
+     variable is_top_m1 : boolean;
+@@ -445,6 +445,7 @@ begin
+         -- 1 1 1 0  /\/\
+         --
+         -- 1 1 1 1  /___
++    if rising_edge(CLK) then            -- msx port: synchronous load (was asynchronous)
+     if (env_reset = '1') then
+       -- load initial state
+       if (reg(13)(2) = '0') then -- attack
+@@ -456,7 +457,7 @@ begin
+       end if;
+       env_hold <= '0';
+ 
+-    elsif rising_edge(CLK) then
++    else
+       is_bot    := (env_vol = "00000");
+       is_bot_p1 := (env_vol = "00001");
+       is_top_m1 := (env_vol = "11110");
+@@ -509,6 +510,7 @@ begin
+         end if;
+       end if;
+     end if;
++    end if;
+   end process;
+ 
+   p_chan_mixer           : process(cnt_div, reg, tone_gen_op)
+diff --git a/fpga/src/cart_loader.v b/fpga/src/cart_loader.v
+new file mode 100644
+index 0000000..c2111a4
+--- /dev/null
++++ b/fpga/src/cart_loader.v
+@@ -0,0 +1,196 @@
++// Cartridge loader of the MSX core. Written for this project.
++//
++// The system mounts every file chosen on the menu as the image of drive 0, a cartridge file
++// too. Each time the machine leaves reset this module, with the processor still held, reads the
++// first sector of the image. A file that begins "AB" and is no longer than 2 MB is a
++// cartridge: all of it is copied into the MegaRAM's part of the memory through the disk's
++// 512 byte buffer, the mapper is chosen (the menu's setting, or a guess from the bank writes
++// seen in the file) and only then may the processor run. Anything else is left alone: a disk.
++// Loading again at every reset costs a second or two and means the memory never has to keep
++// the file through a reset.
++//
++// The guess looks at the "LD (nnnn),A" instructions (32 lo hi) in the file, in this order:
++//   32 KB or less                                        plain (no mapper)
++//   a BASIC cartridge for page 2 of 128 KB (no INIT)     Super Lode Runner
++//   writes to 6800h or 7800h, twice or more              ASCII 8 KB
++//   writes to 5000h, 9000h or B000h, three times or more Konami SCC
++//   writes to 4000h, 8000h or A000h, twice or more       Konami
++//   a write to 6000h, 7000h or 77FFh                     ASCII 16 KB
++//   none of these                                        ASCII 8 KB
++// The order and thresholds were chosen so that the user's own cartridge files get the mapper
++// with which MAME runs them (tools/cart_guess.py is the same rule in Python).
++module cart_loader (
++    input  wire        clk,            // clk_27m
++    input  wire        reset,          // power-on only
++    input  wire        run,            // machine out of reset, memory initialised
++    input  wire        changed,        // one clock: a file was mounted or ejected in drive 0
++    input  wire        inserted,       // the same, when it was a file and not an eject
++    input  wire        mounted,        // an image is mounted
++    input  wire        too_big,        // longer than 2 MB
++    input  wire [21:0] size,           // bytes (when not too_big)
++    input  wire [2:0]  sel,            // menu: 0 guess, 1 Konami, 2 Konami SCC, 3 ASCII8,
++                                       // 4 ASCII16, 5 Super Lode Runner, 6 plain
++    // sector reads, as the machine's own disk driver makes them
++    output reg         sd_rd,
++    output reg  [12:0] sd_sector,
++    input  wire        sd_busy,        // a transfer of the core is waiting or running
++    input  wire        sd_done,
++    input  wire        sd_strobe,      // a byte of the sector is going into the buffer
++    input  wire [8:0]  sd_addr,
++    input  wire [7:0]  sd_byte,
++    // the sector buffer, read side (clocked: data the cycle after the address)
++    output wire [8:0]  buf_addr,
++    input  wire [7:0]  buf_q,
++    // memory writes
++    output reg         wr,
++    output reg  [20:0] wr_addr,
++    output reg  [7:0]  wr_data,
++    output reg         refresh,
++    // results
++    output reg         busy,           // the processor is held, the buffer and memory are ours
++    output reg         cart,           // a cartridge is in the memory
++    output reg  [2:0]  kind,           // its mapper, numbered as sel
++    output reg  [7:0]  mask            // 8 KB bank number mask (all ones with no cartridge)
++);
++    localparam [2:0] K_KONAMI = 3'd1, K_SCC = 3'd2, K_ASCII8 = 3'd3, K_ASCII16 = 3'd4,
++                     K_SLR = 3'd5, K_PLAIN = 3'd6;
++    localparam [2:0] S_WAIT = 3'd0, S_READ = 3'd1, S_HEADER = 3'd2, S_FETCH = 3'd3,
++                     S_LATCH = 3'd4, S_WRITE = 3'd5, S_DECIDE = 3'd6, S_DONE = 3'd7;
++    // a memory write: the request is held, then released, for these many clocks
++    localparam [4:0] WR_ON = 5'd15, WR_OFF = 5'd21;
++
++    reg [2:0] state = S_WAIT;
++    reg [7:0] settle = 8'd0;
++    reg [8:0] index = 9'd0;
++    reg [4:0] count = 5'd0;
++    initial busy = 1'b1;
++    assign buf_addr = index;
++
++    // 8 KB banks in the file, a last partial one counted: a patched file may be a little
++    // longer than a power of two and use what is beyond it
++    wire [8:0]  banks = size[21:13] + (size[12:0] != 13'd0 ? 9'd1 : 9'd0);
++    wire [12:0] sectors = size[21:9] + (size[8:0] != 9'd0 ? 13'd1 : 13'd0);
++    wire [7:0]  top = banks[7:0] - 8'd1;                  // 256 banks give FF
++    wire [7:0]  m1 = top | (top >> 1);
++    wire [7:0]  m2 = m1 | (m1 >> 2);
++    wire [7:0]  m4 = m2 | (m2 >> 4);
++
++    // the header: "AB", INIT (bytes 2, 3), the page of TEXT (byte 9)
++    reg got_a, got_b, init_zero, text_page2;
++    // the guess
++    reg [7:0] prev1, prev2;
++    reg [1:0] n_ascii8, n_scc, n_konami;
++    reg       n_low;                                      // a write to 6000h, 7000h or 77FFh
++
++    wire slr_like = init_zero && text_page2 && banks == 9'd16;
++    wire [2:0] guess = (banks <= 9'd4) ? K_PLAIN :
++                       slr_like ? K_SLR :
++                       n_ascii8[1] ? K_ASCII8 :
++                       (n_scc == 2'd3) ? K_SCC :
++                       n_konami[1] ? K_KONAMI :
++                       n_low ? K_ASCII16 : K_ASCII8;
++
++    always @(posedge clk) begin
++        if (sd_rd && sd_strobe && sd_sector == 13'd0) begin
++            case (sd_addr)
++                9'd0: got_a <= sd_byte == 8'h41;
++                9'd1: got_b <= sd_byte == 8'h42;
++                9'd2: init_zero <= sd_byte == 8'h00;
++                9'd3: init_zero <= init_zero && sd_byte == 8'h00;
++                9'd9: text_page2 <= sd_byte[7:6] == 2'b10;
++                default: ;
++            endcase
++        end
++    end
++
++    // Refresh: the processor, which normally asks for it, is not running. The memory
++    // controller gives a refresh the processor's share of the memory as well, so a write made
++    // while one is asked for is lost (found in simulation). It is therefore asked for only
++    // while a sector is awaited, from 16 clocks after the last write: about 75 us in each
++    // sector, followed by 0.4 ms of writing, far more often than the memory needs.
++    // The first write of a sector likewise waits until 16 clocks after the refresh ends.
++    reg [4:0] quiet = 5'd0, calm = 5'd0;
++    always @(posedge clk) begin
++        if (refresh) calm <= 5'd0;
++        else if (!calm[4]) calm <= calm + 5'd1;
++        if (state != S_READ || wr) quiet <= 5'd0;
++        else if (!quiet[4]) quiet <= quiet + 5'd1;
++        refresh <= busy && run && state == S_READ && quiet[4] && !sd_done;
++    end
++
++    always @(posedge clk) begin
++        if (sd_done) sd_rd <= 1'b0;
++        // a request that the card interface has not taken yet may be withdrawn; one that it
++        // has taken is left standing until it is done
++        if (state == S_WAIT && !sd_busy) sd_rd <= 1'b0;
++
++        if (reset) begin
++            state <= S_WAIT; settle <= 8'd0; sd_rd <= 1'b0; wr <= 1'b0; busy <= 1'b1;
++            cart <= 1'b0; kind <= 3'd0; mask <= 8'hff;
++        // a new file starts the loader again; an eject only if it is still loading (a
++        // loaded cartridge stays until the machine is reset)
++        end else if (!run || inserted || (changed && busy)) begin
++            state <= S_WAIT; settle <= 8'd0; wr <= 1'b0; busy <= 1'b1;
++            cart <= 1'b0; kind <= 3'd0; mask <= 8'hff;
++        end else begin
++            case (state)
++                S_WAIT: begin
++                    // not at once: a mount is followed by further commands about the image
++                    if (settle != 8'hff) settle <= settle + 8'd1;
++                    else if (!sd_busy && !sd_rd) begin
++                        if (!mounted || too_big) begin state <= S_DONE; busy <= 1'b0; end
++                        else begin
++                            sd_rd <= 1'b1; sd_sector <= 13'd0; state <= S_READ;
++                        end
++                    end
++                end
++                S_READ:
++                    if (sd_done) begin
++                        index <= 9'd0;
++                        state <= (sd_sector == 13'd0) ? S_HEADER : S_FETCH;
++                    end
++                S_HEADER:
++                    if (got_a && got_b) begin
++                        cart <= 1'b1;
++                        n_ascii8 <= 2'd0; n_scc <= 2'd0; n_konami <= 2'd0; n_low <= 1'b0;
++                        prev1 <= 8'h00; prev2 <= 8'h00;
++                        state <= S_FETCH;
++                    end else begin state <= S_DONE; busy <= 1'b0; end
++                S_FETCH: if (calm[4]) state <= S_LATCH; // the buffer takes the address
++                S_LATCH: begin
++                    wr_data <= buf_q;
++                    wr_addr <= { sd_sector[11:0], index };
++                    wr <= 1'b1; count <= 5'd0; state <= S_WRITE;
++                    prev1 <= buf_q; prev2 <= prev1;
++                    if (prev2 == 8'h32) begin           // LD (buf_q:prev1),A
++                        if (prev1 == 8'h00) begin
++                            if ((buf_q == 8'h68 || buf_q == 8'h78) && !n_ascii8[1]) n_ascii8 <= n_ascii8 + 2'd1;
++                            if ((buf_q == 8'h50 || buf_q == 8'h90 || buf_q == 8'hb0) && n_scc != 2'd3) n_scc <= n_scc + 2'd1;
++                            if ((buf_q == 8'h40 || buf_q == 8'h80 || buf_q == 8'ha0) && !n_konami[1]) n_konami <= n_konami + 2'd1;
++                            if (buf_q == 8'h60 || buf_q == 8'h70) n_low <= 1'b1;
++                        end
++                        if (prev1 == 8'hff && buf_q == 8'h77) n_low <= 1'b1;
++                    end
++                end
++                S_WRITE: begin
++                    count <= count + 5'd1;
++                    if (count == WR_ON) wr <= 1'b0;
++                    if (count == WR_OFF) begin
++                        index <= index + 9'd1;
++                        if (index != 9'd511) state <= S_FETCH;
++                        else if (sd_sector + 13'd1 == sectors) state <= S_DECIDE;
++                        else begin
++                            sd_sector <= sd_sector + 13'd1; sd_rd <= 1'b1; state <= S_READ;
++                        end
++                    end
++                end
++                S_DECIDE: begin
++                    kind <= (sel == 3'd0 || sel == 3'd7) ? guess : sel;
++                    mask <= (banks == 9'd0) ? 8'h00 : m4;
++                    state <= S_DONE; busy <= 1'b0;
++                end
++                S_DONE: ;
++            endcase
++        end
++    end
++endmodule
+diff --git a/fpga/src/companion_msx.v b/fpga/src/companion_msx.v
+new file mode 100644
+index 0000000..2ad3469
+--- /dev/null
++++ b/fpga/src/companion_msx.v
+@@ -0,0 +1,111 @@
++// The whole Pico side of the MSX core: SPI receiver, system control, input
++// (MiSTle hid.v from the upstream MSXnano, keyboard as a 128 bit USB-usage
++// vector, two gamepads) and the SD card interface with its image mounts.
++// The overlay (SPI target 2) is passed on to the video.
++// mcu_spi and sd_card are MiSTle's modules, as used by sms/.
++module companion_msx #(
++    parameter CONFIG_FILE = "gen/config.hex",
++    parameter SD_CLK_DIV = 3'd0,     // 27 MHz / (2 * (1 + 0)) = 13.5 MHz card clock
++    parameter SD_SIMULATE = 0
++) (
++    input  wire        clk,
++    input  wire        reset,           // power-on only: never the machine's reset
++
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    // the core's own sector access (image mounted in slot 0)
++    input  wire [7:0]  sd_rstart,
++    input  wire [7:0]  sd_wstart,
++    input  wire [31:0] sd_rsector,
++    output wire        sd_rbusy,
++    output wire        sd_rdone,
++    output wire        sd_pending,
++    output wire        sd_outen,
++    output wire [8:0]  sd_outaddr,
++    output wire [7:0]  sd_outbyte,
++    input  wire [7:0]  sd_inbyte,
++    output wire [7:0]  sd_image_mounted,
++    output wire [63:0] sd_image_size,
++
++    // overlay bytes
++    output wire        osd_strobe,
++    output wire        mcu_start,
++    output wire [7:0]  mcu_data,
++
++    output wire [127:0] keyboard,
++    output wire [7:0]   joystick0,
++    output wire [7:0]   joystick1,
++
++    output wire        cfg_reset,
++    output wire [1:0]  cfg_volume,
++    output wire        cfg_scan,
++    output wire [1:0]  cfg_mapper,
++    output wire [1:0]  cfg_mega,
++    output wire [2:0]  cfg_cart,
++
++    output wire        config_read,
++    output wire [1:0]  leds
++);
++    wire       sys_strobe, hid_strobe, sdc_strobe, start;
++    wire [7:0] sys_data, hid_data, sdc_data;
++    assign mcu_start = start;
++
++    mcu_spi mcu (
++        .clk(clk), .reset(reset),
++        .spi_io_ss(spi_csn), .spi_io_clk(spi_sck),
++        .spi_io_din(spi_mosi), .spi_io_dout(spi_miso),
++        .mcu_sys_strobe(sys_strobe), .mcu_hid_strobe(hid_strobe),
++        .mcu_osd_strobe(osd_strobe), .mcu_sdc_strobe(sdc_strobe),
++        .mcu_start(start), .mcu_dout(mcu_data),
++        .mcu_sys_din(sys_data), .mcu_hid_din(hid_data),
++        .mcu_osd_din(8'h00),    .mcu_sdc_din(sdc_data)
++    );
++
++    wire       sdc_int, hid_int;
++    wire [7:0] int_ack;
++    wire [7:0] joy0_console;
++    wire [5:0] mouse_unused;
++
++    hid hid_inst (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(hid_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(hid_data),
++        .db9_port(6'd0), .irq(hid_int), .iack(int_ack[1]),
++        .mouse(mouse_unused), .keyboard(keyboard),
++        .joystick0(joystick0), .joystick0_console(joy0_console),
++        .joystick1(joystick1)
++    );
++
++    sysctrl_msx #(.CONFIG_FILE(CONFIG_FILE)) sysctrl (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(sys_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(sys_data),
++        .int_out_n(spi_irqn),
++        .int_in({4'b0000, sdc_int, 1'b0, hid_int, 1'b0}), .int_ack(int_ack),
++        .leds(leds), .config_read(config_read),
++        .cfg_reset(cfg_reset), .cfg_volume(cfg_volume), .cfg_scan(cfg_scan),
++        .cfg_mapper(cfg_mapper), .cfg_mega(cfg_mega), .cfg_cart(cfg_cart)
++    );
++
++    // The card is shared: the Pico's file system and the core's disk image.
++    sd_card #(.CLK_DIV(SD_CLK_DIV), .SIMULATE(SD_SIMULATE)) card (
++        .rstn(!reset), .clk(clk),
++        .sdclk(sd_clk), .sdcmd(sd_cmd), .sddat(sd_dat),
++        .data_strobe(sdc_strobe), .data_start(start),
++        .data_in(mcu_data), .data_out(sdc_data),
++        .irq(sdc_int), .iack(int_ack[3]),
++        .image_size(sd_image_size), .image_mounted(sd_image_mounted),
++        .rstart(sd_rstart), .wstart(sd_wstart), .rsector(sd_rsector),
++        .rsrc(), .rbusy(sd_rbusy), .rdone(sd_rdone), .core_pending(sd_pending),
++        .inbyte(sd_inbyte), .outen(sd_outen), .outaddr(sd_outaddr),
++        .outbyte(sd_outbyte)
++    );
++endmodule
+diff --git a/fpga/src/megaram.v b/fpga/src/megaram.v
+index 1f69543..b8aa7a6 100644
+--- a/fpga/src/megaram.v
++++ b/fpga/src/megaram.v
+@@ -9,6 +9,11 @@ module megaram_scc(
+     input wire scc_wrt,
+     input wire [1:0] map_sel,
+     input wire map_linear,
++    input wire cart,                 // msx port: a cartridge file is loaded
++    input wire [2:0] kind,           // 1 Konami, 2 Konami SCC, 3 ASCII8, 4 ASCII16,
++                                     // 5 Super Lode Runner, 6 none (rtl/cart_loader.v)
++    input wire [7:0] mask,           // bank number mask, FFh without a cartridge
++    input wire bus_mreq_n,
+ 
+     output wire megaram_req,
+     output wire megaram_wrt,
+@@ -20,6 +25,16 @@ module megaram_scc(
+ 
+ 	//`default_nettype none
+ 
++    reg [7:0] megaram_reg0;
++    reg [7:0] megaram_reg1;
++    reg [7:0] megaram_reg2;
++    reg [7:0] megaram_reg3;
++    reg megaram_reg_H;
++    reg megaram_reg_L;
++    reg [7:0] megaram_mode_a;
++    reg [7:0] megaram_mode_b;
++    reg scc_on;                      // bank register 2 was last written with 3Fh
++
+     assign scc_sound_disable = megaram_mode_b[4];
+ 
+     //Mapped I/O port access on 7FFE-7FFFh / BFFE-BFFFh ... Write protect / SPC mode register
+@@ -30,7 +45,7 @@ module megaram_scc(
+ 
+     //Mapped I/O port access on 9800-9FFFh ... Wave memory
+     wire megaram_scc_a;
+-    assign megaram_scc_a = ( bus_addr[15:11] == 5'b10011 && megaram_mode_b[5] == 0 && megaram_reg2[5:0] == 6'b111111  ) ? 1 : 0;
++    assign megaram_scc_a = ( bus_addr[15:11] == 5'b10011 && megaram_mode_b[5] == 0 && scc_on == 1  ) ? 1 : 0;
+ 
+     //Mapped I/O port access on B800-BFFFh ... Wave memory
+     wire megaram_scc_b;
+@@ -50,7 +65,7 @@ module megaram_scc(
+                                     0;
+ 
+     //RAM request
+-    assign megaram_req = ( megaram_sel_memory == 1 ) ? scc_req : 0;
++    assign megaram_req = ( megaram_sel_memory == 1 && !(cart && kind == 3'd5 && bus_addr[15:14] != 2'b10) ) ? scc_req : 0;
+     assign megaram_wrt = ( megaram_req == 1 && scc_wrt == 1 ) ? 1 : 0;
+ 
+     assign megaram_addr =  (map_linear == 1) ? { 5'b00000, bus_addr} :
+@@ -59,60 +74,85 @@ module megaram_scc(
+                           (bus_addr [14:13] == 2'b00 ) ? { megaram_reg2, bus_addr[12:0] } :
+                                                          { megaram_reg3, bus_addr[12:0] };
+ 
+-    reg [7:0] megaram_reg0;
+-    reg [7:0] megaram_reg1;
+-    reg [7:0] megaram_reg2;
+-    reg [7:0] megaram_reg3;
+-    reg megaram_reg_H;
+-    reg megaram_reg_L;
+-    reg [7:0] megaram_mode_a;
+-    reg [7:0] megaram_mode_b;
++    wire is_konami = cart && kind == 3'd1;
++    wire is_none   = cart && (kind == 3'd5 || kind == 3'd6 || kind == 3'd0);
++    wire is_ascii8 = cart && kind == 3'd3;
++    wire is_ascii16 = cart && kind == 3'd4;
++    wire is_slr    = cart && kind == 3'd5;
++    wire [7:0] bank = cpu_dout & mask;
++    wire [7:0] bank16 = (cart ? { cpu_dout[6:0], 1'b0 } : { cpu_dout[7], cpu_dout[5:0], 1'b0 }) & mask;
++    wire [7:0] bank16h = (cart ? { cpu_dout[6:0], 1'b1 } : { cpu_dout[7], cpu_dout[5:0], 1'b1 }) & mask;
++    // the registers at reset, as each cartridge type starts
++    wire [7:0] init0 = is_slr ? (8'd2 & mask) : 8'd0;
++    wire [7:0] init1 = (is_ascii8 ? 8'd0 : is_slr ? 8'd3 : 8'd1) & mask;
++    wire [7:0] init2 = ((is_ascii8 || is_ascii16 || is_slr) ? 8'd0 : 8'd2) & mask;
++    wire [7:0] init3 = (is_ascii8 ? 8'd0 : (is_ascii16 || is_slr) ? 8'd1 : 8'd3) & mask;
++    // Super Lode Runner: a write to address 0, in whatever slot, selects 16 KB at 8000h
++    reg slr_zero;
++    always @( posedge clk_27m ) slr_zero <= is_slr && bus_addr == 16'h0000;
++    wire slr_wr = slr_zero && bus_mreq_n == 0 && bus_wr_n == 0;
+ 
+     always @( posedge clk_27m ) begin
+         if (bus_reset_n == 0) begin
+-            megaram_reg0	<= 8'h00;
+-            megaram_reg1	<= 8'h01;
+-            megaram_reg2	<= 8'h02;
+-            megaram_reg3	<= 8'h03;
++            megaram_reg0	<= init0;
++            megaram_reg1	<= init1;
++            megaram_reg2	<= init2;
++            megaram_reg3	<= init3;
++            scc_on          <= 1'b0;
+             megaram_mode_a  <= 8'h00;
+             megaram_mode_b  <= 8'h00;
+         end
++        else if (slr_wr == 1) begin
++            megaram_reg2 <= bank16;
++            megaram_reg3 <= bank16h;
++        end
+         else if (scc_wrt == 1) begin
+-            if (map_sel[0] == 0) begin
++            if (is_konami) begin
++                case (bus_addr[15:13])
++                    3'b011: megaram_reg1 <= bank;
++                    3'b100: megaram_reg2 <= bank;
++                    3'b101: megaram_reg3 <= bank;
++                    default: ;
++                endcase
++            end
++            else if (is_none) begin
++            end
++            else if (map_sel[0] == 0) begin
+                 case (bus_addr[15:11])
+                     //Mapped I/O port access on 5000-57FFh ... Bank register write
+                     5'b01010: begin
+                         if (megaram_mode_a[6] == 0 && megaram_mode_a[4] == 0 && megaram_mode_b[4] == 0 ) begin
+-                            megaram_reg0 <= cpu_dout;
++                            megaram_reg0 <= bank;
+                         end
+                     end
+                     //Mapped I/O port access on 7000-77FFh ... Bank register write
+                     5'b01110: begin
+                         if (megaram_mode_a[6] == 0 && megaram_mode_a[4] == 0 && megaram_mode_b[4] == 0 ) begin
+-                            megaram_reg1 <= cpu_dout;
++                            megaram_reg1 <= bank;
+                         end
+                     end
+                     //Mapped I/O port access on 9000-97FFh ... Bank register write
+                     5'b10010: begin
+                         if (megaram_mode_b[4] == 0 ) begin
+-                            megaram_reg2 <= cpu_dout;
++                            megaram_reg2 <= bank;
++                            scc_on <= cpu_dout[5:0] == 6'h3f;
+                         end
+                     end
+                     //Mapped I/O port access on B000-B7FFh ... Bank register write
+                     5'b10110: begin
+                         if (megaram_mode_a[6] == 0 && megaram_mode_a[4] == 0 && megaram_mode_b[4] == 0 ) begin
+-                            megaram_reg3 <= cpu_dout;
++                            megaram_reg3 <= bank;
+                         end
+                     end
+                     //Mapped I/O port access on 7FFE-7FFFh ... Register write
+                     5'b01111: begin
+-                        if ( megaram_3fe == 1 && megaram_mode_b[5:4] == 2'b00 ) begin
++                        if ( !cart && megaram_3fe == 1 && megaram_mode_b[5:4] == 2'b00 ) begin
+                             megaram_mode_a <= cpu_dout;
+                         end
+                     end
+                     //Mapped I/O port access on BFFE-BFFFh ... Register write
+                     5'b10111: begin
+-                        if ( megaram_3fe == 1 && megaram_mode_a[6] == 0 && megaram_mode_a[4] == 0 ) begin
++                        if ( !cart && megaram_3fe == 1 && megaram_mode_a[6] == 0 && megaram_mode_a[4] == 0 ) begin
+                             megaram_mode_b <= cpu_dout;
+                         end
+                     end
+@@ -124,34 +164,34 @@ module megaram_scc(
+                     4'b0110: begin
+                         //ASC8K / 6000-67FFh
+                         if (map_sel[1] == 0 && bus_addr[11] == 0) begin
+-                            megaram_reg0 <= cpu_dout;
++                            megaram_reg0 <= bank;
+                         end
+                         //ASC8K / 6800-6FFFh
+                         else if (map_sel[1] == 0 && bus_addr[11] == 1) begin
+-                            megaram_reg1 <= cpu_dout;
++                            megaram_reg1 <= bank;
+                         end
+                         //ASC16K / 6000-67FFh
+                         else if (bus_addr[11] == 0) begin
+                             megaram_reg_L <= cpu_dout[6];
+-                            megaram_reg0 <= { cpu_dout[7], cpu_dout[5:0], 1'b0 };
+-                            megaram_reg1 <= { cpu_dout[7], cpu_dout[5:0], 1'b1 };
++                            megaram_reg0 <= bank16;
++                            megaram_reg1 <= bank16h;
+                         end
+                     end
+                     //Mapped I/O port access on 7000-7FFFh ... Bank register write
+                     4'b0111: begin
+                         //ASC8K / 7000-77FFh
+                         if (map_sel[1] == 0 && bus_addr[11] == 0) begin
+-                            megaram_reg2 <= cpu_dout;
++                            megaram_reg2 <= bank;
+                         end
+                         //ASC8K / 7800-7FFFh
+                         else if (map_sel[1] == 0 && bus_addr[11] == 1) begin
+-                            megaram_reg3 <= cpu_dout;
++                            megaram_reg3 <= bank;
+                         end
+                         //ASC16K / 7000-77FFh
+                         else if (bus_addr[11] == 0) begin
+                             megaram_reg_H <= cpu_dout[6];
+-                            megaram_reg2 <= { cpu_dout[7], cpu_dout[5:0], 1'b0 };
+-                            megaram_reg3 <= { cpu_dout[7], cpu_dout[5:0], 1'b1 };
++                            megaram_reg2 <= bank16;
++                            megaram_reg3 <= bank16h;
+                         end
+                     end
+                 endcase
+diff --git a/fpga/src/memory.v b/fpga/src/memory.v
+index 5245672..5f95a8f 100644
+--- a/fpga/src/memory.v
++++ b/fpga/src/memory.v
+@@ -38,7 +38,23 @@ module memory_ctrl (
+ 
+ 	//`default_nettype none
+ 	
+-    assign O_sdram_clk = clk_108m;
++    // msx port: the chip's clock is clk_108m inverted (D0 goes out while the clock is
++    // high, D1 while it is low): the chip samples half a cycle after the edge that
++    // launches command, address and data, which leave through the same kind of cell.
++    ODDR sdram_clk_oddr (
++        .Q0  (O_sdram_clk),
++        .Q1  (),
++        .D0  (1'b0),
++        .D1  (1'b1),
++        .TX  (1'b0),
++        .CLK (clk_108m)
++    );
++    // one output and one enable register per data pin (kept apart, so that each sits in
++    // its I/O cell); dq_oen = 1 means not driving. dq_in: the only read sample.
++    reg [31:0] dq_out /* synthesis syn_preserve = 1 */;
++    reg [31:0] dq_oen /* synthesis syn_preserve = 1 */;
++    reg [31:0] dq_in  /* synthesis syn_preserve = 1 */;
++    always @ (posedge clk_108m) dq_in <= IO_sdram_dq;
+     assign O_sdram_cke = 1;
+     assign O_sdram_cs_n = SdrCmd[3];
+     assign O_sdram_ras_n = SdrCmd[2];
+@@ -53,7 +69,12 @@ module memory_ctrl (
+     assign O_sdram_ba[0] = SdrBa[0];
+ 
+     assign O_sdram_addr = SdrAdr;
+-    assign IO_sdram_dq = SdrDat;
++    genvar dqi;
++    generate
++        for (dqi = 0; dqi < 32; dqi = dqi + 1) begin : dq_pad
++            assign IO_sdram_dq[dqi] = dq_oen[dqi] ? 1'bz : dq_out[dqi];
++        end
++    endgenerate
+ 
+ 
+ `ifndef SDRAM_32
+@@ -144,7 +165,6 @@ module memory_ctrl (
+     reg  SdrHUdq;
+     reg  SdrHLdq;
+     reg  [10:0] SdrAdr = 0;
+-    reg  [31:0] SdrDat;
+     reg  [1:0] SdrSize = 2'b11;
+ 
+     localparam [3:0] SdrCmd_de = 4'b1111;            //-- deselect
+@@ -273,21 +293,23 @@ module memory_ctrl (
+                         SdrCmd <= SdrCmd_wr;            //-- "101"(cpu write) / "111"(vdp write)
+                     end
+                 end
++                else begin
++                    SdrCmd <= SdrCmd_xx;                 // msx port: was "keep" (the NOP of 001)
++                end
+             3'b011:
+                 SdrCmd <= SdrCmd_xx;
+-            default: ;
+-                //null;
++            default:
++                SdrCmd <= SdrCmd_xx;                     // msx port: was "keep" (the NOP of 011)
+         endcase
+     end
+ 
+     always @ ( posedge clk_108m ) begin
++        // msx port: masked unless the column cycle of an access says otherwise (was: kept)
++        SdrUdq <= 1;
++        SdrLdq <= 1;
++        SdrHUdq <= 1;
++        SdrHLdq <= 1;
+         case (ff_sdr_seq)
+-            3'b000: begin
+-                SdrUdq <= 1;
+-                SdrLdq <= 1;
+-                SdrHUdq <= 1;
+-                SdrHLdq <= 1;
+-            end
+             3'b010: begin
+                 if( SdrSta[2] == 1 ) begin
+                     if( SdrSta[0] == 0 ) begin
+@@ -333,19 +355,12 @@ module memory_ctrl (
+                     end
+                 end
+             end
+-            3'b011: begin
+-                SdrUdq <= 1;
+-                SdrLdq <= 1;
+-                SdrHUdq <= 1;
+-                SdrHLdq <= 1;
+-            end
+             default: ; //null;
+         endcase
+     end
+ 
+     always @ ( posedge clk_108m ) begin
+-        case (ff_sdr_seq)
+-            3'b000: begin
++        if( ff_sdr_seq == 3'b000 ) begin             // msx port: was a case with hold
+                 if( SdrSta[2] == 0 ) begin                                       //-- set [command mode]
+                     //--           WBL=single TM=off CL=2 WT=0(seq) BL=1
+                     SdrAdr <= { 3'b010, 1'b0, 3'b010, 1'b0, 3'b000 };
+@@ -371,7 +386,7 @@ module memory_ctrl (
+                     end
+                 end
+             end
+-            3'b010: begin                                                                             //-- set [column address]
++        else begin                                                                                    //-- set [column address]
+                 SdrAdr[10:8] <= 3'b100;                                                            //-- A10=1 => enable auto precharge
+                 //-- when A10=1, SdrBa is ignored and all banks are selected
+                 //-- be careful not to assign SdrBa during auto precharge, otherwise it will cause instability
+@@ -391,32 +406,18 @@ module memory_ctrl (
+                 else begin
+                     SdrAdr[7:0] <= { 3'b000, vram_addr[15:11] };
+                 end
+-            end
+-            default: ; //null;
+-        endcase
++        end
+     end
+ 
++    // msx port: data and output enable registers (upstream: one tristate register, SdrDat).
++    // The pins are driven only in the cycle of the write command, as before.
+     always @ ( posedge clk_108m ) begin
+-        if( ff_sdr_seq == 3'b010 ) begin
+-            if( SdrSta[2] == 1 ) begin
+-                if( SdrSta[0] == 0 ) begin
+-                    SdrDat <= 32'bzzzz_zzzz_zzzz_zzzz_zzzz_zzzz_zzzz_zzzz;
+-                end
+-                else begin
+-                    /*if( RstSeq[4:3] != 2'b11 ) begin
+-                        SdrDat <= 32'hffff_ffff;
+-                    end
+-                    else*/ if( video_dlclk == 0 ) begin
+-                        SdrDat <= { mapper_din, mapper_din, mapper_din, mapper_din };                //-- "101"(cpu write)
+-                    end
+-                    else begin
+-                        SdrDat <= { vram_din, vram_din, vram_din, vram_din };          //-- "111"(vdp write)
+-                    end
+-                end
+-            end
++        dq_oen <= { 32{ ~( ff_sdr_seq == 3'b010 && SdrSta[2] == 1 && SdrSta[0] == 1 ) } };
++        if( video_dlclk == 0 ) begin
++            dq_out <= { mapper_din, mapper_din, mapper_din, mapper_din };   //-- "101"(cpu write)
+         end
+         else begin
+-            SdrDat <= 32'bzzzz_zzzz_zzzz_zzzz_zzzz_zzzz_zzzz_zzzz;
++            dq_out <= { vram_din, vram_din, vram_din, vram_din };           //-- "111"(vdp write)
+         end
+     end
+ 
+@@ -450,25 +451,31 @@ module memory_ctrl (
+ //        end
+ //    end
+ 
++    // msx port: both read latches take dq_in, the registered sample of the pads, once, at
++    // the end of ff_sdr_seq 6. dq_in then holds what the pads showed at the end of
++    // ff_sdr_seq 5: the second clk_108m edge after the one that follows the chip's READ
++    // edge (sim/sdram_timing.sh, msx.sdc). Upstream sampled the pads through fabric logic
++    // at the end of 5 and again at the end of 6, the second time after the chip had stopped
++    // driving; the CPU and the VDP get their value at the same edge as before.
+     always @ ( posedge clk_108m ) begin
+-        if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin
++        if( ff_sdr_seq_6 == 1 ) begin
+             if( SdrSta_4 == 1 ) begin                        //-- read cpu
+ `ifndef SDRAM_32
+                 if( sdram_addr[0] == 0 ) begin
+-                    RamDbi <= SdrDat[7:0];
++                    RamDbi <= dq_in[7:0];
+                 end
+                 else begin
+-                    RamDbi <= SdrDat[15:8];
++                    RamDbi <= dq_in[15:8];
+                 end
+ `else
+                 if( sdram_addr[1:0] == 2'b00 )
+-                    RamDbi <= SdrDat[7:0];
++                    RamDbi <= dq_in[7:0];
+                 else if( sdram_addr[1:0] == 2'b01 )
+-                    RamDbi <= SdrDat[15:8];
++                    RamDbi <= dq_in[15:8];
+                 else if( sdram_addr[1:0] == 2'b10 )
+-                    RamDbi <= SdrDat[23:16];
++                    RamDbi <= dq_in[23:16];
+                 else
+-                    RamDbi <= SdrDat[31:24];
++                    RamDbi <= dq_in[31:24];
+ `endif
+             end
+         end
+@@ -477,9 +484,9 @@ module memory_ctrl (
+ 
+     //-- Data read latch for VDP
+     always @ ( posedge clk_108m ) begin
+-            if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin
++            if( ff_sdr_seq_6 == 1 ) begin
+                 if( SdrSta == 3'b110 ) begin                        //-- read vdp
+-                    vram_dout <= { SdrDat[15:8], SdrDat[7:0] };
++                    vram_dout <= { dq_in[15:8], dq_in[7:0] };
+                 end
+             end
+     end
+diff --git a/fpga/src/sysctrl_msx.v b/fpga/src/sysctrl_msx.v
+new file mode 100644
+index 0000000..8cef03e
+--- /dev/null
++++ b/fpga/src/sysctrl_msx.v
+@@ -0,0 +1,128 @@
++// System control target (SPI target 0) of the MiSTle companion protocol for
++// the MSX core. Written for this project following the
++// command set in MiSTeryNano's sysctrl.v and the Pico's sysctrl.c, and grown
++// from loader/rtl/sysctrl_loader.v.
++//
++// Byte timing: a strobe delivers each byte after the target byte. The first has
++// data_in_start set and is the command. What is put in data_out on one strobe
++// is returned to the Pico during the following byte.
++module sysctrl_msx #(
++    parameter CONFIG_FILE  = "config.hex",
++    parameter CONFIG_BYTES = 1024
++) (
++    input  wire       clk,
++    input  wire       reset,
++
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++
++    output wire       int_out_n,      // to the Pico, low = something pending
++    input  wire [7:0] int_in,         // bit 3: SD card
++    output reg  [7:0] int_ack,
++
++    output reg  [1:0] leds,
++    output reg        config_read,    // the Pico has read the core's config
++
++    // settings from the on screen menu (ids are those of config.xml)
++    output reg        cfg_reset,      // R: hold the machine in reset
++    output reg  [1:0] cfg_volume,     // A: 0 mute, 1 25%, 2 50%, 3 100%
++    output reg        cfg_scan,       // L: scanlines
++    output reg  [1:0] cfg_mapper,     // P: slot of the 4 MB mapper: 0 = 3-0, 1 = slot 1, 2 = slot 2
++    output reg  [1:0] cfg_mega,       // G: slot of the 2 MB MegaRAM
++    output reg  [2:0] cfg_cart        // C: cartridge mapper, 0 = guess (rtl/cart_loader.v)
++);
++    localparam CMD_STATUS = 8'd0, CMD_LEDS = 8'd1, CMD_BUTTONS = 8'd3,
++               CMD_SET = 8'd4, CMD_IRQ_CTRL = 8'd5, CMD_IRQ_SRC = 8'd6,
++               CMD_CONFIG = 8'd8;
++
++    // The XML (gzip compressed) the Pico reads to learn the core's name and
++    // menu. Zero padded.
++    reg [7:0] config_rom [0:CONFIG_BYTES-1];
++    initial $readmemh(CONFIG_FILE, config_rom);
++
++    reg [$clog2(CONFIG_BYTES)-1:0] rom_addr;
++    reg [7:0] rom_data;
++    always @(posedge clk) rom_data <= config_rom[rom_addr];
++
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] id;
++    reg       coldboot;       // set until the Pico has seen this fresh core
++    reg       sys_int;
++
++    assign int_out_n = !(int_in != 8'h00 || sys_int);
++
++    always @(posedge clk) begin
++        if (reset) begin
++            command <= 8'hff;
++            state <= 4'd0;
++            id <= 8'h00;
++            data_out <= 8'h00;
++            int_ack <= 8'h00;
++            leds <= 2'b00;
++            coldboot <= 1'b1;
++            sys_int <= 1'b1;      // announce the power-on
++            config_read <= 1'b0;
++            rom_addr <= 0;
++            // defaults; the Pico sends the menu's values soon after start
++            cfg_reset <= 1'b1;
++            cfg_volume <= 2'd3;
++            cfg_scan <= 1'b0;
++            cfg_mapper <= 2'd0;
++            cfg_mega <= 2'd0;
++            cfg_cart <= 3'd0;
++        end else begin
++            int_ack <= 8'h00;
++            if (int_ack[0]) sys_int <= 1'b0;
++
++            if (data_in_strobe) begin
++                if (data_in_start) begin
++                    command <= data_in;
++                    state <= 4'd0;
++                    rom_addr <= 0;
++                    data_out <= 8'h00;
++                end else begin
++                    if (state != 4'd15) state <= state + 4'd1;
++                    data_out <= 8'h00;
++                    case (command)
++                        CMD_STATUS: begin
++                            // magic bytes, then core id 0 (generic core)
++                            if (state == 4'd0) data_out <= 8'h5c;
++                            if (state == 4'd1) data_out <= 8'h42;
++                        end
++                        CMD_LEDS:
++                            if (state == 4'd0) leds <= data_in[1:0];
++                        CMD_BUTTONS: ;                    // none wired: 0
++                        CMD_SET: begin
++                            if (state == 4'd0) id <= data_in;
++                            if (state == 4'd1) begin
++                                if (id == "R") cfg_reset <= data_in[1:0] != 2'd0;
++                                if (id == "A") cfg_volume <= data_in[1:0];
++                                if (id == "L") cfg_scan <= data_in[0];
++                                if (id == "P") cfg_mapper <= (data_in[1:0] == 2'd3) ? 2'd0 : data_in[1:0];
++                                if (id == "G") cfg_mega <= (data_in[1:0] == 2'd3) ? 2'd0 : data_in[1:0];
++                                if (id == "C") cfg_cart <= (data_in[2:0] == 3'd7) ? 3'd0 : data_in[2:0];
++                            end
++                        end
++                        CMD_IRQ_CTRL: begin
++                            if (state == 4'd0) int_ack <= data_in;
++                            data_out <= {int_in[7:1], sys_int};
++                        end
++                        CMD_IRQ_SRC: begin
++                            data_out <= {7'd0, coldboot};
++                            if (state == 4'd0) coldboot <= 1'b0;
++                        end
++                        CMD_CONFIG: begin
++                            data_out <= rom_data;
++                            rom_addr <= rom_addr + 1'b1;
++                            config_read <= 1'b1;
++                        end
++                        default: ;                        // ignored
++                    endcase
++                end
++            end
++        end
++    end
++endmodule
+diff --git a/fpga/src/usb/usb_keyboard_msx.vhd b/fpga/src/usb/usb_keyboard_msx.vhd
+index 9622477..257097e 100644
+--- a/fpga/src/usb/usb_keyboard_msx.vhd
++++ b/fpga/src/usb/usb_keyboard_msx.vhd
+@@ -85,11 +85,21 @@ BEGIN
+                 keys(6)(0) <= '0';
+             END IF;
+ 
+-            IF keyboard(104) = '1' THEN
+-                -- CTRL -> row 6, bit1
++            IF keyboard(104) = '1' OR keyboard(108) = '1' THEN
++                -- CTRL -> row 6, bit1 (left or right Ctrl, E0 / E4)
+                 keys(6)(1) <= '0';
+             END IF;
+ 
++            -- added for this port: upstream had no GRAPH and CODE keys at all
++            IF keyboard(106) = '1' THEN
++                -- left Alt (E2) -> GRAPH, row 6, bit2
++                keys(6)(2) <= '0';
++            END IF;
++            IF keyboard(110) = '1' THEN
++                -- right Alt (E6) -> CODE, row 6, bit4
++                keys(6)(4) <= '0';
++            END IF;
++
+             -----------------------------------------------------------------
+             -- Other keys – standard HID codes 0..99
+             -----------------------------------------------------------------
+diff --git a/fpga/tang20k.cst b/fpga/tang20k.cst
+index f645402..3a8a752 100644
+--- a/fpga/tang20k.cst
++++ b/fpga/tang20k.cst
+@@ -1,24 +1,23 @@
++// MSX2+ core: pins of every core here (loader/loader.cst), the SDRAM is inferred by name.
+ IO_LOC "ex_clk_27m" 4;
+ IO_PORT "ex_clk_27m" IO_TYPE=LVCMOS33;
+ 
+-IO_LOC "led[0]" 20;
+-IO_PORT "led[0]" IO_TYPE=LVCMOS33;
+-IO_LOC "led[1]" 19;
+-IO_PORT "led[1]" IO_TYPE=LVCMOS33;
+-IO_LOC "led[2]" 18;
+-IO_PORT "led[2]" IO_TYPE=LVCMOS33;
+-IO_LOC "led[3]" 17;
+-IO_PORT "led[3]" IO_TYPE=LVCMOS33;
+-IO_LOC "led[4]" 16;
+-IO_PORT "led[4]" IO_TYPE=LVCMOS33;
+-IO_LOC "led[5]" 15;
+-IO_PORT "led[5]" IO_TYPE=LVCMOS33;
+-
++IO_LOC "led[0]" 15;
++IO_LOC "led[1]" 16;
++IO_LOC "led[2]" 17;
++IO_LOC "led[3]" 18;
++IO_LOC "led[4]" 19;
++IO_LOC "led[5]" 20;
++IO_PORT "led[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "led[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "led[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "led[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "led[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "led[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+ 
++// board button S1 (reset)
+ IO_LOC "s1" 88;
+-IO_PORT "s1" IO_TYPE=LVCMOS33;
+-IO_LOC "s2" 87;
+-IO_PORT "s2" IO_TYPE=LVCMOS33;
++IO_PORT "s1" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+ 
+ //hdmi pins
+ IO_LOC "data_p[0]" 35,36;
+@@ -30,11 +29,7 @@ IO_PORT "data_p[2]" PULL_MODE=NONE DRIVE=4;
+ IO_LOC "clk_p" 33,34;
+ IO_PORT "clk_p" PULL_MODE=NONE DRIVE=4;
+ 
+-//uart
+-IO_LOC "uart_tx" 69; //48
+-IO_PORT "uart_tx"  IO_TYPE=LVCMOS33 DRIVE=4;
+-
+-//flash
++//flash (read only)
+ IO_LOC  "mspi_cs" 60;
+ IO_PORT "mspi_cs" IO_TYPE=LVCMOS33 DRIVE=4;
+ IO_LOC  "mspi_sclk" 59;
+@@ -46,38 +41,26 @@ IO_PORT "mspi_mosi" IO_TYPE=LVCMOS33 DRIVE=4;
+ 
+ //sd card
+ IO_LOC  "sd_sclk" 83;
+-IO_PORT "sd_sclk" IO_TYPE=LVCMOS33;
++IO_PORT "sd_sclk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+ IO_LOC  "sd_cmd" 82;
+-IO_PORT "sd_cmd" IO_TYPE=LVCMOS33;
+-IO_LOC  "sd_dat0" 84;
+-IO_PORT "sd_dat0" IO_TYPE=LVCMOS33;
+-IO_LOC  "sd_dat1" 85;
+-IO_PORT "sd_dat1" IO_TYPE=LVCMOS33;
+-IO_LOC  "sd_dat2" 80;
+-IO_PORT "sd_dat2" IO_TYPE=LVCMOS33;
+-IO_LOC  "sd_dat3" 81;
+-IO_PORT "sd_dat3" IO_TYPE=LVCMOS33;
+-
+-// connection to the external BL616/M0S
+-IO_LOC "m0s[0]" 42;
+-IO_PORT "m0s[0]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+-IO_LOC "m0s[1]" 41;
+-IO_PORT "m0s[1]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+-IO_LOC "m0s[2]" 56;
+-IO_PORT "m0s[2]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+-IO_LOC "m0s[3]" 54;
+-IO_PORT "m0s[3]" PULL_MODE=UP IO_TYPE=LVCMOS33;
+-IO_LOC "m0s[4]" 51;
+-IO_PORT "m0s[4]" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_PORT "sd_cmd" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
++IO_LOC  "sd_dat[0]" 84;
++IO_PORT "sd_dat[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
++IO_LOC  "sd_dat[1]" 85;
++IO_PORT "sd_dat[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
++IO_LOC  "sd_dat[2]" 80;
++IO_PORT "sd_dat[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
++IO_LOC  "sd_dat[3]" 81;
++IO_PORT "sd_dat[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+ 
+-// connections to the internal BL616 controller
+-IO_LOC "spi_csn" 86;
++// the Companion
++IO_LOC "spi_miso" 42;
++IO_PORT "spi_miso" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_mosi" 41;
++IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_csn" 56;
+ IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+-IO_LOC "spi_sclk" 13;
+-IO_PORT "spi_sclk" PULL_MODE=UP IO_TYPE=LVCMOS33;
+-IO_LOC "spi_dat" 76;
+-IO_PORT "spi_dat" PULL_MODE=UP IO_TYPE=LVCMOS33;
+-IO_LOC "spi_dir" 75;
+-IO_PORT "spi_dir" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
+-IO_LOC "spi_irqn" 48 // 69; // USB-C UART TX output
+-IO_PORT "spi_irqn" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
+\ No newline at end of file
++IO_LOC "spi_sck" 54;
++IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_irqn" 51;
++IO_PORT "spi_irqn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+diff --git a/fpga/tang20k.sdc b/fpga/tang20k.sdc
+index 4204335..48ec603 100644
+--- a/fpga/tang20k.sdc
++++ b/fpga/tang20k.sdc
+@@ -1,136 +1,98 @@
+-//Copyright (C)2014-2023 GOWIN Semiconductor Corporation.
+-//All rights reserved.
+-//File Title: Timing Constraints file
+-//GOWIN Version: 1.9.9 Beta-4
+-//Created Time: 2023-10-11 15:41:18
+-// create_clock -name clock_reset -period 277.778 -waveform {0 138.889} [get_nets {bus_reset_n}] -add
+-create_clock -name clock_audio -period 277.778 -waveform {0 138.889} [get_nets {vdp4/clk_audio}] -add
+-//create_clock -name clock_VideoDLClk -period 37.037 -waveform {0 18.518} [get_nets {VideoDLClk}] -add
+-//create_clock -name clock_3m6 -period 277.778 -waveform {0 138.889} [get_nets {bus_clk_3m6}] -add
+-//create_clock -name clock_27m -period 37.037 -waveform {0 18.518} [get_ports {ex_clk_27m}] -add
+-create_clock -name clock_27m -period 37.037 -waveform {0 18.518} [get_nets {clk_27m}] -add
+-create_generated_clock -name clock_54m -source [get_nets {clk_27m}] -master_clock clock_27m -multiply_by 2 [get_nets {clk_54m}] -add //[get_nets {clk_108m}] -add
+-create_generated_clock -name clock_108m -source [get_nets {clk_27m}] -master_clock clock_27m -multiply_by 4 [get_ports {O_sdram_clk}] -add //[get_nets {clk_108m}] -add
+-create_generated_clock -name clock_VideoDHClk -source [get_nets {clk_27m}] -master_clock clock_27m -divide_by 2 [get_nets {VideoDHClk}] -add
+-create_generated_clock -name clock_VideoDLClk -source [get_nets {clk_27m}] -master_clock clock_27m -divide_by 4 [get_nets {VideoDLClk}] -add
+-// set_clock_groups -asynchronous -group [get_clocks {clock_108m clock_54m clock_VideoDHClk clock_VideoDLClk clock_27m }] -group [get_clocks {clock_reset }] -group [get_clocks {clock_env_reset }] 
+-
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/?*?/D}] -setup -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/Regs/?*?/?*}] -setup -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/?*?/?*}] -setup -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/?*?/D}] -setup -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/?*?/CE}] -setup -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/?*?/CE}] -setup -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/Regs/RegsL_RegsL*/DI*}] -setup -end 2
+-//set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {cpu1/DI_Reg*/SET}] -setup -end 10
+-//set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {cpu1/DI_Reg*/RESET}] -setup -end 10
+-//set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/vram/u_sdram/?*?/D}] -setup -end 2
+-//set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {ppi_port*?/CE}] -setup -end 10
+-//set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/vram/?*?/D}] -setup -end 2
+-
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/?*?/D}] -hold -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/Regs/?*?/?*}] -hold -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/?*?/?*}] -hold -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/?*?/D}] -hold -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/?*?/CE}] -hold -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/?*?/CE}] -hold -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {cpu1/u0/Regs/RegsL_RegsL*/DI*}] -hold -end 2
+-//set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {cpu1/DI_Reg*/SET}] -hold -end 10
+-//set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/vram/u_sdram/?*?/D}] -hold -end 2
+-//set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {ppi_port*?/CE}] -hold -end 10
+-//set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/vram/?*?/D}] -hold -end 2
+-
+-
+-
+-//ENABLE_BIOS
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {bios1/mem*?/AD*}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {subrom1/mem*?/AD*}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {logo1/mem*?/AD*}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {exp_slot?*?/CE}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {bios1/mem*?/CE}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {bios1/mem*?/AD*}] -hold -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {subrom1/mem*?/AD*}] -hold -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {logo1/mem*?/AD*}] -hold -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {exp_slot?*?/CE}] -hold -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {bios1/mem*?/CE}] -hold -end 10
+-
+-
+-//ENABLE_MAPPER
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {mapper_reg*?/CE}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/mapper_dout*/D}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {mapper_reg*?/CE}] -hold -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/mapper_dout*/D}] -hold -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {SdrAdr_*/D}] -setup -end 2
+-
+-
+-//ENABLE_SOUND
+-    create_clock -name clock_env_reset -period 277.778 -waveform {0 138.889} [get_nets {psg1/env_reset}] -add
+-    set_false_path -from [get_clocks {clock_27m}] -to [get_pins {psg1/?*?/?*}]
+-    set_false_path -from [get_clocks {clock_54m}] -to [get_pins {psg1/?*?/?*}]
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {scc1/SccCh/?*?/?*}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {scc1/SccCh/wavemem/?*?/?*}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {scc1/?*?/?*}] -setup -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {scc1/SccCh/?*?/?*}] -hold -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {scc1/SccCh/wavemem/?*?/?*}] -hold -end 10
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {scc1/?*?/?*}] -hold -end 10
+-    set_false_path -from [get_clocks {clock_54m}] -to [get_pins {opll/?*?/?*?/CE}]
+-//    set_false_path -from [get_clocks {clock_108m}] -to [get_pins {opll/?*?/?*?/?*?/AD*}]
+-//    set_false_path -from [get_clocks {clock_108m}] -to [get_pins {opll/?*?/?*?/D*}]
+-//    set_false_path -from [get_clocks {clock_108m}] -to [get_pins {opll/?*?/?*?/SET}]
+-
+-
+-set_false_path -from [get_clocks {clock_108m}] -to [get_pins {rtc1/?*?/?*}]
+-set_false_path -from [get_clocks {clock_54m}] -to [get_pins {rtc1/?*?/?*}]
+-set_false_path -from [get_clocks {clock_54m}] -to [get_pins {rtc1/u_mem/?*?/?*}]
+-set_false_path -from [get_clocks {clock_54m}] -to [get_pins {ocm_ports/?*?/CE}]
+-set_false_path -from [get_clocks {clock_54m}] -to [get_pins {ocm_ports/?*?/D}]
+-// set_false_path -from [get_clocks {clock_54m}] -to [get_pins {debug1/?*?/?*?/D}]
+-// set_false_path -from [get_clocks {clock_54m}] -to [get_pins {debug1/?*?/?*?/CE}]
+-set_false_path -from [get_clocks {clock_27m}] -to [get_pins {vdp4/hdmi_ntsc/true_hdmi_output.packet_picker/audio_sample_word_transfer?*?/D}]
+-//set_false_path -from [get_clocks {clock_108m}] -to [get_pins {vdp4/u_v9958/U_SPRITE/SPRENDERPLANES*/CE}]
+-//set_false_path -from [get_clocks {clock_108m}] -to [get_pins {vdp4/u_v9958/U_SPRITE/FF_Y_TEST_LISTUP_ADDR_*/D}]
+-//set_false_path -from [get_clocks {clock_108m}] -to [get_pins {vdp4/u_v9958/U_SPRITE/FF_Y_TEST_LISTUP_ADDR_*/CE}]
+-
+-
+-//ENABLE_CONFIG
+-//    set_false_path -from [get_clocks {clock_108m}] -to [get_pins {config_?*/RESET}]
+-//    set_false_path -from [get_clocks {clock_108m}] -to [get_pins {config*/D}]
+-//    set_false_path -from [get_clocks {clock_108m}] -to [get_pins {config*/CE}]
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {config0_ff*?/D}] -setup -end 30
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {config0_ff*?/D}] -hold -end 30
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {config1_ff*?/CE}] -setup -end 30
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {config1_ff*?/CE}] -hold -end 30
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {config2_ff*?/CE}] -setup -end 20
+-//    set_multicycle_path -from [get_clocks {clock_108m}] -to [get_pins {config2_ff*?/CE}] -hold -end 20
+-
+-
+-//set_max_delay -from [get_clocks {clock_108m}] -to [get_pins {xffl_s0/D}] 9.6
+-//set_max_delay -from [get_clocks {clock_108m}] -to [get_pins {cpu_din_*/D}] 30.0
+-set_max_delay -from [get_clocks {clock_54m}] -to [get_pins {cpu_din_*/D}] 20.7
+-//set_max_delay -from [get_clocks {clock_27m}] -to [get_pins {SdrAdr_*/D}] 16.5
+-//set_max_delay -from [get_clocks {clock_27m}] -to [get_pins {SdrBa_*/D}] 20.0
+-//set_max_delay -from [get_clocks {clock_27m}] -to [get_pins {SdrUdq_*/D}] 20.0
+-//set_max_delay -from [get_clocks {clock_27m}] -to [get_pins {SdrLdq_*/D}] 20.0
+-//set_max_delay -from [get_clocks {clock_27m}] -to [get_pins {RamDbi_*/D}] 16.5
+-//set_max_delay -from [get_clocks {clock_27m}] -to [get_pins {VrmDbi2_*/D}] 16.5
+-//set_max_delay -from [get_clocks {clock_27m}] -to [get_pins {VrmDbi2_*/Q}] 16.5
+-set_max_delay -from [get_pins {mem1/vram_dout_*/Q}] -to [get_clocks {clock_27m}] 10.5
+-//set_max_delay -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/enable_read_seq*/D}] 11.0
+-//set_max_delay -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/enable_write_seq*/D}] 11.0
+-//set_max_delay -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/vram/u_sdram/FF_SDRAM_A*/D}] 12.0
+-//set_max_delay -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/vram/u_sdram/FF_SDRAM_BA*/D}] 12.0
+-//set_max_delay -from [get_clocks {clock_108m}] -to [get_pins {memory_ctrl/vram/u_sdram/FF_SDRAM_DQM*/D}] 12.0
+-
+-//set_false_path -from [get_clocks {clock_108m}] -to [get_pins {debug/?*?/CE}]
+-//set_false_path -from [get_clocks {clock_27m}] -to [get_pins {debug/?*?/CE}]
+-//set_false_path -from [get_clocks {clock_108m}] -to [get_pins {debug/?*?/D}]
+-//set_false_path -from [get_clocks {clock_27m}] -to [get_pins {debug/?*?/D}]
+-
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {ff_sd_cd_*/D}] -setup -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {ff_sd_cd_*/D}] -hold -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {ff_sd_sector_*/CE}] -setup -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {ff_sd_sector_*/CE}] -hold -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {ff_sd_cd_*/CE}] -setup -end 2
+-set_multicycle_path -from [get_clocks {clock_54m}] -to [get_pins {ff_sd_cd_*/CE}] -hold -end 2
+-
+-report_timing -setup -max_paths 400 -max_common_paths 1
+\ No newline at end of file
++// Timing constraints of the MSX2+ core, rewritten for this port (upstream's file is
++// upstream/fpga/tang20k.sdc). One statement per line: Gowin's SDC reader does not join
++// lines ending in a backslash.
++//
++// Upstream's file had some forty false paths, multicycle paths and maximum delays, most
++// of them over synchronous logic (for example "false" from clock_27m to the PSG, which is
++// itself clocked by clk_27m). All of them are removed. What is left: the clock tree as
++// built, the two asynchronous clocks, the SDRAM pins, and TWO exceptions, argued below.
++
++// ---- clock tree: one PLL (108 MHz) and the two clock dividers behind it
++create_clock -name clk_in -period 37.037 -waveform {0 18.518} [get_ports {ex_clk_27m}]
++create_generated_clock -name clock_108m -source [get_ports {ex_clk_27m}] -master_clock clk_in -multiply_by 4 [get_pins {clk_main/rpll_inst/CLKOUT}]
++create_generated_clock -name clock_27m -source [get_pins {clk_main/rpll_inst/CLKOUT}] -master_clock clock_108m -divide_by 4 [get_pins {div4/clkdiv_inst/CLKOUT}]
++create_generated_clock -name clock_54m -source [get_pins {clk_main/rpll_inst/CLKOUT}] -master_clock clock_108m -divide_by 2 [get_pins {div2/clkdiv_inst/CLKOUT}]
++// HDMI bit clock (second PLL, fed by clk_27m)
++create_generated_clock -name clock_135m -source [get_pins {div4/clkdiv_inst/CLKOUT}] -master_clock clock_27m -multiply_by 5 [get_pins {vdp4/clk_135_inst/rpll_inst/CLKOUT}]
++
++// ---- the two clocks that are not part of that tree
++// HDMI audio: 44.1 kHz, made by rtl/clockdiv.v from clk_27m and used as a clock by the
++// HDMI audio packet logic only.
++create_clock -name clock_audio -period 22666.667 -waveform {0 11333.333} [get_nets {vdp4/clk_audio}]
++// the SPI clock from the system controller (20 MHz)
++create_clock -name clk_spi -period 50 -waveform {0 25} [get_ports {spi_sck}]
++
++// ---- SDRAM
++// The chip's clock is clk_108m inverted by the pin's output DDR cell (rtl/memory.v), so
++// its rising edge is half a cycle after the edge that launches command, address, mask and
++// data, and it leaves the FPGA through the same kind of cell as they do. Gowin takes the
++// clock at the port as ideal and does not add the way from the PLL through the cell to the
++// pad, so that delay is written into the input and output delays: it is what Gowin reports
++// in this design for a register in an I/O cell to its pad, the same kind of path,
++// 6.19 ns slow and 3.90 ns fast from the PLL output. The same figures as ../pce.
++//
++// Memory times: Etron EM638325 data sheet Rev. 3.2, table 16, CAS latency 2, the slower
++// of grades -6 and -7: tAC 6.5, tOH 2.5, tIS 1.5, tIH 1.0 ns (which die is in the package
++// is not documented). NOT covered by these constraints: that data sheet's shortest clock
++// period at CAS latency 2 is longer than the 9.26 ns used here. Upstream runs the memory
++// this way, and CAS latency 3 does not fit the video chip's access cycle (README).
++create_generated_clock -name clk_sdram -source [get_pins {clk_main/rpll_inst/CLKOUT}] -master_clock clock_108m -phase 180 [get_ports {O_sdram_clk}]
++
++// Asynchronous groups. clk_spi meets the system only through mcu_spi's synchronisers.
++// clock_audio: from it to clk_27m go two toggle bits through two-register synchronisers
++// (packet_picker.sv, audio_clock_regeneration_packet.sv) and the sample words, which
++// clk_27m reads only after it has seen the toggle; into it go only the sample words, and
++// rtl/v9958_top.v now changes those at the falling edge of the audio clock, 11 us away
++// from the rising edge that takes them (upstream changed them on every clk_27m cycle).
++set_clock_groups -asynchronous -group [get_clocks {clk_spi}] -group [get_clocks {clock_audio}] -group [get_clocks {clk_in clock_27m clock_54m clock_108m clock_135m clk_sdram}]
++
++// in: tAC + 6.19 and tOH + 3.90
++set_input_delay -clock clk_sdram -max 12.69 [get_ports {IO_sdram_dq[*]}]
++set_input_delay -clock clk_sdram -min 6.40 [get_ports {IO_sdram_dq[*]}]
++// out: tIS - 6.19 and -(tIH + 3.90)
++set_output_delay -clock clk_sdram -max -4.69 [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_dqm[*] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n O_sdram_cke IO_sdram_dq[*]}]
++set_output_delay -clock clk_sdram -min -4.90 [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_dqm[*] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n O_sdram_cke IO_sdram_dq[*]}]
++
++// TIMING EXCEPTION 1 of 2: SDRAM read data is taken on the SECOND clk_108m edge after the
++// chip edge that drives it. READ is registered at a clk_108m edge e3; the chip takes it
++// half a cycle later; with CAS latency 2 it drives the word after its next edge (e4 + half
++// a cycle) and holds it until tOH after the one after. That word reaches the input
++// register between e5 + 8 ns and e6 + 0.8 ns across the corners, so the edge that counts
++// is e6, not e5. The register samples every edge and the controller uses the sample of e6
++// (rtl/memory.v; sim/sdram_timing.sh fails the edges before and after). With only the
++// setup line the hold check is the wanted one: what the next chip edge does to the bus
++// must not reach the register before e6. No hold exception.
++set_multicycle_path -setup -end 2 -from [get_ports {IO_sdram_dq[*]}] -to [get_clocks {clock_108m}]
++
++// TIMING EXCEPTION 2 of 2: paths that start AND end inside the Z80 (cpu1).
++// clk_54m runs the Z80, but every register in it, on either edge, is enabled only by
++// clk_enable_3m6_54 (rising edge) or clk_falling_3m6_54 (falling edge): G80A/g80a.vhd
++// gates each of its processes with one of the two, t80.vhd and t80_reg.vhd gate every
++// process with CEN. The two come from the rising and the falling edge of clk_3m6, a
++// flip-flop that toggles every 15 cycles of clk_108m (rtl/msx_top.v, div30_cnt), so two
++// enabled edges are never less than 7 clk_54m cycles apart (WAIT only removes some). Two
++// cycles are therefore far inside what the logic has. Gowin also turns part of the
++// instruction decoder into a ROM in block RAM that is read on every clk_54m edge, with the
++// instruction register as its address: its output settles one cycle after that register
++// changed, still at least five cycles before the next register that can take it.
++// NOT excepted, and timed in a single cycle (or half cycle): the two enables, DI, WAIT,
++// INT and reset into the Z80, and everything from the Z80 to the rest of the machine.
++set_multicycle_path -setup -end 2 -from [get_regs {cpu1/*_s*}] -to [get_regs {cpu1/*_s*}]
++set_multicycle_path -hold -end 1 -from [get_regs {cpu1/*_s*}] -to [get_regs {cpu1/*_s*}]
++set_multicycle_path -setup -end 2 -from [get_regs {cpu1/*_s*}] -to [get_pins {cpu1/u0/Regs/?*?/?*}]
++set_multicycle_path -hold -end 1 -from [get_regs {cpu1/*_s*}] -to [get_pins {cpu1/u0/Regs/?*?/?*}]
++set_multicycle_path -setup -end 2 -from [get_pins {cpu1/u0/*/DO*}] -to [get_regs {cpu1/*_s*}]
++set_multicycle_path -hold -end 1 -from [get_pins {cpu1/u0/*/DO*}] -to [get_regs {cpu1/*_s*}]
++set_multicycle_path -setup -end 2 -from [get_pins {cpu1/u0/*/DO*}] -to [get_pins {cpu1/u0/Regs/?*?/?*}]
++set_multicycle_path -hold -end 1 -from [get_pins {cpu1/u0/*/DO*}] -to [get_pins {cpu1/u0/Regs/?*?/?*}]
++
++// listed in the report: for tools/iocheck.py (each pin's registers in its I/O cell) and for
++// tools/check_exceptions.py (what the two exceptions really cover)
++report_timing -setup -max_paths 25 -max_common_paths 1
++report_timing -hold -max_paths 25 -max_common_paths 1
++report_timing -setup -to [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_dqm[*] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n O_sdram_cke IO_sdram_dq[*]}] -max_paths 60 -max_common_paths 1
++report_timing -hold -to [get_ports {O_sdram_addr[*] O_sdram_ba[*] O_sdram_dqm[*] O_sdram_ras_n O_sdram_cas_n O_sdram_wen_n O_sdram_cke IO_sdram_dq[*]}] -max_paths 60 -max_common_paths 1
++report_timing -setup -from [get_regs {mem1/dq_oen*}] -max_paths 40 -max_common_paths 1
++report_timing -setup -from [get_ports {IO_sdram_dq[*]}] -max_paths 40 -max_common_paths 1
++report_timing -hold -from [get_ports {IO_sdram_dq[*]}] -max_paths 40 -max_common_paths 1
++report_exceptions -setup -max_paths 200 -max_common_paths 1
+diff --git a/fpga/tn_vdp_v3_v9958/src/clockdiv.v b/fpga/tn_vdp_v3_v9958/src/clockdiv.v
+index b98668d..8e1c7d8 100644
+--- a/fpga/tn_vdp_v3_v9958/src/clockdiv.v
++++ b/fpga/tn_vdp_v3_v9958/src/clockdiv.v
+@@ -29,7 +29,8 @@ parameter int PRECISION_BITS = 16
+ )
+ (
+     input clk_src,
+-    output clk_div
++    output clk_div,
++    output clk_fall          // msx port: high for one clk_src cycle just before clk_div falls
+ );
+ 
+ localparam int  CLK_HALF = $floor(CLK_SRC / CLK_DIV / 2.0);
+@@ -41,15 +42,20 @@ logic [$clog2(CLK_END-1):0] cdiv = 1;
+ logic [PRECISION_BITS:0] sdiff = 0;
+ logic clk_skew = 0;
+ logic clkd;
++logic clk_out;               // msx port: the register that drives the clock leaving here
++logic fall_r;
+ 
+ always_ff@(posedge clk_src)
+ begin
++    clk_out <= clkd;
++    fall_r <= 1'b0;
+     
+     if (sdiff[PRECISION_BITS-1] == 0)
+         if (cdiv != CLK_HALF-1 && cdiv != CLK_END-1) 
+             cdiv++;
+         else begin 
+-            clkd <= ~clkd; 
++            clkd <= ~clkd;
++            fall_r <= clkd; 
+             if (cdiv == CLK_END-1) begin
+                 sdiff = sdiff + SKW_TICKS;
+                 cdiv = 0;
+@@ -61,7 +67,8 @@ begin
+ 
+ end
+ 
+-assign clk_div = clkd;
++assign clk_div = clk_out;
++assign clk_fall = fall_r;
+ 
+ 
+ endmodule
+diff --git a/fpga/tn_vdp_v3_v9958/src/v9958_top.v b/fpga/tn_vdp_v3_v9958/src/v9958_top.v
+index dfb9009..c797566 100644
+--- a/fpga/tn_vdp_v3_v9958/src/v9958_top.v
++++ b/fpga/tn_vdp_v3_v9958/src/v9958_top.v
+@@ -48,7 +48,13 @@ module v9958_top(
+     output [7:0] VrmDbo,
+ 
+     output VideoDHClk,
+-    output VideoDLClk
++    output VideoDLClk,
++
++    // the Companion's overlay bytes (same clock as clk)
++    input        osd_strobe,
++    input        osd_start,
++    input  [7:0] osd_data,
++    output       osd_status
+     
+     // SDRAM
+ //    output O_sdram_clk,
+@@ -342,9 +348,26 @@ module v9958_top(
+     wire [7:0] dvi_g;
+     wire [7:0] dvi_b;
+ 
+-    assign dvi_r = (scanlin && cy[0]) ? { 1'b0, VideoR,   1'b0 } : {VideoR,   2'b0 };
+-    assign dvi_g = (scanlin && cy[0]) ? { 1'b0, VideoG,   1'b0 } : {VideoG,   2'b0 };
+-    assign dvi_b = (scanlin && cy[0]) ? { 1'b0, VideoB,   1'b0 } : {VideoB,   2'b0 };
++    // The overlay centres itself on the two sync pulses it is given: they are
++    // placed so that its window lands in the middle of the 720 x 480 (576)
++    // picture (frame 858 x 525, PAL 864 x 625; the picture starts at cx = cy = 0).
++    wire [10:0] osd_fw = pal_mode ? 11'd864 : 11'd858;
++    wire [9:0]  osd_fh = pal_mode ? 10'd625 : 10'd525;
++    wire [10:0] osd_hs0 = (osd_fw >> 1) + 11'd360;
++    wire [9:0]  osd_vs0 = (osd_fh >> 1) + (pal_mode ? 10'd288 : 10'd240);
++    wire osd_hs = (cx >= osd_hs0) && (cx < osd_hs0 + 11'd40);
++    wire osd_vs = !((cy >= osd_vs0) && (cy < osd_vs0 + 10'd5));
++    wire [5:0] osd_r, osd_g, osd_b;
++    osd_u8g2 osd (
++        .clk(clk_w), .reset(reset_w),
++        .data_in_strobe(osd_strobe), .data_in_start(osd_start), .data_in(osd_data),
++        .hs(osd_hs), .vs(osd_vs),
++        .r_in(VideoR), .g_in(VideoG), .b_in(VideoB),
++        .r_out(osd_r), .g_out(osd_g), .b_out(osd_b), .osd_status(osd_status)
++    );
++    assign dvi_r = (scanlin && cy[0]) ? { 1'b0, osd_r,   1'b0 } : {osd_r,   2'b0 };
++    assign dvi_g = (scanlin && cy[0]) ? { 1'b0, osd_g,   1'b0 } : {osd_g,   2'b0 };
++    assign dvi_b = (scanlin && cy[0]) ? { 1'b0, osd_b,   1'b0 } : {osd_b,   2'b0 };
+ 
+ 
+ ///////////
+@@ -417,13 +440,15 @@ module v9958_top(
+     localparam NUM_CHANNELS = 3;
+ 
+     wire clk_audio;
++    wire clk_audio_fall;
+     CLOCK_DIV #(
+         .CLK_SRC(27),
+         .CLK_DIV(0.044100),
+         .PRECISION_BITS(16)
+     ) audioclkd (
+         .clk_src(clk_w),
+-        .clk_div(clk_audio)
++        .clk_div(clk_audio),
++        .clk_fall(clk_audio_fall)
+     );
+     BUFG clk_audio_bufg_inst(
+     .O(clk_audio_w),
+@@ -437,9 +462,11 @@ module v9958_top(
+     reg [15:0] audio_sample_word [1:0], audio_sample_word0 [1:0];
+     always @(posedge clk_w) begin       // crossing clock domain
+         audio_sample_word0[0] <= sample_w;
+-        audio_sample_word[0] <= audio_sample_word0[0];
+         audio_sample_word0[1] <= sample_w;
+-        audio_sample_word[1] <= audio_sample_word0[1];
++        if (clk_audio_fall) begin       // msx port: held still around the rising edge (msx.sdc)
++            audio_sample_word[0] <= audio_sample_word0[0];
++            audio_sample_word[1] <= audio_sample_word0[1];
++        end
+     end
+     wire [15:0] audio_sample_word_w [1:0];
+     assign audio_sample_word_w = audio_sample_word;
+@@ -504,7 +531,7 @@ module v9958_top(
+ 
+     assign tmds_internal = pal_mode ? tmds_pal : tmds_ntsc;
+     
+-    serializer #(.NUM_CHANNELS(NUM_CHANNELS), .VIDEO_RATE(0)) serializer(.clk_pixel(clk_w), .clk_pixel_x5(clk_135_w), .reset(reset_w),
++    serializer #(.NUM_CHANNELS(NUM_CHANNELS), .VIDEO_RATE(0)) serializer(.clk_pixel(clk_w), .clk_pixel_x5(clk_135_w), .reset(~clk_135_lock_w),
+     .tmds_internal(tmds_internal), .tmds(tmds) ); 
+ 
+     // Gowin LVDS output buffer
+diff --git a/fpga/top.v b/fpga/top.v
+index 0a6dba5..c671622 100644
+--- a/fpga/top.v
++++ b/fpga/top.v
+@@ -14,37 +14,14 @@ module top
+     parameter SD_SLOT = 3 // 3
+ )(
+     input wire ex_clk_27m,
+-    input wire s1,
+-    input wire s2,
++    input wire s1,                  // board button: reset
+ 
+-    // input wire ex_bus_wait_n,
+-    // input wire ex_bus_int_n,
+-    // input wire ex_bus_reset_n,
+-    // input wire ex_bus_clk_3m6,
+-
+-    // inout wire [7:0] ex_bus_data,
+-    
+-	// interface to external FPGA companion - USB KEYBOARD and gamepads
+-	inout wire [4:0]	m0s,
+-
+-    //connection is used with a M0S Dock
+-	input wire	spi_sclk,
+-	input wire	spi_csn,
+-	output wire	spi_dir,
+-	input wire	spi_dat,
+-	output wire	spi_irqn,
+-
+-    // output wire [1:0] ex_msel,
+-    // output wire ex_bus_m1_n,
+-    // output wire ex_bus_rfsh_n,
+-    // output wire ex_bus_mreq_n,
+-    // output wire ex_bus_iorq_n,
+-    // output wire ex_bus_rd_n,
+-    // output wire ex_bus_wr_n,
+-
+-    // output wire ex_bus_data_reverse_n,
+-    //output wire ex_bus_data_reverse,
+-    // output wire [7:0] ex_bus_mp,
++    // the Companion (Pico), same pins as every core here
++    input  wire spi_csn,
++    input  wire spi_sck,
++    input  wire spi_mosi,
++    output wire spi_miso,
++    output wire spi_irqn,
+ 
+     //hdmi out
+     output wire [2:0] data_p,
+@@ -52,7 +29,7 @@ module top
+     output wire clk_p,
+     output wire clk_n,
+ 
+-    // flash
++    // flash (read only: the Nextor disk ROM)
+     output wire mspi_cs,
+     output wire mspi_sclk,
+     inout wire mspi_miso,
+@@ -60,18 +37,10 @@ module top
+ 
+     // MicroSD
+     output wire sd_sclk,
+-    inout wire sd_cmd,      // MOSI
+-    inout  wire sd_dat0,     // MISO
+-    output wire sd_dat1,     // 1
+-    output wire sd_dat2,     // 1
+-    output wire sd_dat3,     // 1
+-
+-    //uart
+-    //output wire uart_tx,
+-    output wire uart_tx,
+-
++    inout wire sd_cmd,
++    inout wire [3:0] sd_dat,
+ 
+-    output reg [5:0] led, 
++    output wire [5:0] led,          // active low
+ 
+     // Magic ports for SDRAM to be inferred
+     output wire O_sdram_clk,
+@@ -84,11 +53,49 @@ module top
+     output wire [10:0] O_sdram_addr, // 11 bit multiplexed address bus
+     output wire [1:0] O_sdram_ba, // two banks
+     output wire [3:0] O_sdram_dqm // 32/4
+-
+-    //output wire SLTSL3
+-
+ );
+ 
++// ---- declared first, so that Gowin cannot drop them (WARN EX3638) ----
++wire [127:0] keyboard;
++wire [7:0]   joystick0, joystick1;
++wire         cfg_reset;
++wire [1:0]   cfg_volume, cfg_mapper, cfg_mega;
++wire [2:0]   cfg_cart;               // the menu's cartridge mapper, 0 = guess
++
++// cartridge loader (rtl/cart_loader.v): while it is busy the processor is held
++wire         ld_busy, ld_sd_rd, ld_wr, ld_rfsh;
++wire [12:0]  ld_sector;
++wire [8:0]   ld_baddr;
++wire [20:0]  ld_addr;
++wire [7:0]   ld_data;
++wire         cart_present;           // a cartridge is in the MegaRAM, in slot 1
++wire [2:0]   cart_kind;
++wire [7:0]   cart_mask;
++wire         cart_no_scc = cart_present && cart_kind != 3'd2;
++wire         cfg_scan;
++wire [1:0]   comp_leds;
++wire         osd_strobe, osd_start, osd_status;
++wire [7:0]   osd_data;
++wire [15:0]  audio_vol;
++wire [7:0]   sd_image_mounted_w;
++wire [63:0]  sd_image_size_w;
++wire         sd_pending_w;
++wire         comp_config_read;
++reg          cfg_machine_reset = 1'b1;   // R, or a changed slot setting
++reg          comp_reset = 1'b1;          // power-on only; never the machine's reset
++
++// EX3638: used before their declaration in the upstream file
++wire         ex_bus_clk_3m6;
++wire         vdp_int;
++reg  [15:0]  VrmDbi2;
++wire         megaram_req, megaram_wrt;
++wire [20:0]  megaram_addr;
++wire         config_enable_scanlines;
++reg          flash_wait_n;
++
++wire         clk_27m;
++wire         clock_locked;
++wire         ex_bus_reset_n;
+ initial begin
+ 
+ end
+@@ -101,10 +108,13 @@ wire [7:0] ex_bus_data;
+     wire ex_bus_wait_n  = 1'b1;
+     wire ex_bus_int_n   = 1'b1;
+ 
+-    wire clock_locked;
+ 
+-    wire ex_bus_reset_n;
+-    assign ex_bus_reset_n = ~s1 && clock_locked;
++    // registered: a timed, single-clock reset (the unregistered form was timed as a path from a
++    // falling 'clock' ex_bus_reset_n into the HDMI logic and failed by 6.6 ns)
++    reg ex_bus_reset_ff = 1'b0;
++    reg s1_ff = 1'b0;
++    always @(posedge clk_27m) begin s1_ff <= s1; ex_bus_reset_ff <= ~s1_ff && clock_locked && ~cfg_machine_reset; end
++    assign ex_bus_reset_n = ex_bus_reset_ff;
+ 
+     // 108 MHz / 30 = 3.6 MHz
+     reg [4:0] div30_cnt;
+@@ -131,7 +141,6 @@ wire [7:0] ex_bus_data;
+     assign clk_enable_27m = ( cnt_clk_enable_27m == 2'b00 ) ? 1: 0;
+     assign clk_enable_54m = ( cnt_clk_enable_27m[0] == 1 ) ? 1: 0;
+ 
+-    wire clk_27m;
+ //    BUFG buf1 (
+ //        .O(clk_27m),
+ //        .I(ex_clk_27m)
+@@ -261,7 +270,6 @@ wire [7:0] ex_bus_data;
+         end
+     end
+ 
+-    wire ex_bus_clk_3m6;
+     assign  ex_bus_clk_3m6 = clk_3m6_internal;
+ 
+ 
+@@ -525,6 +533,17 @@ wire [7:0] ex_bus_data;
+ //joystick
+ wire psg_req_r;
+ assign psg_req_r = (bus_addr[7:0] == 8'hA2 && bus_iorq_n == 0 && bus_m1_n == 1 && bus_rd_n == 0) ? 1 : 0;
++wire psg_addr_w = (bus_addr[7:0] == 8'hA0 && bus_iorq_n == 0 && bus_m1_n == 1 && bus_wr_n == 0);
++wire psg_data_w = (bus_addr[7:0] == 8'hA1 && bus_iorq_n == 0 && bus_m1_n == 1 && bus_wr_n == 0);
++reg [3:0] psg_reg_sel = 4'd0;
++reg       psg_sel_port2 = 1'b0;      // reg 15 bit 6: 0 = joystick port 1, 1 = port 2
++always @(posedge clk_54m) begin
++    if (psg_addr_w) psg_reg_sel <= cpu_dout[3:0];
++    if (psg_data_w && psg_reg_sel == 4'd15) psg_sel_port2 <= cpu_dout[6];
++end
++// pad bits: 0 right, 1 left, 2 down, 3 up, 4 A, 5 B. MSX: bit 0 up 1 down 2 left 3 right 4 trigger 1 5 trigger 2, active low
++wire [7:0] psg_joy_pad = osd_status ? 8'h00 : (psg_sel_port2 ? joystick1 : joystick0);
++wire [7:0] psg_joy_data = { 2'b11, ~psg_joy_pad[5], ~psg_joy_pad[4], ~psg_joy_pad[0], ~psg_joy_pad[1], ~psg_joy_pad[2], ~psg_joy_pad[3] };
+ 
+ 
+ //keyboard scan
+@@ -576,16 +595,32 @@ wire [7:0] mapper_read_data =
+                                mapper_reg_ff;
+ 
+ 
++    reg sel_mapper_port, sel_psg, sel_keys, sel_vdp, sel_mapper, sel_sd, sel_sram, sel_megaram;
++    reg sel_config, sel_swio, sel_rtc, sel_ppi;
++    always @ (posedge clk_54m) begin
++        sel_mapper_port <= mapper_port_read;
++        sel_psg <= psg_req_r;
++        sel_keys <= ppi_portb_req_r;
++        sel_vdp <= ~vdp_csr_n;
++        sel_mapper <= mapper_read;
++        sel_sd <= sd_busreq_w;
++        sel_sram <= sram_busreq_w;
++        sel_megaram <= megaram_req;
++        sel_config <= config_req == 1 && config_ok == 1;
++        sel_swio <= config_req == 1 && config_ok == 0;
++        sel_rtc <= rtc_req_r;
++        sel_ppi <= ppi_req_r;
++    end
+     always @ (posedge clk_54m) begin
+         cpu_din <= 
+-                (mapper_port_read==1) ? mapper_read_data :
+-                (psg_req_r == 1) ? 8'b11111111 :
+-                (ppi_portb_req_r == 1) ? keyboard_data :
++                (sel_mapper_port) ? mapper_read_data :
++                (sel_psg) ? psg_joy_data :
++                (sel_keys) ? keyboard_data :
+                 `ifdef ENABLE_V9958
+-                     ( vdp_csr_n == 0) ? vdp_dout :
++                     ( sel_vdp ) ? vdp_dout :
+                 `endif
+                 `ifdef ENABLE_MAPPER
+-                     ( mapper_read == 1) ? mapper_dout :
++                     ( sel_mapper ) ? mapper_dout :
+                 `endif
+                 `ifdef ENABLE_BIOS
+                      ( exp_slotx_req_r == 1) ? ~exp_slotx  :
+@@ -594,23 +629,23 @@ wire [7:0] mapper_read_data =
+                      ( msx_logo_req == 1 ) ? msx_logo_dout :
+                 `endif
+                 `ifdef ENABLE_SDCARD
+-                     ( sd_busreq_w == 1) ? sd_cd_w :
+-                     ( sram_busreq_w == 1) ? sram_cd_w :
++                     ( sel_sd ) ? sd_cd_w :
++                     ( sel_sram ) ? sram_cd_w :
+                      ( megarom_req == 1) ? ff_rom_dout :
+                      //( slot3_req_r == 1) ? 8'hff :
+                  `endif
+                 `ifdef ENABLE_SOUND
+                      //( scc_req3_r == 1 ) ? scc_dout:
+-                     ( megaram_req == 1 ) ? megaram_dout:
++                     ( sel_megaram ) ? megaram_dout:
+                 `endif
+                      //( slot0_req_r == 1 || slot3_req_r == 1) ? 8'hff :
+                 `ifdef ENABLE_CONFIG
+-                     ( config_req == 1 && config_ok == 1) ? config_dout :
+-                     ( config_req == 1 && config_ok == 0) ? swio_dout :
++                     ( sel_config ) ? config_dout :
++                     ( sel_swio ) ? swio_dout :
+                 `endif
+-                     ( rtc_req_r == 1 ) ? rtc_dout :
++                     ( sel_rtc ) ? rtc_dout :
+                 //`ifdef SWAP23
+-                     ( ppi_req_r == 1 ) ? ppi_port_a :
++                     ( sel_ppi ) ? ppi_port_a :
+                 //`endif
+                      ( slotx_req_r == 1 ) ? 8'hff :
+                       8'hFF; // bus_data;
+@@ -721,7 +756,7 @@ wire [7:0] mapper_read_data =
+         //.T2Write (0),     //0 => WR_n active in T3, /=0 => WR_n active in T2
+         .IOWait   (1)      // 0 => Single I/O cycle, 1 => Std I/O cycle
+     ) cpu1 (
+-        .RESET_n   (bus_reset_n & reset3_n),
++        .RESET_n   (bus_reset_n & reset3_n & ~ld_busy),
+         .CLK_n     (clk_54m),
+ `ifdef ENABLE_WAIT
+ 		.clk_enable (clk_enable_3m6_54 & wait_io),
+@@ -761,7 +796,7 @@ wire [7:0] mapper_read_data =
+ 
+     // assign  led[5:1] = bus_addr[5:1];
+ 
+-    assign led[5:0] = keyboard_data[5:0];
++    assign led = ~{4'b0000, comp_leds};
+ 
+     // assign led[5] = bus_reset_n;
+     // assign led[4] = reset3_n;
+@@ -980,7 +1015,6 @@ wire [7:0] mapper_read_data =
+ 	wire vdp_csw_n; //VDP write request
+ 	wire vdp_csr_n; //VDP read request	
+     wire [7:0] vdp_dout;
+-    wire vdp_int;
+     wire WeVdp_n;
+     wire [16:0] VdpAdr;
+     wire [15:0] VrmDbi;
+@@ -1011,7 +1045,7 @@ wire [7:0] mapper_read_data =
+         .cdi     (vdp_dout),
+         .cdo     (cpu_dout),
+ 
+-        .audio_sample   (audio_sample),
++        .audio_sample   (audio_vol),
+ 
+         .adc_clk  (),
+         .adc_cs   (),
+@@ -1035,6 +1069,8 @@ wire [7:0] mapper_read_data =
+         .VideoDHClk(VideoDHClk),
+         .VideoDLClk(VideoDLClk),
+ 
++        .osd_strobe(osd_strobe), .osd_start(osd_start), .osd_data(osd_data), .osd_status(osd_status),
++
+         .tmds_clk_p    (clk_p),
+         .tmds_clk_n    (clk_n),
+         .tmds_data_p   (data_p),
+@@ -1104,7 +1140,6 @@ wire [7:0] mapper_read_data =
+     assign mapper_addr = 22'd0;
+ `endif
+ 
+-reg [15:0] VrmDbi2;
+ reg [7:0] megaram_dout;
+ 
+ memory_ctrl mem1 (
+@@ -1114,17 +1149,17 @@ memory_ctrl mem1 (
+     .video_dhclk(VideoDHClk),
+     .video_dlclk(VideoDLClk),
+ 
+-    .mapper_din(cpu_dout),
++    .mapper_din(ld_busy ? ld_data : cpu_dout),
+     .mapper_req(mapper_req),
+     .mapper_write(mapper_write),
+-    .megaram_req(megaram_req),
+-    .megaram_write(megaram_wrt),
++    .megaram_req(megaram_req | ld_wr),
++    .megaram_write(megaram_wrt | ld_wr),
+     .mapper_addr(mapper_addr),
+-    .megaram_addr(megaram_addr),
++    .megaram_addr(ld_busy ? ld_addr : megaram_addr),
+     .vram_din(VrmDbo),
+     .vram_write(~WeVdp_n),
+     .vram_addr(VdpAdr),
+-    .bus_rfsh_n(bus_rfsh_n),
++    .bus_rfsh_n(bus_rfsh_n & ~ld_rfsh),
+ 
+     .mapper_dout(mapper_dout),
+     .megaram_dout(megaram_dout),
+@@ -1269,7 +1304,7 @@ memory_ctrl mem1 (
+ 
+     always @ (posedge clk_27m) begin
+         scc_req3 <= ( config_enable_megaram3 == 1 && scc_enable == 1 && x98h == 1 && bus_mreq_n == 0 && (bus_wr_n == 0 || bus_rd_n == 0 ) && pri_slot == config_megaram_slot && exp_slotx_num[3] == 1  ) ? 1 : 0;
+-        scc_req12 <= ( config_enable_megaram12 == 1 && scc_sound_disable == 0 && scc_enable == 1 && x98h == 1 && bus_mreq_n == 0 && (bus_wr_n == 0 || bus_rd_n == 0 ) && pri_slot == config_megaram_slot ) ? 1 : 0;
++        scc_req12 <= ( config_enable_megaram12 == 1 && scc_sound_disable == 0 && !cart_no_scc && scc_enable == 1 && x98h == 1 && bus_mreq_n == 0 && (bus_wr_n == 0 || bus_rd_n == 0 ) && pri_slot == config_megaram_slot ) ? 1 : 0;
+     end
+     assign scc_req = scc_req3 | scc_req12;
+     assign scc_req3_r = ( scc_req3 == 1 && bus_rd_n == 0 ) ? 1 : 0;
+@@ -1295,9 +1330,6 @@ memory_ctrl mem1 (
+     wire scc2_wrt;
+     wire [7:0] scc2_dout;
+     wire [14:0] scc2_wav;
+-    wire megaram_req;
+-    wire megaram_wrt;
+-    wire [20:0] megaram_addr;
+     wire megaram_enabled;
+ 
+     always @ (posedge clk_54m) begin
+@@ -1312,12 +1344,16 @@ memory_ctrl mem1 (
+     wire [1:0] map_sel;
+     wire map_linear;
+     wire scc_sound_disable;
+-    assign map_sel = Slot2Mode;
+-    assign map_linear = iSlt2_linear;
++    assign map_sel = !cart_present ? Slot2Mode : (cart_kind == 3'd3) ? 2'b01 : (cart_kind == 3'd4) ? 2'b11 : 2'b00;
++    assign map_linear = cart_present ? 1'b0 : iSlt2_linear;
+ 
+     megaram_scc megaram1 (
+         .clk_27m (clk_54m),
+-        .bus_reset_n (bus_reset_n),
++        .bus_reset_n (bus_reset_n & ~ld_busy),
++        .cart (cart_present),
++        .kind (cart_kind),
++        .mask (cart_mask),
++        .bus_mreq_n (bus_mreq_n),
+         .bus_addr (bus_addr),
+         .cpu_dout (cpu_dout),
+         .bus_rd_n (bus_rd_n),
+@@ -1382,7 +1418,6 @@ memory_ctrl mem1 (
+     wire config_enable_wait;
+     reg config_reset_ff;
+     reg config_update;
+-    wire config_enable_scanlines;
+     wire [1:0] config_mapper_slot;
+     wire [1:0] config_megaram_slot;
+     wire [1:0] config_sdcard_slot;
+@@ -1426,16 +1461,15 @@ memory_ctrl mem1 (
+         end
+     end
+ 
++    // bits of config1: 0 mapper, 1 MegaRAM, 2 no ghost SCC when 1, 3 scanlines,
++    // 5:4 mapper slot, 7:6 MegaRAM slot (3 = slot 3-0, 1, 2)
++    // with a cartridge the MegaRAM is its ROM, in slot 1, and the mapper RAM may not be there
++    wire [1:0] cfg_mapper_slot  = (cfg_mapper == 2'd0 || (cart_present && cfg_mapper == 2'd1)) ? 2'b11 : cfg_mapper;
++    wire [1:0] cfg_mega_slot    = cart_present ? 2'b01 : (cfg_mega == 2'd0) ? 2'b11 : cfg_mega;
+     always @ (posedge clk_27m) begin
+-        if (config_update == 1) begin
+-            config1_ff <= config1_temp_ff;
+-            config2_ff <= config2_temp_ff;
+-        end
+-        if (ocm_update == 1) begin
+-            config1_ff[7:6] <= 2'b10;
+-            config1_ff[1] <= 1;
+-            ocm_slot2_prev <= { iSlt2_linear, Slot2Mode };
+-        end
++        config1_ff <= { cfg_mega_slot, cfg_mapper_slot, cfg_scan, 1'b0, 1'b1, 1'b1 };
++        config2_ff <= 8'h07;
++        ocm_slot2_prev <= { iSlt2_linear, Slot2Mode };
+     end
+ 
+     monostable mono (
+@@ -1457,13 +1491,13 @@ memory_ctrl mem1 (
+                          ( bus_addr[3:0] == 4'h2 ) ? config2_ff : 8'hff;
+ 
+ 
+-    always_latch begin
+-        if (~bus_reset_n) begin
++    always @ (posedge clk_27m) begin     // msx port: was always_latch
++        if (~bus_reset_n || ld_busy) begin  // and while a cartridge is loading
+             config_mapper_slot_ff <= config1_ff[5:4];
+             //config_megaram_slot_ff <= config1_ff[7:6];
+             config_enable_mapper3 <= (config1_ff[0] == 1 && config1_ff[5:4] == 2'b11);
+             config_enable_mapper12 <= (config1_ff[0] == 1 && config1_ff[5:4] != 2'b11);
+-            config_enable_sdcard <= config2_ff[0];
++            config_enable_sdcard <= config2_ff[0] && !cart_present;
+             config_sdcard_slot_ff <= config2_ff[2:1];
+         end
+     end
+@@ -1520,7 +1554,7 @@ memory_ctrl mem1 (
+         megarom_page_req <= ( bus_mreq_n == 0 && bus_rfsh_n == 1 && bus_wr_n == 0 && pri_slot_num[SD_SLOT] == 1 && exp_slotx_num[2] == 1 && bus_addr == 16'h6000 ) ? 1 : 0;
+     end
+     assign megarom_page = megarom_page_ff;
+-    assign megarom_addr = { 8'b00001000, megarom_page, bus_addr[13:0] };
++    assign megarom_addr = { 8'b00101000, megarom_page, bus_addr[13:0] };
+ 
+     always @(posedge clk_27m or negedge bus_reset_n) begin
+         if (bus_reset_n == 0) begin
+@@ -1540,7 +1574,6 @@ memory_ctrl mem1 (
+     reg ff_flash_rd = 0;
+     reg ff_flash_terminate = 0;
+     reg [7:0] ff_rom_dout;
+-    reg flash_wait_n;
+     wire[7:0] flash_dout;
+     wire flash_data_ready;
+     wire flash_busy;
+@@ -1586,7 +1619,7 @@ memory_ctrl mem1 (
+             end
+             STATE_READ_START: begin  // start read
+                 if (flash_busy == 0) begin
+-                    ff_flash_addr <= 24'h100000;
++                    ff_flash_addr <= 24'h500000;
+                     ff_flash_state = STATE_READ_WAIT;
+                 end
+             end
+@@ -1683,54 +1716,54 @@ memory_ctrl mem1 (
+     ) dpram1 (
+         .clock_a(clk_27m),
+         .wren_a(bus_clk_3m6_27 && sram_cs_w && ~bus_wr_n),
+-        .rden_a(bus_clk_3m6_27 && sram_cs_w && ~bus_rd_n),
+-        .address_a(bus_addr[8:0]),
++        .rden_a(ld_busy || (bus_clk_3m6_27 && sram_cs_w && ~bus_rd_n)),
++        .address_a(ld_busy ? ld_baddr : bus_addr[8:0]),
+         .data_a(cpu_dout),
+         .q_a(sram_cd_w),
+     
+         .clock_b(clk_27m),
+-        .wren_b(ff_sd_rstart && sd_outen_w),
+-        .rden_b(ff_sd_wstart && sd_outen_w),
++        .wren_b((ff_sd_rstart || ld_sd_rd) && sd_outen_w),
++        .rden_b(ff_sd_wstart),
+         .address_b(sd_outaddr_w),
+         .data_b(sd_outbyte_w),
+         .q_b(sd_inbyte_w)
+     );
+     
+-    sd_reader #(
+-        .CLK_DIV(3'd2),
+-        .SIMULATE(0)
+-    ) sd1 (
+-        .rstn(bus_reset_n),
+-        .clk(clk_27m),
+-        .sdclk(sd_sclk),
+-        .sdcmd(sd_cmd),
+-        .sddat0(sd_dat0),                  
+-        .card_stat(sd_card_stat_w),        // show the sdcard initialize status
+-        .card_type(sd_card_type_w),        // 0=UNKNOWN    , 1=SDv1    , 2=SDv2  , 3=SDHCv2
+-        .rstart(ff_sd_rstart), 
+-        .rsector(ff_sd_sector),
+-        .rbusy(sd_busy_w),
+-        .rdone(sd_done_w),
+-        .outen(sd_outen_w),                // when outen=1, a byte of sector content is read out from outbyte
+-        .outaddr(sd_outaddr_w),            // outaddr from 0 to 511, because the sector size is 512
+-        .outbyte(sd_outbyte_w),            // a byte of sector content
+-        .wstart(ff_sd_wstart), 
+-        .inbyte(sd_inbyte_w),
+-        .c_size(sd_c_size_w),
+-        .c_size_mult(sd_c_size_mult_w),
+-        .read_bl_len(sd_read_bl_len_w),
+-        .mid(sd_mid_w),
+-        .oid(sd_oid_w),
+-        .pnm(sd_pnm_w),
+-        .psn(sd_psn_w),
+-        .crc_error(sd_crc_error_w),
+-        .timeout_error(sd_timeout_error_w),
+-        .init(ff_sd_init)
+-    );
+-    
+-    assign sd_dat1 = 1;
+-    assign sd_dat2 = 1;
+-    assign sd_dat3 = 1; // Must set sddat1~3 to 1 to avoid SD card from entering SPI mode
++    // ---- the disk: the image the Companion has mounted in slot 0 (was: sd_reader on the card)
++    // sd_card answers the same request interface (start, sector, busy/done, a 512 byte buffer at
++    // outaddr). Card data the Nextor driver reads are made up from the image size, as an
++    // SD card of standard capacity (CSD version 1 style: (c_size+1) * 2^(mult+2) * 2^bl_len bytes,
++    // here 2048 bytes per count). Not verified against the driver on the board.
++    wire        sd_rbusy_w;
++    // sd_card announces a mount (or an eject: size 0) by a strobe of ONE clock with the size
++    // beside it, so both are kept here. Not cleared with the machine: the image usually arrives
++    // while the machine is held in reset. Less than 2 KB counts as no disk.
++    reg         sd_mounted_w = 1'b0;
++    reg  [23:0] sd_blocks_w = 24'd0;                                // 512 byte blocks
++    reg  [21:0] sd_bytes_w = 22'd0;                                 // for the cartridge loader
++    reg         sd_too_big_w = 1'b0;                                // longer than 2 MB
++    always @(posedge clk_27m) begin
++        if (comp_reset) sd_mounted_w <= 1'b0;
++        else if (sd_image_mounted_w[0]) begin
++            sd_mounted_w <= sd_image_size_w[40:11] != 30'd0;
++            sd_blocks_w <= sd_image_size_w[32:9];
++            sd_bytes_w <= sd_image_size_w[21:0];
++            sd_too_big_w <= sd_image_size_w[40:22] != 19'd0 || (sd_image_size_w[21] && sd_image_size_w[20:0] != 21'd0);
++        end
++    end
++    assign sd_card_stat_w       = sd_mounted_w ? 4'd6 : 4'd0;
++    assign sd_card_type_w       = sd_mounted_w ? 2'd2 : 2'd0;
++    assign sd_c_size_w          = sd_blocks_w[23:2] - 22'd1;
++    assign sd_c_size_mult_w     = 3'd0;
++    assign sd_read_bl_len_w     = 4'd9;
++    assign sd_mid_w             = 8'h4d;
++    assign sd_oid_w             = 16'h5358;
++    assign sd_pnm_w             = 40'h4d53584449;                   // "MSXDI"
++    assign sd_psn_w             = 32'h00000001;
++    assign sd_crc_error_w       = 1'b0;
++    assign sd_timeout_error_w   = 1'b0;
++    // busy from the moment the start is written, until the sector is done
++    assign sd_busy_w            = sd_rbusy_w | sd_pending_w | ff_sd_rstart | ff_sd_wstart;
+     
+     
+     always @(posedge clk_27m or negedge bus_reset_n) begin
+@@ -1758,7 +1791,7 @@ memory_ctrl mem1 (
+             ff_sd_wstart <= '0;
+             ff_sd_init <= '0;
+         end else begin
+-            if (sd_done_w) begin
++            if (sd_done_w || !sd_mounted_w) begin
+                 ff_sd_rstart <= '0;
+                 ff_sd_wstart <= '0;
+             end
+@@ -1767,8 +1800,8 @@ memory_ctrl mem1 (
+                 if (~bus_wr_n) begin
+                     case(bus_addr) 
+                         SDC_CMD: begin
+-                            ff_sd_rstart <= ff_sd_rstart | cpu_dout[0];
+-                            ff_sd_wstart <= ff_sd_wstart | cpu_dout[1];
++                            ff_sd_rstart <= ff_sd_rstart | (cpu_dout[0] & sd_mounted_w);
++                            ff_sd_wstart <= ff_sd_wstart | (cpu_dout[1] & sd_mounted_w);
+                             ff_sd_init   <= ff_sd_init   | cpu_dout[7];
+                             //ff_sms_init  <= ff_sms_init  | cdin_w[7];
+                         end
+@@ -1866,11 +1899,12 @@ memory_ctrl mem1 (
+ 
+     wire send;
+     monostable mono2 (
+-        .pulse_in(s2),
++        .pulse_in(1'b0),
+         .clock(clk_27m),
+         .pulse_out(send)
+     );
+ 
++   /* msx2p_debug removed (uart_tx pin not used) 
+    msx2p_debug debug (
+        .clk_27m(clk_27m),
+        .clk (clk_27m),
+@@ -1884,31 +1918,79 @@ memory_ctrl mem1 (
+        .send(send),
+        .uart_tx(uart_tx),
+        .boot_ok( )
+-   );
+-
+-wire [127:0] keyboard;
+-fpga_companion fpga_companion_inst
+-(
+-    .clk (clk_27m),
+-    .reset (~bus_reset_n),
+-
+-    .m0s (m0s),
++   ); */
++
++// ---- the Companion: SPI, input, system control, SD card, overlay
++companion_msx #(.CONFIG_FILE("../gen/config.hex")) companion (
++    .clk(clk_27m), .reset(comp_reset),
++    .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++    .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++    .sd_clk(sd_sclk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++    .sd_rstart({7'b0, ff_sd_rstart | ld_sd_rd}), .sd_wstart({7'b0, ff_sd_wstart}),
++    .sd_rsector(ld_busy ? { 19'd0, ld_sector } : ff_sd_sector),
++    .sd_rbusy(sd_rbusy_w), .sd_rdone(sd_done_w), .sd_pending(sd_pending_w),
++    .sd_outen(sd_outen_w), .sd_outaddr(sd_outaddr_w), .sd_outbyte(sd_outbyte_w),
++    .sd_inbyte(sd_inbyte_w),
++    .sd_image_mounted(sd_image_mounted_w), .sd_image_size(sd_image_size_w),
++    .osd_strobe(osd_strobe), .mcu_start(osd_start), .mcu_data(osd_data),
++    .keyboard(keyboard), .joystick0(joystick0), .joystick1(joystick1),
++    .cfg_reset(cfg_reset), .cfg_volume(cfg_volume), .cfg_scan(cfg_scan),
++    .cfg_mapper(cfg_mapper), .cfg_mega(cfg_mega), .cfg_cart(cfg_cart),
++    .config_read(comp_config_read), .leds(comp_leds)
++);
+ 
+-	.spi_sclk (spi_sclk), 
+-	.spi_csn (spi_csn), 
+-	.spi_dir (spi_dir),
+-	.spi_dat (spi_dat), 
+-	.spi_irqn (spi_irqn),
++// power-on reset of the Companion's own logic (not the machine's)
++reg [7:0] comp_rst_cnt = 8'd0;
++always @(posedge clk_27m) begin
++    if (!clock_locked) begin comp_rst_cnt <= 8'd0; comp_reset <= 1'b1; end
++    else if (comp_rst_cnt != 8'hff) comp_rst_cnt <= comp_rst_cnt + 8'd1;
++    else comp_reset <= 1'b0;
++end
+ 
+-	.keyboard (keyboard)
+-	// joystick0 => joystick0,
+-	// joystick0_console => joystick0_console,
+-	// joystick1 => joystick1,
++// the machine is held in reset by R, and for a moment when a slot setting changes
++// (the slot decoders are latched at reset), when the cartridge mapper is changed, and when
++// a file is mounted (the cartridge loader runs after a reset)
++reg [1:0] cfg_mapper_q, cfg_mega_q;
++reg [2:0] cfg_cart_q;
++wire      file_inserted = sd_image_mounted_w[0] && sd_image_size_w[40:0] != 41'd0;
++reg [17:0] cfg_rst_cnt = 18'd0;
++always @(posedge clk_27m) begin
++    cfg_mapper_q <= cfg_mapper; cfg_mega_q <= cfg_mega; cfg_cart_q <= cfg_cart;
++    if (comp_reset) begin
++        cfg_machine_reset <= 1'b1;
++        cfg_rst_cnt <= 18'd0;
++    end else if (cfg_reset) begin
++        cfg_machine_reset <= 1'b1;
++        cfg_rst_cnt <= 18'h3ffff;
++    end else if (cfg_mapper_q != cfg_mapper || cfg_mega_q != cfg_mega || cfg_cart_q != cfg_cart || file_inserted) begin
++        cfg_machine_reset <= 1'b1;
++        cfg_rst_cnt <= 18'h3ffff;
++    end else if (cfg_rst_cnt != 18'd0) begin
++        cfg_rst_cnt <= cfg_rst_cnt - 18'd1;       // about 10 ms
++    end else begin
++        cfg_machine_reset <= 1'b0;
++    end
++end
+ 
+-    // ws2812_color =>  ws2812_color
++// volume, applied to the sum of PSG, SCC and OPLL
++assign audio_vol = (cfg_volume == 2'd3) ? audio_sample :
++                   (cfg_volume == 2'd2) ? ($signed(audio_sample) >>> 1) :
++                   (cfg_volume == 2'd1) ? ($signed(audio_sample) >>> 2) : 16'd0;
++
++// ---- the cartridge loader: copies a cartridge file from the mounted image into the MegaRAM
++cart_loader cart1 (
++    .clk(clk_27m), .reset(comp_reset),
++    .run(bus_reset_n && reset3_n),
++    .changed(sd_image_mounted_w[0]), .inserted(file_inserted),
++    .mounted(sd_mounted_w), .too_big(sd_too_big_w), .size(sd_bytes_w),
++    .sel(cfg_cart),
++    .sd_rd(ld_sd_rd), .sd_sector(ld_sector), .sd_busy(sd_rbusy_w | sd_pending_w),
++    .sd_done(sd_done_w), .sd_strobe(sd_outen_w), .sd_addr(sd_outaddr_w), .sd_byte(sd_outbyte_w),
++    .buf_addr(ld_baddr), .buf_q(sram_cd_w),
++    .wr(ld_wr), .wr_addr(ld_addr), .wr_data(ld_data), .refresh(ld_rfsh),
++    .busy(ld_busy), .cart(cart_present), .kind(cart_kind), .mask(cart_mask)
+ );
+ 
+-
+ usb_keyboard_msx usb_keyboard_msx
+     (
+         .CLK (clk_27m),
+diff --git a/port/build.sh b/port/build.sh
+new file mode 100755
+index 0000000..8bcc8ef
+--- /dev/null
++++ b/port/build.sh
+@@ -0,0 +1,37 @@
++#!/bin/sh
++# Builds the MSX core with Gowin, checks it (no EX3638, JTAG pins left alone, timing met,
++# exceptions cover only what msx.sdc says, SDRAM registers in the I/O cells) and leaves it in
++# $OUT/msx.bin (OUT=out unless set); fails otherwise. Does not touch deploy/ or any hardware.
++#   SLOT_DIR=/tmp/gowin-slots-overnight sh ../spectrum/tools/gowin_slot.sh nice -n 15 ./build.sh
++# Needs upstream/ (git clone --branch standalone https://github.com/RetroSilicon/MSXnano upstream, at 38eb7cd).
++set -eu
++cd "$(dirname "$0")"
++[ -f upstream/fpga/top.v ] || { echo "no upstream/: see the header of this script" >&2; exit 1; }
++python3 tools/make_rtl.py
++python3 tools/make_config.py
++OUT=${OUT:-out}                      # where the checked bitstream and reports go
++free_kb=$(df -k . | awk 'NR==2 {print $4}')
++[ "$free_kb" -gt 819200 ] || { echo "less than 800 MB free, not building" >&2; exit 1; }
++rm -rf impl; mkdir -p "$OUT"
++if ! ../../shared/tang/tools/gw_sh.sh build.tcl -NSAppSleepDisabled YES < /dev/null > $OUT/build.log 2>&1; then
++    echo "build failed, see $OUT/build.log" >&2; exit 1
++fi
++if grep -E '^ERROR|Cannot open file|can.t open file' $OUT/build.log; then exit 1; fi
++[ -f impl/pnr/msx.fs ] || { echo "no bitstream, see $OUT/build.log" >&2; exit 1; }
++rm -f $OUT/msx.bin $OUT/msx.unchecked.bin
++python3 ../../shared/tang/tools/fs_to_bin.py impl/pnr/msx.fs $OUT/msx.unchecked.bin
++cmp -s $OUT/msx.unchecked.bin impl/pnr/msx.bin || echo "note: differs from Gowin's own .bin"
++cp impl/pnr/msx.rpt.txt $OUT/resources.rpt.txt
++cp impl/pnr/msx_tr_content.html $OUT/timing.html
++n=$(grep -c 'EX3638' $OUT/build.log || true); echo "EX3638 warnings: $n"
++[ "$n" -eq 0 ] || { echo "a signal is used before its declaration, see $OUT/build.log" >&2; exit 1; }
++grep 'JTAG regular_io' impl/pnr/device.cfg
++grep -q 'JTAG regular_io = false' impl/pnr/device.cfg || { echo "JTAG pins were turned into I/O" >&2; exit 1; }
++if grep -E 'TA[0-9]{4}' $OUT/build.log | grep -v -E 'TA1117.*clock_audio' ; then echo "timing constraint warnings, see above" >&2; exit 1; fi
++python3 tools/check_timing.py impl/pnr/msx_tr_content.html || { echo "TIMING NOT MET (see $OUT/timing.html)" >&2; exit 1; }
++python3 tools/check_exceptions.py impl/pnr/msx_tr_content.html
++python3 tools/iocheck.py impl/pnr/msx_tr_content.html
++python3 tools/check_roms.py $OUT/msx.unchecked.bin > $OUT/check_roms.log 2>&1 || { cat $OUT/check_roms.log >&2; exit 1; }
++mv $OUT/msx.unchecked.bin $OUT/msx.bin
++cp impl/pnr/msx.vo $OUT/msx.vo
++echo "$OUT/msx.bin: $(wc -c < $OUT/msx.bin | tr -d ' ') bytes, $(shasum -a 256 $OUT/msx.bin | cut -c1-12)"
+diff --git a/port/build.tcl b/port/build.tcl
+new file mode 100644
+index 0000000..4e5c325
+--- /dev/null
++++ b/port/build.tcl
+@@ -0,0 +1,135 @@
++# Run through build.sh. Sources: upstream/ (RetroSilicon/MSXnano standalone 38eb7cd, unchanged),
++# rtl/ (patched copies made by tools/make_rtl.py, and ours), vendor/mistle/ (MiSTle SD/SPI/overlay).
++set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C
++
++add_file upstream/fpga/jtopl/jt2413.v
++add_file upstream/fpga/jtopl/jtopl.v
++add_file upstream/fpga/jtopl/jtopl2.v
++add_file upstream/fpga/jtopl/jtopl_acc.v
++add_file upstream/fpga/jtopl/jtopl_csr.v
++add_file upstream/fpga/jtopl/jtopl_div.v
++add_file upstream/fpga/jtopl/jtopl_eg.v
++add_file upstream/fpga/jtopl/jtopl_eg_cnt.v
++add_file upstream/fpga/jtopl/jtopl_eg_comb.v
++add_file upstream/fpga/jtopl/jtopl_eg_ctrl.v
++add_file upstream/fpga/jtopl/jtopl_eg_final.v
++add_file upstream/fpga/jtopl/jtopl_eg_pure.v
++add_file upstream/fpga/jtopl/jtopl_eg_step.v
++add_file upstream/fpga/jtopl/jtopl_exprom.v
++add_file upstream/fpga/jtopl/jtopl_lfo.v
++add_file upstream/fpga/jtopl/jtopl_logsin.v
++add_file upstream/fpga/jtopl/jtopl_mmr.v
++add_file upstream/fpga/jtopl/jtopl_noise.v
++add_file upstream/fpga/jtopl/jtopl_op.v
++add_file upstream/fpga/jtopl/jtopl_pg.v
++add_file upstream/fpga/jtopl/jtopl_pg_comb.v
++add_file upstream/fpga/jtopl/jtopl_pg_inc.v
++add_file upstream/fpga/jtopl/jtopl_pg_rhy.v
++add_file upstream/fpga/jtopl/jtopl_pg_sum.v
++add_file upstream/fpga/jtopl/jtopl_pm.v
++add_file upstream/fpga/jtopl/jtopl_reg.v
++add_file upstream/fpga/jtopl/jtopl_reg_ch.v
++add_file upstream/fpga/jtopl/jtopl_sh.v
++add_file upstream/fpga/jtopl/jtopl_sh_rst.v
++add_file upstream/fpga/jtopl/jtopl_single_acc.v
++add_file upstream/fpga/jtopl/jtopl_slot_cnt.v
++add_file upstream/fpga/jtopl/jtopl_timers.v
++add_file upstream/fpga/jtopl/jtopll_mmr.v
++add_file upstream/fpga/jtopl/jtopll_reg.v
++add_file upstream/fpga/jtopl/jtopll_reg_ch.v
++add_file upstream/fpga/pulse_min_max/pulse_max.v
++add_file upstream/fpga/pulse_min_max/pulse_min.v
++add_file upstream/fpga/src/bios_msx2p.v
++add_file upstream/fpga/src/gowin/clk_108p.v
++add_file upstream/fpga/src/gowin_clkdiv/gowin_clkdiv.v
++add_file upstream/fpga/src/impulse.v
++add_file upstream/fpga/src/logo_fm.v
++add_file rtl/memory.v
++add_file upstream/fpga/src/ocm/rtc.v
++add_file upstream/fpga/src/psg_filter.v
++add_file upstream/fpga/src/subrom_msx2p.v
++add_file upstream/fpga/src/wondertang/dpram.v
++add_file upstream/fpga/src/wondertang/flash.v
++add_file upstream/fpga/src/wondertang/pinfilter.v
++add_file rtl/clockdiv.v
++add_file upstream/fpga/tn_vdp_v3_v9958/src/gowin/clk_135.v
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/audio_clock_regeneration_packet.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/audio_info_frame.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/audio_sample_packet.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/auxiliary_video_information_info_frame.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/hdmi.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/packet_assembler.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/packet_picker.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/serializer.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/source_product_description_info_frame.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/hdmi/tmds_channel.sv
++add_file upstream/fpga/tn_vdp_v3_v9958/src/memory_controller.v
++add_file upstream/fpga/tn_vdp_v3_v9958/src/sdram.v
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vram.v
++add_file upstream/fpga/G80A/T80s.vhd
++add_file upstream/fpga/G80A/g80a.vhd
++add_file upstream/fpga/G80A/t80.vhd
++add_file upstream/fpga/G80A/t80_alu.vhd
++add_file upstream/fpga/G80A/t80_mcode.vhd
++add_file upstream/fpga/G80A/t80_pack.vhd
++add_file upstream/fpga/G80A/t80_reg.vhd
++add_file rtl/YM2149.vhdl
++add_file upstream/fpga/denoise/denoise.vhd
++add_file upstream/fpga/monostable/monostable.vhd
++add_file upstream/fpga/src/gowin_clkdiv2/gowin_clkdiv2.vhd
++add_file upstream/fpga/src/ocm/lpf.vhd
++add_file upstream/fpga/src/ocm/scc_wave2.vhd
++add_file upstream/fpga/src/ocm/swioports.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/ram.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_colordec.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_command.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_doublebuf.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_graphic123m.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_graphic4567.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_hvcounter.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_interrupt.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_linebuf.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_ntsc_pal.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_package.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_register.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_spinforam.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_sprite.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_ssg.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_text12.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_vga.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vdp_wait_control.vhd
++add_file upstream/fpga/tn_vdp_v3_v9958/src/vdp/vencode.vhd
++add_file upstream/fpga/src/usb/hid.v
++add_file rtl/usb_keyboard_msx.vhd
++add_file rtl/msx_top.v
++add_file rtl/v9958_top.v
++add_file rtl/companion_msx.v
++add_file rtl/sysctrl_msx.v
++add_file rtl/cart_loader.v
++add_file rtl/megaram.v
++add_file vendor/mistle/mcu_spi.v
++add_file vendor/mistle/sd_card.v
++add_file vendor/mistle/sd_rw.v
++add_file vendor/mistle/sdcmd_ctrl.v
++add_file vendor/mistle/osd_u8g2.v
++add_file vendor/mistle/sector_dpram.v
++add_file msx.cst
++add_file msx.sdc
++
++set_option -synthesis_tool gowinsynthesis
++set_option -output_base_name msx
++set_option -verilog_std sysv2017
++set_option -top_module top
++set_option -include_path upstream/fpga/src
++# the SD card and flash pins are dual purpose; the JTAG pins are left alone, so that the
++# Companion can load the next core
++set_option -use_sspi_as_gpio 1
++set_option -use_mspi_as_gpio 1
++set_option -rw_check_on_ram 1
++set_option -place_option 2
++set_option -route_option 1
++set_option -bit_compress 0
++set_option -gen_verilog_sim_netlist 1
++
++run all
+diff --git a/port/config.xml b/port/config.xml
+new file mode 100644
+index 0000000..2c885a1
+--- /dev/null
++++ b/port/config.xml
+@@ -0,0 +1,64 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- MSX2+ core. Every setting below is wired in rtl/ (see README section 5). -->
++<config name="MSX" version="0">
++  <actions>
++    <action name="init">
++      <load file="msx.ini"/>
++      <set id="R" value="1"/>
++    </action>
++    <action name="ready">
++      <set id="R" value="0"/>
++    </action>
++    <action name="save">
++      <save file="msx.ini"/>
++    </action>
++    <action name="reset">
++      <set id="R" value="1"/>
++      <delay ms="10"/>
++      <set id="R" value="0"/>
++    </action>
++    <action name="reset_hide">
++      <link action="reset"/>
++      <hide/>
++    </action>
++    <action name="hide">
++      <hide/>
++    </action>
++  </actions>
++
++  <menu label="MSX2+">
++    <fileselector label="Disk/Cartridge" ext="rom;mx1;mx2;dsk;img;hdd" index="0" action="reset_hide"/>
++    <list label="Mapper:" id="C" default="0">
++      <listentry label="Auto" value="0"/>
++      <listentry label="Konami" value="1"/>
++      <listentry label="Konami SCC" value="2"/>
++      <listentry label="ASCII 8K" value="3"/>
++      <listentry label="ASCII 16K" value="4"/>
++      <listentry label="Lode Runner" value="5"/>
++      <listentry label="None" value="6"/>
++    </list>
++    <menu label="Settings">
++      <list label="Scanlines:" id="L" default="0">
++        <listentry label="Off" value="0"/>
++        <listentry label="On" value="1"/>
++      </list>
++      <list label="Volume:" id="A" default="3">
++        <listentry label="Mute" value="0"/>
++        <listentry label="25%" value="1"/>
++        <listentry label="50%" value="2"/>
++        <listentry label="100%" value="3"/>
++      </list>
++      <list label="Mapper RAM:" id="P" default="0">
++        <listentry label="Slot 3-0" value="0"/>
++        <listentry label="Slot 1" value="1"/>
++        <listentry label="Slot 2" value="2"/>
++      </list>
++      <list label="MegaRAM:" id="G" default="0">
++        <listentry label="Slot 3-3" value="0"/>
++        <listentry label="Slot 1" value="1"/>
++        <listentry label="Slot 2" value="2"/>
++      </list>
++    </menu>
++    <button label="Reset" action="reset_hide"/>
++  </menu>
++</config>
+diff --git a/port/mistle.sha256 b/port/mistle.sha256
+new file mode 100644
+index 0000000..46596fd
+--- /dev/null
++++ b/port/mistle.sha256
+@@ -0,0 +1,3 @@
++e51ae13000f7f16adf65e968032d521fb417937d0c3d8e130f7b2cb105aaaa83  vendor/mistle/sd_card.v  cores/amiga500/upstream/src/misc/sd_card.v
++a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  vendor/mistle/sd_rw.v  cores/amiga500/upstream/src/misc/sd_rw.v
++326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  vendor/mistle/sdcmd_ctrl.v  cores/amiga500/upstream/src/misc/sdcmd_ctrl.v
+diff --git a/port/sd_card.v.delta b/port/sd_card.v.delta
+new file mode 100644
+index 0000000..2e514e1
+--- /dev/null
++++ b/port/sd_card.v.delta
+@@ -0,0 +1,6 @@
++@ 92 92 3
++    // tang-sms: a request of the core is held here and will still be carried out,
++    // even if rstart / wstart are lowered now
++    output			  core_pending,
++@ 156 156 1
++assign core_pending = core_request != CORE_REQ_IDLE;
+diff --git a/port/tools/cart_guess.py b/port/tools/cart_guess.py
+new file mode 100644
+index 0000000..985eac5
+--- /dev/null
++++ b/port/tools/cart_guess.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++"""cart_guess.py file...: the mapper rtl/cart_loader.v guesses for a cartridge file with the
++menu on "Auto": the same rule, kept in step by hand. Written for this project."""
++import sys
++NAMES = {1: "konami", 2: "konami_scc", 3: "ascii8", 4: "ascii16", 5: "superloderunner", 6: "nomapper"}
++
++
++def guess(d):
++    banks = (len(d) + 8191) // 8192
++    if not d[:2] == b"AB" or len(d) > 2 << 20:
++        return None
++    if banks <= 4:
++        return 6
++    if d[2:4] == b"\0\0" and d[9] & 0xC0 == 0x80 and banks == 16:
++        return 5
++    # the loader counts over whole sectors: bytes after the end of the file are whatever is on
++    # the card, taken as zero here
++    d = d + b"\0" * (-len(d) % 512)
++    a8 = scc = kon = 0
++    low = False
++    for i in range(len(d) - 2):
++        if d[i] != 0x32:
++            continue
++        lo, hi = d[i + 1], d[i + 2]
++        if lo == 0:
++            a8 += hi in (0x68, 0x78)
++            scc += hi in (0x50, 0x90, 0xB0)
++            kon += hi in (0x40, 0x80, 0xA0)
++            low |= hi in (0x60, 0x70)
++        if lo == 0xFF and hi == 0x77:
++            low = True
++    return 3 if a8 >= 2 else 2 if scc >= 3 else 1 if kon >= 2 else 4 if low else 3
++
++
++if __name__ == "__main__":
++    for f in sys.argv[1:]:
++        k = guess(open(f, "rb").read())
++        print(f"{NAMES.get(k, 'not a cartridge'):16} {f}")
+diff --git a/port/tools/cart_inst.v b/port/tools/cart_inst.v
+new file mode 100644
+index 0000000..e4083c5
+--- /dev/null
++++ b/port/tools/cart_inst.v
+@@ -0,0 +1,14 @@
++// ---- the cartridge loader: copies a cartridge file from the mounted image into the MegaRAM
++cart_loader cart1 (
++    .clk(clk_27m), .reset(comp_reset),
++    .run(bus_reset_n && reset3_n),
++    .changed(sd_image_mounted_w[0]), .inserted(file_inserted),
++    .mounted(sd_mounted_w), .too_big(sd_too_big_w), .size(sd_bytes_w),
++    .sel(cfg_cart),
++    .sd_rd(ld_sd_rd), .sd_sector(ld_sector), .sd_busy(sd_rbusy_w | sd_pending_w),
++    .sd_done(sd_done_w), .sd_strobe(sd_outen_w), .sd_addr(sd_outaddr_w), .sd_byte(sd_outbyte_w),
++    .buf_addr(ld_baddr), .buf_q(sram_cd_w),
++    .wr(ld_wr), .wr_addr(ld_addr), .wr_data(ld_data), .refresh(ld_rfsh),
++    .busy(ld_busy), .cart(cart_present), .kind(cart_kind), .mask(cart_mask)
++);
++
+diff --git a/port/tools/check_config_rom.py b/port/tools/check_config_rom.py
+new file mode 100755
+index 0000000..cdc5a1c
+--- /dev/null
++++ b/port/tools/check_config_rom.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++"""check_config_rom.py out/sms.bin gen/config.hex
++
++Fails unless the configuration ROM is really in the bitstream: Gowin only warns
++when a memory file is missing. (Method of loader/tools/check_bitstream.py.)
++The bits set in the block RAM section of the bitstream must be those of
++config.hex plus those of the design's other initialised block ROM, which does
++not change unless the sources do."""
++import re
++import sys
++
++# set bits of the other initialised block ROM in this design, measured on a
++# build (the check reports the figure if it differs)
++OTHER_ROM_BITS = 479
++
++stream = open(sys.argv[1], "rb").read()
++config = bytes(int(line, 16) for line in open(sys.argv[2]))
++
++
++def bits(data):
++    return sum(bin(byte).count("1") for byte in data)
++
++
++# after the logic frames come the block RAM frames, 430 bytes each: six 0xff,
++# the data, a two byte checksum
++SYNC, FRAME = b"\xff" * 6, 430
++start = next(m.start() for m in re.finditer(SYNC, stream)
++             if m.start() > 577000 and
++             stream[m.start() + FRAME:m.start() + FRAME + 6] == SYNC)
++found = sum(bits(stream[at + 6:at + FRAME - 2])
++            for at in range(start, len(stream) - FRAME, FRAME)
++            if stream[at:at + 6] == SYNC and
++            stream[at + FRAME:at + FRAME + 6] == SYNC)
++wanted = bits(config) + OTHER_ROM_BITS
++if found != wanted:
++    sys.exit(f"bitstream block RAM holds {found} set bits, expected {wanted} "
++             f"({bits(config)} of the configuration + {OTHER_ROM_BITS}): is the "
++             "configuration ROM missing? If the sources changed on purpose, "
++             f"OTHER_ROM_BITS would now be {found - bits(config)}")
++print(f"the configuration ROM is in the bitstream ({found} bits, "
++      f"{bits(config)} of them the configuration)")
+diff --git a/port/tools/check_exceptions.py b/port/tools/check_exceptions.py
+new file mode 100644
+index 0000000..c856140
+--- /dev/null
++++ b/port/tools/check_exceptions.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++"""check_exceptions.py impl/pnr/msx_tr_content.html: the two timing exceptions of msx.sdc
++must cover exactly what the file says. From Gowin's report_exceptions listing, every path
++under a multicycle constraint must start and end inside the Z80 (cpu1/), or run from an
++SDRAM data pin to its input register; each constraint of exception 2 that Gowin matched is
++printed with its worst slack. Fails if a path outside that is covered, or if the listing
++is missing."""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++text = html.unescape(re.sub(r"<[^>]+>", "\n", page))
++lines = [l.strip() for l in text.split("\n") if l.strip()]
++constraint = None
++seen = {}
++bad = 0
++for i, l in enumerate(lines):
++    if l.startswith("Timing Path Constraint["):
++        constraint = l.split(": ", 1)[1]
++        # the sentence may be split over several cells
++        seen.setdefault(constraint, 0)
++        continue
++    if constraint and l == "From":
++        src = lines[i + 1]
++        dst = lines[i + 3]
++        seen[constraint] += 1
++        if "cpu1/" in constraint:
++            ok = src.startswith("cpu1/") and dst.startswith("cpu1/")
++        elif "IO_sdram_dq" in constraint:
++            ok = src.startswith("IO_sdram_dq") and dst.startswith("mem1/dq_in")
++        else:
++            ok = False
++        if not ok:
++            bad += 1
++            print("covered but should not be: %s -> %s (%s)" % (src, dst, constraint))
++if not seen or not any(seen.values()):
++    sys.exit("no report_exceptions listing in the report")
++for c, n in seen.items():
++    print("%4d paths listed under %s" % (n, c))
++print("exceptions: %s" % ("FAIL" if bad else "only the Z80's own paths and the SDRAM input"))
++sys.exit(1 if bad else 0)
+diff --git a/port/tools/check_roms.py b/port/tools/check_roms.py
+new file mode 100644
+index 0000000..7fe6ff1
+--- /dev/null
++++ b/port/tools/check_roms.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++"""check_roms.py out/msx.bin: are the BIOS, sub-ROM, logo/menu ROM and the configuration ROM in the
++bitstream? (Gowin only warns when a $readmemh file is missing; method of loader/tools/check_bitstream.py.)
++Counts the set bits in the block RAM frames and compares with the bits of the hex files; the rest
++(VDP tables, other initialised memories) is reported and must not change unless sources change."""
++import re, sys, pathlib
++root = pathlib.Path(__file__).resolve().parent.parent
++stream = open(sys.argv[1], "rb").read()
++def hexbits(p): return sum(bin(int(x, 16)).count("1") for x in open(p).read().split())
++src = root / "upstream/fpga/src"
++parts = {"bios": hexbits(src / "bios_msx2p.hex"), "subrom": hexbits(src / "16k_msx2p_subrom.hex"),
++         "logo+menu": hexbits(src / "16k_msx2p_fm_logo_menu.hex"), "config": hexbits(root / "gen/config.hex")}
++SYNC, FRAME = b"\xff" * 6, 430
++start = next(m.start() for m in re.finditer(SYNC, stream)
++             if m.start() > 577000 and stream[m.start() + FRAME:m.start() + FRAME + 6] == SYNC)
++found = 0
++for at in range(start, len(stream) - FRAME, FRAME):
++    if stream[at:at + 6] == SYNC and stream[at + FRAME:at + FRAME + 6] == SYNC:
++        found += sum(bin(b).count("1") for b in stream[at + 6:at + FRAME - 2])
++wanted = sum(parts.values())
++print("set bits in block RAM frames:", found, " expected from the four ROM files:", wanted, parts)
++print("difference (other initialised memories):", found - wanted)
++sys.exit(0 if found >= wanted else 1)
+diff --git a/port/tools/check_timing.py b/port/tools/check_timing.py
+new file mode 100755
+index 0000000..96d6695
+--- /dev/null
++++ b/port/tools/check_timing.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Prints Gowin's clock speeds and fails if any timing path is violated.
++check_timing.py impl/pnr/loader_tr_content.html"""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
++         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
++        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
++
++violations = {}
++for cells in rows:
++    # clock speeds: number, clock name, constraint, actual, levels, entity
++    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
++        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
++    for kind in ("Setup", "Hold"):
++        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
++            violations[kind.lower()] = int(cells[1])
++if len(violations) != 2:
++    sys.exit("timing report not understood")
++print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
++sys.exit(1 if any(violations.values()) else 0)
+diff --git a/port/tools/companion_inst.v b/port/tools/companion_inst.v
+new file mode 100644
+index 0000000..8491726
+--- /dev/null
++++ b/port/tools/companion_inst.v
+@@ -0,0 +1,56 @@
++// ---- the Companion: SPI, input, system control, SD card, overlay
++companion_msx #(.CONFIG_FILE("../gen/config.hex")) companion (
++    .clk(clk_27m), .reset(comp_reset),
++    .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++    .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++    .sd_clk(sd_sclk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++    .sd_rstart({7'b0, ff_sd_rstart | ld_sd_rd}), .sd_wstart({7'b0, ff_sd_wstart}),
++    .sd_rsector(ld_busy ? { 19'd0, ld_sector } : ff_sd_sector),
++    .sd_rbusy(sd_rbusy_w), .sd_rdone(sd_done_w), .sd_pending(sd_pending_w),
++    .sd_outen(sd_outen_w), .sd_outaddr(sd_outaddr_w), .sd_outbyte(sd_outbyte_w),
++    .sd_inbyte(sd_inbyte_w),
++    .sd_image_mounted(sd_image_mounted_w), .sd_image_size(sd_image_size_w),
++    .osd_strobe(osd_strobe), .mcu_start(osd_start), .mcu_data(osd_data),
++    .keyboard(keyboard), .joystick0(joystick0), .joystick1(joystick1),
++    .cfg_reset(cfg_reset), .cfg_volume(cfg_volume), .cfg_scan(cfg_scan),
++    .cfg_mapper(cfg_mapper), .cfg_mega(cfg_mega), .cfg_cart(cfg_cart),
++    .config_read(comp_config_read), .leds(comp_leds)
++);
++
++// power-on reset of the Companion's own logic (not the machine's)
++reg [7:0] comp_rst_cnt = 8'd0;
++always @(posedge clk_27m) begin
++    if (!clock_locked) begin comp_rst_cnt <= 8'd0; comp_reset <= 1'b1; end
++    else if (comp_rst_cnt != 8'hff) comp_rst_cnt <= comp_rst_cnt + 8'd1;
++    else comp_reset <= 1'b0;
++end
++
++// the machine is held in reset by R, and for a moment when a slot setting changes
++// (the slot decoders are latched at reset), when the cartridge mapper is changed, and when
++// a file is mounted (the cartridge loader runs after a reset)
++reg [1:0] cfg_mapper_q, cfg_mega_q;
++reg [2:0] cfg_cart_q;
++wire      file_inserted = sd_image_mounted_w[0] && sd_image_size_w[40:0] != 41'd0;
++reg [17:0] cfg_rst_cnt = 18'd0;
++always @(posedge clk_27m) begin
++    cfg_mapper_q <= cfg_mapper; cfg_mega_q <= cfg_mega; cfg_cart_q <= cfg_cart;
++    if (comp_reset) begin
++        cfg_machine_reset <= 1'b1;
++        cfg_rst_cnt <= 18'd0;
++    end else if (cfg_reset) begin
++        cfg_machine_reset <= 1'b1;
++        cfg_rst_cnt <= 18'h3ffff;
++    end else if (cfg_mapper_q != cfg_mapper || cfg_mega_q != cfg_mega || cfg_cart_q != cfg_cart || file_inserted) begin
++        cfg_machine_reset <= 1'b1;
++        cfg_rst_cnt <= 18'h3ffff;
++    end else if (cfg_rst_cnt != 18'd0) begin
++        cfg_rst_cnt <= cfg_rst_cnt - 18'd1;       // about 10 ms
++    end else begin
++        cfg_machine_reset <= 1'b0;
++    end
++end
++
++// volume, applied to the sum of PSG, SCC and OPLL
++assign audio_vol = (cfg_volume == 2'd3) ? audio_sample :
++                   (cfg_volume == 2'd2) ? ($signed(audio_sample) >>> 1) :
++                   (cfg_volume == 2'd1) ? ($signed(audio_sample) >>> 2) : 16'd0;
+diff --git a/port/tools/dsk_autoexec.py b/port/tools/dsk_autoexec.py
+new file mode 100644
+index 0000000..457afce
+--- /dev/null
++++ b/port/tools/dsk_autoexec.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++"""dsk_autoexec.py source.dsk dest.dsk "line" ["line"...]: a copy of a 720 KB MSX-DOS disk image
++with AUTOEXEC.BAT's contents replaced (at most one cluster), for the whole-core bench's disk
++tests. The source is only read; the copy belongs in sim/ work folders, never in a commit."""
++import struct, sys
++src, dst, lines = sys.argv[1], sys.argv[2], sys.argv[3:]
++d = bytearray(open(src, "rb").read())
++bps, spc, res, nfat, nroot = struct.unpack_from("<HBHBH", d, 11)
++spf = struct.unpack_from("<H", d, 22)[0]
++root = bps * (res + nfat * spf)
++data = root + nroot * 32
++text = "".join(l + "\r\n" for l in lines).encode("ascii")
++for i in range(nroot):
++    e = root + 32 * i
++    if d[e:e + 11] == b"AUTOEXECBAT":
++        clu = struct.unpack_from("<H", d, e + 26)[0]
++        print("old:", bytes(d[data + (clu - 2) * spc * bps:][:struct.unpack_from("<I", d, e + 28)[0]]))
++        assert len(text) <= spc * bps
++        a = data + (clu - 2) * spc * bps
++        d[a:a + spc * bps] = text.ljust(spc * bps, b"\0")
++        struct.pack_into("<I", d, e + 28, len(text))
++        break
++else:
++    sys.exit("no AUTOEXEC.BAT")
++open(dst, "wb").write(d)
+diff --git a/port/tools/dsk_compare.py b/port/tools/dsk_compare.py
+new file mode 100644
+index 0000000..80770f3
+--- /dev/null
++++ b/port/tools/dsk_compare.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python3
++"""dsk_compare.py before.dsk after.img: which sectors of a 720 KB MSX-DOS image a run changed,
++and the directory afterwards with each file checked for a whole cluster chain. Used on the
++whole-core bench's disk_after.img. Both files are only read."""
++import struct, sys
++
++a, b = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
++assert len(a) == len(b), "sizes differ"
++changed = [i for i in range(len(a) // 512) if a[i * 512:(i + 1) * 512] != b[i * 512:(i + 1) * 512]]
++print("changed sectors:", changed)
++bps, spc, res, nfat, nroot = struct.unpack_from("<HBHBH", b, 11)
++spf = struct.unpack_from("<H", b, 22)[0]
++root, fat = bps * (res + nfat * spf), b[bps * res:bps * (res + spf)]
++data = root + nroot * 32
++print("both FAT copies equal:", fat == b[bps * (res + spf):bps * (res + 2 * spf)])
++
++
++def entry(n):
++    v = fat[n * 3 // 2] | fat[n * 3 // 2 + 1] << 8
++    return v >> 4 if n & 1 else v & 0xfff
++
++
++files = {}
++for i in range(nroot):
++    e = b[root + 32 * i:root + 32 * i + 32]
++    if e[0] in (0, 0xe5) or e[11] & 0x18:
++        continue
++    name, size, c = e[:11].decode("ascii", "replace"), struct.unpack_from("<I", e, 28)[0], struct.unpack_from("<H", e, 26)[0]
++    body = b""
++    while 2 <= c < 0xff0 and len(body) < size:
++        body += b[data + (c - 2) * spc * bps:data + (c - 1) * spc * bps]
++        c = entry(c)
++    files[name] = body[:size]
++    print(f"  {name} {size:7d} {'chain ok' if len(body) >= size else 'CHAIN SHORT'}")
++if "W       BAT" in files:
++    print("W.BAT equals AUTOEXEC.BAT:", files["W       BAT"] == files.get("AUTOEXECBAT"), files["W       BAT"])
+diff --git a/port/tools/iocheck.py b/port/tools/iocheck.py
+new file mode 100644
+index 0000000..cc06084
+--- /dev/null
++++ b/port/tools/iocheck.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++# Taken from ../pce/tools/iocheck.py; pin list adapted (both bank pins; CKE is tied high).
++"""iocheck.py impl/pnr/msx_tr_content.html: for every SDRAM pin signal, finds in
++Gowin's timing report the register at the other end of the pad and fails unless
++it sits in that pad's own I/O cell. Needs the report_timing lines of msx.sdc."""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++text = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"</tr>", "\n", page)))
++lines = [re.sub(r"\s+", " ", l).strip() for l in text.split("\n") if l.strip()]
++site = re.compile(r"\bIO[TBLR]\d+\[\w\]|\bR\d+C\d+\[\d\]\[\w\]")
++found = {}          # (pad, kind) -> set of (register, register site, pad site)
++i = 0
++while i < len(lines):
++    if lines[i] != "Path Summary:":
++        i += 1
++        continue
++    j = i
++    while lines[j] != "From":
++        j += 1
++    src = lines[j + 1]
++    dst = lines[j + 3]
++    k = j
++    while not lines[k].startswith("Data Arrival Path"):
++        k += 1
++    rows = []
++    while not lines[k].startswith("Data Required Path"):
++        rows.append(lines[k])
++        k += 1
++    blk = " ".join(rows)
++    # (site, node) pairs in order
++    nodes = re.findall(r"(IO[TBLR]\d+\[\w\]|R\d+C\d+\[\d\]\[\w\]) (\S+)", blk)
++    if "sdram" in dst and "buf" in dst:           # register -> pad
++        reg = [(n, s) for s, n in nodes if n.startswith(src + "/")]
++        pad = [s for s, n in nodes if n.startswith(dst + "/")]
++        if reg and pad:
++            kind = "oe" if "dq_oen" in src else "out"
++            found.setdefault((dst, kind), set()).add((src, reg[0][1], pad[-1]))
++    elif "sdram" in src and "buf" in src:         # pad -> register
++        reg = [(n, s) for s, n in nodes if n.startswith(dst + "/")]
++        pad = [s for s, n in nodes if n.startswith(src + "/")]
++        if reg and pad:
++            found.setdefault((src, "in"), set()).add((dst, reg[-1][1], pad[0]))
++    i = k
++
++want = [("O_sdram_%s_obuf" % n, "out") for n in
++        ["addr_%d" % a for a in range(11)] + ["ba_0", "ba_1"] +
++        ["dqm_%d" % a for a in range(4)] + ["ras_n", "cas_n", "wen_n"]]
++want += [("IO_sdram_dq_%d_iobuf" % a, k) for a in range(32) for k in ("out", "oe", "in")]
++# O_sdram_cke and O_sdram_cs_n are constants: no register.
++bad = 0
++for key in want:
++    got = found.get(key)
++    if not got:
++        print("not in the report: %s %s" % key)
++        bad += 1
++        continue
++    for reg, rs, ps in sorted(got):
++        ok = rs == ps
++        bad += not ok
++        if len(sys.argv) > 2 or not ok:
++            print("%-24s %-3s register %-24s at %-10s pad cell %-8s %s" %
++                  (key[0], key[1], reg, rs, ps, "ok" if ok else "NOT IN THE I/O CELL"))
++print("I/O cells: %d of %d register-pad connections checked, %d bad"
++      % (len(want) - bad, len(want), bad))
++sys.exit(1 if bad else 0)
+diff --git a/port/tools/make_blank_dsk.py b/port/tools/make_blank_dsk.py
+new file mode 100644
+index 0000000..cc67f47
+--- /dev/null
++++ b/port/tools/make_blank_dsk.py
+@@ -0,0 +1,18 @@
++#!/usr/bin/env python3
++"""A blank, empty 720 KB MSX-DOS floppy image (FAT12, media F9) for a first mount test.
++make_blank_dsk.py out.dsk"""
++import struct, sys
++img = bytearray(720 * 1024)
++bs = bytearray(512)
++bs[0:3] = b"\xeb\xfe\x90"
++bs[3:11] = b"MSXBLANK"
++struct.pack_into("<HBHBHHBHHHL", bs, 11, 512, 2, 1, 2, 112, 1440, 0xF9, 3, 9, 2, 0)
++# an MSX calls the boot sector at offset 0x1E: without a RET there the machine runs into
++# zeros and hangs on a blank screen (seen in MAME with the first form of this disk)
++bs[0x1e] = 0xC9
++bs[510:512] = b"\x55\xaa"
++img[0:512] = bs
++for fat in (1, 4):
++    img[fat * 512:fat * 512 + 3] = b"\xf9\xff\xff"
++img[7 * 512:7 * 512 + 32] = b"MSXBLANK   " + bytes([0x08]) + bytes(20)
++open(sys.argv[1], "wb").write(img)
+diff --git a/port/tools/make_config.py b/port/tools/make_config.py
+new file mode 100755
+index 0000000..7133331
+--- /dev/null
++++ b/port/tools/make_config.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++"""config.xml -> gen/config.hex: gzip compressed, one byte per line, zero
++padded to the size of the ROM in rtl/sysctrl_sms.v."""
++import gzip
++import pathlib
++import sys
++import xml.dom.minidom
++
++root = pathlib.Path(__file__).resolve().parent.parent
++size = 1024
++text = (root / "config.xml").read_bytes()
++xml.dom.minidom.parseString(text)          # must be well formed
++packed = gzip.compress(text, compresslevel=9, mtime=0)
++if len(packed) >= size:
++    sys.exit(f"config.xml packs to {len(packed)} bytes, the ROM holds {size - 1}")
++if len(text) >= 8191:
++    sys.exit("config.xml is longer than the Pico reads")
++out = root / "gen"
++out.mkdir(exist_ok=True)
++data = packed + bytes(size - len(packed))
++(out / "config.hex").write_text("".join(f"{b:02x}\n" for b in data))
++(out / "config.xml.gz").write_bytes(packed)
++print(f"gen/config.hex: {len(text)} bytes of XML, {len(packed)} packed")
+diff --git a/port/tools/make_rtl.py b/port/tools/make_rtl.py
+new file mode 100644
+index 0000000..f3b93fa
+--- /dev/null
++++ b/port/tools/make_rtl.py
+@@ -0,0 +1,582 @@
++#!/usr/bin/env python3
++"""Makes the patched copies of upstream files in rtl/ (and patches/*.diff).
++Every replacement must match exactly once, else this fails loudly.
++Upstream (RetroSilicon/MSXnano standalone 38eb7cd) stays unchanged in upstream/."""
++import difflib, pathlib, sys
++sys.dont_write_bytecode = True
++import sdram_cmd
++root = pathlib.Path(__file__).resolve().parent.parent
++up = root / "upstream" / "fpga"
++
++def patch(src, dst, edits, pre=None):
++    t = (up / src).read_text()
++    if pre: t = pre(t)
++    for old, new in edits:
++        if t.count(old) != 1:
++            sys.exit(f"{src}: expected exactly one match ({t.count(old)}) for:\n{old[:120]}")
++        t = t.replace(old, new)
++    (root / "rtl" / dst).write_text(t)
++    d = difflib.unified_diff((up / src).read_text().splitlines(True), t.splitlines(True), f"a/{src}", f"b/{dst}")
++    (root / "patches" / (dst + ".diff")).write_text("".join(d))
++
++# ---------------------------------------------------------------- VDP + HDMI
++patch("tn_vdp_v3_v9958/src/v9958_top.v", "v9958_top.v", [
++ ("    output VideoDHClk,\n    output VideoDLClk\n",
++  "    output VideoDHClk,\n    output VideoDLClk,\n\n"
++  "    // the Companion's overlay bytes (same clock as clk)\n"
++  "    input        osd_strobe,\n    input        osd_start,\n    input  [7:0] osd_data,\n    output       osd_status\n"),
++ ("    assign dvi_r = (scanlin && cy[0]) ? { 1'b0, VideoR,   1'b0 } : {VideoR,   2'b0 };\n"
++  "    assign dvi_g = (scanlin && cy[0]) ? { 1'b0, VideoG,   1'b0 } : {VideoG,   2'b0 };\n"
++  "    assign dvi_b = (scanlin && cy[0]) ? { 1'b0, VideoB,   1'b0 } : {VideoB,   2'b0 };\n",
++  """    // The overlay centres itself on the two sync pulses it is given: they are
++    // placed so that its window lands in the middle of the 720 x 480 (576)
++    // picture (frame 858 x 525, PAL 864 x 625; the picture starts at cx = cy = 0).
++    wire [10:0] osd_fw = pal_mode ? 11'd864 : 11'd858;
++    wire [9:0]  osd_fh = pal_mode ? 10'd625 : 10'd525;
++    wire [10:0] osd_hs0 = (osd_fw >> 1) + 11'd360;
++    wire [9:0]  osd_vs0 = (osd_fh >> 1) + (pal_mode ? 10'd288 : 10'd240);
++    wire osd_hs = (cx >= osd_hs0) && (cx < osd_hs0 + 11'd40);
++    wire osd_vs = !((cy >= osd_vs0) && (cy < osd_vs0 + 10'd5));
++    wire [5:0] osd_r, osd_g, osd_b;
++    osd_u8g2 osd (
++        .clk(clk_w), .reset(reset_w),
++        .data_in_strobe(osd_strobe), .data_in_start(osd_start), .data_in(osd_data),
++        .hs(osd_hs), .vs(osd_vs),
++        .r_in(VideoR), .g_in(VideoG), .b_in(VideoB),
++        .r_out(osd_r), .g_out(osd_g), .b_out(osd_b), .osd_status(osd_status)
++    );
++    assign dvi_r = (scanlin && cy[0]) ? { 1'b0, osd_r,   1'b0 } : {osd_r,   2'b0 };
++    assign dvi_g = (scanlin && cy[0]) ? { 1'b0, osd_g,   1'b0 } : {osd_g,   2'b0 };
++    assign dvi_b = (scanlin && cy[0]) ? { 1'b0, osd_b,   1'b0 } : {osd_b,   2'b0 };
++"""),
++ # audio crossing: the word that the HDMI logic takes at the rising edge of the audio
++ # clock now changes only at its falling edge, half a sample period earlier
++ ("""    wire clk_audio;
++    CLOCK_DIV #(
++""", """    wire clk_audio;
++    wire clk_audio_fall;
++    CLOCK_DIV #(
++"""),
++ ("""        .clk_src(clk_w),
++        .clk_div(clk_audio)
++    );
++""", """        .clk_src(clk_w),
++        .clk_div(clk_audio),
++        .clk_fall(clk_audio_fall)
++    );
++"""),
++ ("""    always @(posedge clk_w) begin       // crossing clock domain
++        audio_sample_word0[0] <= sample_w;
++        audio_sample_word[0] <= audio_sample_word0[0];
++        audio_sample_word0[1] <= sample_w;
++        audio_sample_word[1] <= audio_sample_word0[1];
++    end
++""", """    always @(posedge clk_w) begin       // crossing clock domain
++        audio_sample_word0[0] <= sample_w;
++        audio_sample_word0[1] <= sample_w;
++        if (clk_audio_fall) begin       // msx port: held still around the rising edge (msx.sdc)
++            audio_sample_word[0] <= audio_sample_word0[0];
++            audio_sample_word[1] <= audio_sample_word0[1];
++        end
++    end
++"""),
++ # the serialisers' reset: only the pixel PLL's lock. Upstream also reset them with the
++ # machine reset and with s1_n (a register that is constant after the first clock), timed
++ # paths into the 135 MHz serialisers' asynchronous reset that failed by up to 2.6 ns.
++ # Neither is needed there: the HDMI encoder keeps the machine reset, and the PLL cannot
++ # be locked before s1_n has released its reset.
++ ("serializer(.clk_pixel(clk_w), .clk_pixel_x5(clk_135_w), .reset(reset_w),",
++  "serializer(.clk_pixel(clk_w), .clk_pixel_x5(clk_135_w), .reset(~clk_135_lock_w),"),
++])
++
++# ---------------------------------------------------------------- audio clock divider
++# The divided clock leaves through its own register: upstream's toggle flip-flop fed both
++# its own D input and the audio clock net, so the timing analyser saw the clock used as
++# data (the one hold violation left in the third build).
++patch("tn_vdp_v3_v9958/src/clockdiv.v", "clockdiv.v", [
++ ("""    input clk_src,
++    output clk_div
++""", """    input clk_src,
++    output clk_div,
++    output clk_fall          // msx port: high for one clk_src cycle just before clk_div falls
++"""),
++ ("""logic clkd;
++
++always_ff@(posedge clk_src)
++begin
++""", """logic clkd;
++logic clk_out;               // msx port: the register that drives the clock leaving here
++logic fall_r;
++
++always_ff@(posedge clk_src)
++begin
++    clk_out <= clkd;
++    fall_r <= 1'b0;
++"""),
++ ("clkd <= ~clkd;", "clkd <= ~clkd;\n            fall_r <= clkd;"),
++ ("""assign clk_div = clkd;
++""", """assign clk_div = clk_out;
++assign clk_fall = fall_r;
++"""),
++])
++
++# ---------------------------------------------------------------- PSG envelope
++# Upstream loads the envelope asynchronously with a value that depends on register 13.
++# Gowin builds that with combinational loops (AG0100) that cannot be timed. env_reset and
++# register 13 are registers on the same clock, so the load is made synchronous: the same
++# values, up to one 37 ns cycle later.
++patch("PSG_YM2149/YM2149.vhdl", "YM2149.vhdl", [
++ ("  p_envelope_shape       : process(env_reset, CLK, reg)\n",
++  "  p_envelope_shape       : process(CLK)\n"),
++ ("""    if (env_reset = '1') then
++      -- load initial state""", """    if rising_edge(CLK) then            -- msx port: synchronous load (was asynchronous)
++    if (env_reset = '1') then
++      -- load initial state"""),
++ ("""      env_hold <= '0';
++
++    elsif rising_edge(CLK) then
++""", """      env_hold <= '0';
++
++    else
++"""),
++ ("""    end if;
++  end process;
++
++  p_chan_mixer""", """    end if;
++    end if;
++  end process;
++
++  p_chan_mixer"""),
++])
++
++# ---------------------------------------------------------------- SDRAM
++# The pin side rebuilt as ../pce does it: chip clock = memory clock inverted through the
++# pin's output DDR cell, every command, address, mask, data and output enable register
++# alone behind its pad (so that Gowin puts it in the I/O cell), and one registered read
++# sample. The command sequence and the edge at which the CPU and the VDP get their data
++# are unchanged.
++def pre_mem(t):
++    # the data register and the two read latches are replaced as whole blocks
++    a = t.index("    always @ ( posedge clk_108m ) begin\n        if( ff_sdr_seq == 3'b010 ) begin\n")
++    b = t.index("    //-- Data read latch for CPU")
++    t = t[:a] + open(root / "tools" / "sdram_dq_out.v").read() + t[b:]
++    a = t.index("    //-- Data read latch for CPU")
++    mid = t.index("    reg ff_sdr_seq_5;", a)
++    keep_a = t.index("    always @ ( posedge clk_108m ) begin\n        if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin", mid)
++    b = t.index("    //SDRAM controller state")
++    t = t[:keep_a] + open(root / "tools" / "sdram_dq_in.v").read() + t[b:]
++    return sdram_cmd.rewrite(t, one)
++
++def one(t, old, new):
++    if t.count(old) != 1:
++        sys.exit(f"src/memory.v: expected exactly one match ({t.count(old)}) for:\n{old[:120]}")
++    return t.replace(old, new)
++
++patch("src/memory.v", "memory.v", [
++ ("""    assign O_sdram_clk = clk_108m;
++""", """    // msx port: the chip's clock is clk_108m inverted (D0 goes out while the clock is
++    // high, D1 while it is low): the chip samples half a cycle after the edge that
++    // launches command, address and data, which leave through the same kind of cell.
++    ODDR sdram_clk_oddr (
++        .Q0  (O_sdram_clk),
++        .Q1  (),
++        .D0  (1'b0),
++        .D1  (1'b1),
++        .TX  (1'b0),
++        .CLK (clk_108m)
++    );
++    // one output and one enable register per data pin (kept apart, so that each sits in
++    // its I/O cell); dq_oen = 1 means not driving. dq_in: the only read sample.
++    reg [31:0] dq_out /* synthesis syn_preserve = 1 */;
++    reg [31:0] dq_oen /* synthesis syn_preserve = 1 */;
++    reg [31:0] dq_in  /* synthesis syn_preserve = 1 */;
++    always @ (posedge clk_108m) dq_in <= IO_sdram_dq;
++"""),
++ ("""    assign IO_sdram_dq = SdrDat;
++""", """    genvar dqi;
++    generate
++        for (dqi = 0; dqi < 32; dqi = dqi + 1) begin : dq_pad
++            assign IO_sdram_dq[dqi] = dq_oen[dqi] ? 1'bz : dq_out[dqi];
++        end
++    endgenerate
++"""),
++ ("""    reg  [31:0] SdrDat;
++""", ""),
++], pre=pre_mem)
++
++
++# ---------------------------------------------------------------- top
++HEADER = open(root / "tools" / "top_header.v").read()
++def pre_top(t):
++    a = t.index("module top"); b = t.index("initial begin")
++    t = t[:a] + HEADER + t[b:]
++    # --- the SD reader becomes the Companion's mounted image
++    a = t.index("    sd_reader #(")
++    b = t.index("assign sd_dat3 = 1;")
++    b = t.index("\n", b) + 1
++    t = t[:a] + open(root / "tools" / "sd_adapter.v").read() + t[b:]
++    # --- the Companion
++    a = t.index("wire [127:0] keyboard;\nfpga_companion fpga_companion_inst")
++    b = t.index("usb_keyboard_msx usb_keyboard_msx")
++    t = t[:a] + open(root / "tools" / "companion_inst.v").read() + "\n" + open(root / "tools" / "cart_inst.v").read() + t[b:]
++    return t
++
++COMPANION_OLD_A = t_a = None
++patch("top.v", "msx_top.v", [
++ # EX3638: these were used before their declaration (Gowin makes a 1 bit net first):
++ # the declarations moved to the header (VrmDbi2 and megaram_addr are vectors)
++ ("    wire ex_bus_clk_3m6;\n", ""),
++ ("    wire clk_27m;\n", ""),
++ ("    wire clock_locked;\n", ""),
++ ("    wire ex_bus_reset_n;\n", ""),
++ ("    wire vdp_int;\n", ""),
++ ("reg [15:0] VrmDbi2;\n", ""),
++ ("    wire megaram_req;\n    wire megaram_wrt;\n    wire [20:0] megaram_addr;\n", ""),
++ ("    reg config_update;\n    wire config_enable_scanlines;\n", "    reg config_update;\n"),
++ ("    reg flash_wait_n;\n", ""),
++ # reset: the button and the Companion's R
++ ("assign ex_bus_reset_n = ~s1 && clock_locked;",
++  "// registered: a timed, single-clock reset (the unregistered form was timed as a path from a\n"
++  "    // falling 'clock' ex_bus_reset_n into the HDMI logic and failed by 6.6 ns)\n"
++  "    reg ex_bus_reset_ff = 1'b0;\n    reg s1_ff = 1'b0;\n"
++  "    always @(posedge clk_27m) begin s1_ff <= s1; ex_bus_reset_ff <= ~s1_ff && clock_locked && ~cfg_machine_reset; end\n"
++  "    assign ex_bus_reset_n = ex_bus_reset_ff;"),
++ # leds
++ ("    assign led[5:0] = keyboard_data[5:0];\n", "    assign led = ~{4'b0000, comp_leds};\n"),
++ # no debug UART
++ ("   msx2p_debug debug (", "   /* msx2p_debug removed (uart_tx pin not used) \n   msx2p_debug debug ("),
++ ("       .boot_ok( )\n   );\n", "       .boot_ok( )\n   ); */\n"),
++ ("        .pulse_in(s2),", "        .pulse_in(1'b0),"),
++ # volume
++ ("        .audio_sample   (audio_sample),", "        .audio_sample   (audio_vol),"),
++ # vdp overlay
++ ("        .VideoDLClk(VideoDLClk),\n\n        .tmds_clk_p",
++  "        .VideoDLClk(VideoDLClk),\n\n        .osd_strobe(osd_strobe), .osd_start(osd_start), .osd_data(osd_data), .osd_status(osd_status),\n\n        .tmds_clk_p"),
++ # joystick on the PSG's port A (reg 14), selected by reg 15 bit 6
++ ("wire psg_req_r;\nassign psg_req_r = (bus_addr[7:0] == 8'hA2 && bus_iorq_n == 0 && bus_m1_n == 1 && bus_rd_n == 0) ? 1 : 0;\n",
++  open(root / "tools" / "psg_joy.v").read()),
++ ("                (psg_req_r == 1) ? 8'b11111111 :", "                (psg_req_r == 1) ? psg_joy_data :"),
++ # settings come from the Companion, not from the program inside the MSX
++ ("""    always @ (posedge clk_27m) begin
++        if (config_update == 1) begin
++            config1_ff <= config1_temp_ff;
++            config2_ff <= config2_temp_ff;
++        end
++        if (ocm_update == 1) begin
++            config1_ff[7:6] <= 2'b10;
++            config1_ff[1] <= 1;
++            ocm_slot2_prev <= { iSlt2_linear, Slot2Mode };
++        end
++    end
++""",
++  """    // bits of config1: 0 mapper, 1 MegaRAM, 2 no ghost SCC when 1, 3 scanlines,
++    // 5:4 mapper slot, 7:6 MegaRAM slot (3 = slot 3-0, 1, 2)
++    // with a cartridge the MegaRAM is its ROM, in slot 1, and the mapper RAM may not be there
++    wire [1:0] cfg_mapper_slot  = (cfg_mapper == 2'd0 || (cart_present && cfg_mapper == 2'd1)) ? 2'b11 : cfg_mapper;
++    wire [1:0] cfg_mega_slot    = cart_present ? 2'b01 : (cfg_mega == 2'd0) ? 2'b11 : cfg_mega;
++    always @ (posedge clk_27m) begin
++        config1_ff <= { cfg_mega_slot, cfg_mapper_slot, cfg_scan, 1'b0, 1'b1, 1'b1 };
++        config2_ff <= 8'h07;
++        ocm_slot2_prev <= { iSlt2_linear, Slot2Mode };
++    end
++"""),
++ # the processor's read data: the selections that came straight from RD and IORQ (which
++ # change at the falling edge of clk_54m) went through eight levels of logic in the half
++ # cycle left, the build's thinnest path (0.1 ns) and with the cartridge logic added not met.
++ # They are now registered first; the data register follows one clk_54m cycle (18.5 ns) later
++ # than upstream's, long before the processor takes it (its read cycles are some hundred ns).
++ ("""    always @ (posedge clk_54m) begin
++        cpu_din <= 
++                (mapper_port_read==1) ? mapper_read_data :
++                (psg_req_r == 1) ? psg_joy_data :
++                (ppi_portb_req_r == 1) ? keyboard_data :
++                `ifdef ENABLE_V9958
++                     ( vdp_csr_n == 0) ? vdp_dout :
++                `endif
++                `ifdef ENABLE_MAPPER
++                     ( mapper_read == 1) ? mapper_dout :
++                `endif
++""", """    reg sel_mapper_port, sel_psg, sel_keys, sel_vdp, sel_mapper, sel_sd, sel_sram, sel_megaram;
++    reg sel_config, sel_swio, sel_rtc, sel_ppi;
++    always @ (posedge clk_54m) begin
++        sel_mapper_port <= mapper_port_read;
++        sel_psg <= psg_req_r;
++        sel_keys <= ppi_portb_req_r;
++        sel_vdp <= ~vdp_csr_n;
++        sel_mapper <= mapper_read;
++        sel_sd <= sd_busreq_w;
++        sel_sram <= sram_busreq_w;
++        sel_megaram <= megaram_req;
++        sel_config <= config_req == 1 && config_ok == 1;
++        sel_swio <= config_req == 1 && config_ok == 0;
++        sel_rtc <= rtc_req_r;
++        sel_ppi <= ppi_req_r;
++    end
++    always @ (posedge clk_54m) begin
++        cpu_din <= 
++                (sel_mapper_port) ? mapper_read_data :
++                (sel_psg) ? psg_joy_data :
++                (sel_keys) ? keyboard_data :
++                `ifdef ENABLE_V9958
++                     ( sel_vdp ) ? vdp_dout :
++                `endif
++                `ifdef ENABLE_MAPPER
++                     ( sel_mapper ) ? mapper_dout :
++                `endif
++"""),
++ ("""                     ( sd_busreq_w == 1) ? sd_cd_w :
++                     ( sram_busreq_w == 1) ? sram_cd_w :""", """                     ( sel_sd ) ? sd_cd_w :
++                     ( sel_sram ) ? sram_cd_w :"""),
++ ("""                     ( megaram_req == 1 ) ? megaram_dout:""", """                     ( sel_megaram ) ? megaram_dout:"""),
++ ("""                     ( config_req == 1 && config_ok == 1) ? config_dout :
++                     ( config_req == 1 && config_ok == 0) ? swio_dout :""", """                     ( sel_config ) ? config_dout :
++                     ( sel_swio ) ? swio_dout :"""),
++ ("""                     ( rtc_req_r == 1 ) ? rtc_dout :""", """                     ( sel_rtc ) ? rtc_dout :"""),
++ ("""                     ( ppi_req_r == 1 ) ? ppi_port_a :""", """                     ( sel_ppi ) ? ppi_port_a :"""),
++ # the disk: with no image nothing would ever answer a sector request, and the Nextor driver
++ # then waits for many seconds, again and again: such a command is dropped (and one that is
++ # waiting is dropped when the disk is ejected)
++ ("            if (sd_done_w) begin\n                ff_sd_rstart <= '0;",
++  "            if (sd_done_w || !sd_mounted_w) begin\n                ff_sd_rstart <= '0;"),
++ ("                            ff_sd_rstart <= ff_sd_rstart | cpu_dout[0];\n"
++  "                            ff_sd_wstart <= ff_sd_wstart | cpu_dout[1];\n",
++  "                            ff_sd_rstart <= ff_sd_rstart | (cpu_dout[0] & sd_mounted_w);\n"
++  "                            ff_sd_wstart <= ff_sd_wstart | (cpu_dout[1] & sd_mounted_w);\n"),
++ # disk writes: sd_card (unlike upstream's sd_reader) does not raise outen while it writes,
++ # it only moves the address of a clocked RAM: read the buffer for as long as the write runs
++ ("        .rden_b(ff_sd_wstart && sd_outen_w),", "        .rden_b(ff_sd_wstart),"),
++ # Nextor ROM in flash at 0x500000 (not 0x100000: that is the Atari ST TOS)
++ ("megarom_addr = { 8'b00001000, megarom_page, bus_addr[13:0] };",
++  "megarom_addr = { 8'b00101000, megarom_page, bus_addr[13:0] };"),
++ ("ff_flash_addr <= 24'h100000;", "ff_flash_addr <= 24'h500000;"),
++ # the slot settings were latches gated by the reset (Gowin then treats the reset net as a
++ # clock); now flip-flops that follow while the machine is in reset
++ ("""    always_latch begin
++        if (~bus_reset_n) begin
++""", """    always @ (posedge clk_27m) begin     // msx port: was always_latch
++        if (~bus_reset_n || ld_busy) begin  // and while a cartridge is loading
++"""),
++ # a cartridge takes the disk system's place: no disk ROM and no disk registers
++ ("            config_enable_sdcard <= config2_ff[0];\n",
++  "            config_enable_sdcard <= config2_ff[0] && !cart_present;\n"),
++ # ---------------- the cartridge
++ # the processor starts when the loader has finished
++ (".RESET_n   (bus_reset_n & reset3_n),", ".RESET_n   (bus_reset_n & reset3_n & ~ld_busy),"),
++ # the loader writes through the MegaRAM's memory port and asks for refresh
++ ("""    .mapper_din(cpu_dout),
++""", """    .mapper_din(ld_busy ? ld_data : cpu_dout),
++"""),
++ ("""    .megaram_req(megaram_req),
++    .megaram_write(megaram_wrt),
++""", """    .megaram_req(megaram_req | ld_wr),
++    .megaram_write(megaram_wrt | ld_wr),
++"""),
++ ("""    .megaram_addr(megaram_addr),
++    .vram_din(VrmDbo),
++""", """    .megaram_addr(ld_busy ? ld_addr : megaram_addr),
++    .vram_din(VrmDbo),
++"""),
++ ("""    .bus_rfsh_n(bus_rfsh_n),
++
++    .mapper_dout(mapper_dout),""", """    .bus_rfsh_n(bus_rfsh_n & ~ld_rfsh),
++
++    .mapper_dout(mapper_dout),"""),
++ # mapper of the cartridge in place of the one the MSX program may set
++ ("    assign map_sel = Slot2Mode;\n    assign map_linear = iSlt2_linear;\n",
++  "    assign map_sel = !cart_present ? Slot2Mode : (cart_kind == 3'd3) ? 2'b01 : (cart_kind == 3'd4) ? 2'b11 : 2'b00;\n"
++  "    assign map_linear = cart_present ? 1'b0 : iSlt2_linear;\n"),
++ ("""    megaram_scc megaram1 (
++        .clk_27m (clk_54m),
++        .bus_reset_n (bus_reset_n),
++""", """    megaram_scc megaram1 (
++        .clk_27m (clk_54m),
++        .bus_reset_n (bus_reset_n & ~ld_busy),
++        .cart (cart_present),
++        .kind (cart_kind),
++        .mask (cart_mask),
++        .bus_mreq_n (bus_mreq_n),
++"""),
++ # no sound chip behind a cartridge that has none
++ ("config_enable_megaram12 == 1 && scc_sound_disable == 0 && scc_enable == 1",
++  "config_enable_megaram12 == 1 && scc_sound_disable == 0 && !cart_no_scc && scc_enable == 1"),
++ # the disk buffer is lent to the loader
++ ("        .rden_a(bus_clk_3m6_27 && sram_cs_w && ~bus_rd_n),\n        .address_a(bus_addr[8:0]),",
++  "        .rden_a(ld_busy || (bus_clk_3m6_27 && sram_cs_w && ~bus_rd_n)),\n        .address_a(ld_busy ? ld_baddr : bus_addr[8:0]),"),
++ ("        .wren_b(ff_sd_rstart && sd_outen_w),", "        .wren_b((ff_sd_rstart || ld_sd_rd) && sd_outen_w),"),
++], pre=pre_top)
++
++
++# ---------------------------------------------------------------- MegaRAM: cartridge mappers
++# With a cartridge loaded (cart = 1) upstream's MegaRAM is its ROM: never writable (the mode
++# registers cannot be set), bank numbers cut to the file's size, upstream's Konami SCC,
++# ASCII 8 and ASCII 16 decoders, and three more: plain Konami, none, and Irem's Super Lode
++# Runner. Without a cartridge it behaves as upstream's. The SCC enable is now a flag set
++# with bank register 2 (it compared that register with 3Fh, which a bank mask would defeat).
++patch("src/megaram.v", "megaram.v", [
++ ("""    input wire map_linear,
++""", """    input wire map_linear,
++    input wire cart,                 // msx port: a cartridge file is loaded
++    input wire [2:0] kind,           // 1 Konami, 2 Konami SCC, 3 ASCII8, 4 ASCII16,
++                                     // 5 Super Lode Runner, 6 none (rtl/cart_loader.v)
++    input wire [7:0] mask,           // bank number mask, FFh without a cartridge
++    input wire bus_mreq_n,
++"""),
++ ("""	//`default_nettype none
++""", """	//`default_nettype none
++
++    reg [7:0] megaram_reg0;
++    reg [7:0] megaram_reg1;
++    reg [7:0] megaram_reg2;
++    reg [7:0] megaram_reg3;
++    reg megaram_reg_H;
++    reg megaram_reg_L;
++    reg [7:0] megaram_mode_a;
++    reg [7:0] megaram_mode_b;
++    reg scc_on;                      // bank register 2 was last written with 3Fh
++"""),
++ ("megaram_reg2[5:0] == 6'b111111  ) ? 1 : 0;", "scc_on == 1  ) ? 1 : 0;"),
++ # Super Lode Runner answers at 8000h only: its banks begin with a header, which the BIOS
++ # would also find at 4000h, and the game then never starts (tried in MAME)
++ ("assign megaram_req = ( megaram_sel_memory == 1 ) ? scc_req : 0;",
++  "assign megaram_req = ( megaram_sel_memory == 1 && !(cart && kind == 3'd5 && bus_addr[15:14] != 2'b10) ) ? scc_req : 0;"),
++ # the registers declared before their first use (upstream declares them further down)
++ ("""    reg [7:0] megaram_reg0;
++    reg [7:0] megaram_reg1;
++    reg [7:0] megaram_reg2;
++    reg [7:0] megaram_reg3;
++    reg megaram_reg_H;
++    reg megaram_reg_L;
++    reg [7:0] megaram_mode_a;
++    reg [7:0] megaram_mode_b;
++
++    always @( posedge clk_27m ) begin
++""", """    wire is_konami = cart && kind == 3'd1;
++    wire is_none   = cart && (kind == 3'd5 || kind == 3'd6 || kind == 3'd0);
++    wire is_ascii8 = cart && kind == 3'd3;
++    wire is_ascii16 = cart && kind == 3'd4;
++    wire is_slr    = cart && kind == 3'd5;
++    wire [7:0] bank = cpu_dout & mask;
++    wire [7:0] bank16 = (cart ? { cpu_dout[6:0], 1'b0 } : { cpu_dout[7], cpu_dout[5:0], 1'b0 }) & mask;
++    wire [7:0] bank16h = (cart ? { cpu_dout[6:0], 1'b1 } : { cpu_dout[7], cpu_dout[5:0], 1'b1 }) & mask;
++    // the registers at reset, as each cartridge type starts
++    wire [7:0] init0 = is_slr ? (8'd2 & mask) : 8'd0;
++    wire [7:0] init1 = (is_ascii8 ? 8'd0 : is_slr ? 8'd3 : 8'd1) & mask;
++    wire [7:0] init2 = ((is_ascii8 || is_ascii16 || is_slr) ? 8'd0 : 8'd2) & mask;
++    wire [7:0] init3 = (is_ascii8 ? 8'd0 : (is_ascii16 || is_slr) ? 8'd1 : 8'd3) & mask;
++    // Super Lode Runner: a write to address 0, in whatever slot, selects 16 KB at 8000h
++    reg slr_zero;
++    always @( posedge clk_27m ) slr_zero <= is_slr && bus_addr == 16'h0000;
++    wire slr_wr = slr_zero && bus_mreq_n == 0 && bus_wr_n == 0;
++
++    always @( posedge clk_27m ) begin
++"""),
++ ("""            megaram_reg0	<= 8'h00;
++            megaram_reg1	<= 8'h01;
++            megaram_reg2	<= 8'h02;
++            megaram_reg3	<= 8'h03;
++""", """            megaram_reg0	<= init0;
++            megaram_reg1	<= init1;
++            megaram_reg2	<= init2;
++            megaram_reg3	<= init3;
++            scc_on          <= 1'b0;
++"""),
++ ("""        else if (scc_wrt == 1) begin
++            if (map_sel[0] == 0) begin
++""", """        else if (slr_wr == 1) begin
++            megaram_reg2 <= bank16;
++            megaram_reg3 <= bank16h;
++        end
++        else if (scc_wrt == 1) begin
++            if (is_konami) begin
++                case (bus_addr[15:13])
++                    3'b011: megaram_reg1 <= bank;
++                    3'b100: megaram_reg2 <= bank;
++                    3'b101: megaram_reg3 <= bank;
++                    default: ;
++                endcase
++            end
++            else if (is_none) begin
++            end
++            else if (map_sel[0] == 0) begin
++"""),
++ ("""                            megaram_reg0 <= cpu_dout;
++                        end
++                    end
++                    //Mapped I/O port access on 7000-77FFh ... Bank register write
++                    5'b01110: begin""", """                            megaram_reg0 <= bank;
++                        end
++                    end
++                    //Mapped I/O port access on 7000-77FFh ... Bank register write
++                    5'b01110: begin"""),
++ ("""                            megaram_reg1 <= cpu_dout;
++                        end
++                    end
++                    //Mapped I/O port access on 9000-97FFh""", """                            megaram_reg1 <= bank;
++                        end
++                    end
++                    //Mapped I/O port access on 9000-97FFh"""),
++ ("""                        if (megaram_mode_b[4] == 0 ) begin
++                            megaram_reg2 <= cpu_dout;
++""", """                        if (megaram_mode_b[4] == 0 ) begin
++                            megaram_reg2 <= bank;
++                            scc_on <= cpu_dout[5:0] == 6'h3f;
++"""),
++ ("""                            megaram_reg3 <= cpu_dout;
++                        end
++                    end
++                    //Mapped I/O port access on 7FFE-7FFFh""", """                            megaram_reg3 <= bank;
++                        end
++                    end
++                    //Mapped I/O port access on 7FFE-7FFFh"""),
++ ("if ( megaram_3fe == 1 && megaram_mode_b[5:4] == 2'b00 ) begin", "if ( !cart && megaram_3fe == 1 && megaram_mode_b[5:4] == 2'b00 ) begin"),
++ ("if ( megaram_3fe == 1 && megaram_mode_a[6] == 0 && megaram_mode_a[4] == 0 ) begin", "if ( !cart && megaram_3fe == 1 && megaram_mode_a[6] == 0 && megaram_mode_a[4] == 0 ) begin"),
++ ("""                            megaram_reg0 <= cpu_dout;
++                        end
++                        //ASC8K / 6800-6FFFh""", """                            megaram_reg0 <= bank;
++                        end
++                        //ASC8K / 6800-6FFFh"""),
++ ("""                            megaram_reg1 <= cpu_dout;
++                        end
++                        //ASC16K / 6000-67FFh""", """                            megaram_reg1 <= bank;
++                        end
++                        //ASC16K / 6000-67FFh"""),
++ ("""                            megaram_reg0 <= { cpu_dout[7], cpu_dout[5:0], 1'b0 };
++                            megaram_reg1 <= { cpu_dout[7], cpu_dout[5:0], 1'b1 };""", """                            megaram_reg0 <= bank16;
++                            megaram_reg1 <= bank16h;"""),
++ ("""                            megaram_reg2 <= cpu_dout;
++                        end
++                        //ASC8K / 7800-7FFFh""", """                            megaram_reg2 <= bank;
++                        end
++                        //ASC8K / 7800-7FFFh"""),
++ ("""                            megaram_reg3 <= cpu_dout;
++                        end
++                        //ASC16K / 7000-77FFh""", """                            megaram_reg3 <= bank;
++                        end
++                        //ASC16K / 7000-77FFh"""),
++ ("""                            megaram_reg2 <= { cpu_dout[7], cpu_dout[5:0], 1'b0 };
++                            megaram_reg3 <= { cpu_dout[7], cpu_dout[5:0], 1'b1 };""", """                            megaram_reg2 <= bank16;
++                            megaram_reg3 <= bank16h;"""),
++])
++
++# ---------------------------------------------------------------- keyboard: GRAPH, CODE, right Ctrl
++patch("src/usb/usb_keyboard_msx.vhd", "usb_keyboard_msx.vhd", [
++ ("""            IF keyboard(104) = '1' THEN
++                -- CTRL -> row 6, bit1
++                keys(6)(1) <= '0';
++            END IF;
++""", """            IF keyboard(104) = '1' OR keyboard(108) = '1' THEN
++                -- CTRL -> row 6, bit1 (left or right Ctrl, E0 / E4)
++                keys(6)(1) <= '0';
++            END IF;
++
++            -- added for this port: upstream had no GRAPH and CODE keys at all
++            IF keyboard(106) = '1' THEN
++                -- left Alt (E2) -> GRAPH, row 6, bit2
++                keys(6)(2) <= '0';
++            END IF;
++            IF keyboard(110) = '1' THEN
++                -- right Alt (E6) -> CODE, row 6, bit4
++                keys(6)(4) <= '0';
++            END IF;
++"""),
++])
+diff --git a/port/tools/netlist_sim.py b/port/tools/netlist_sim.py
+new file mode 100644
+index 0000000..fd75274
+--- /dev/null
++++ b/port/tools/netlist_sim.py
+@@ -0,0 +1,408 @@
++#!/usr/bin/env python3
++"""netlist_sim.py impl/pnr/msx.vo sim/core/gen/msx_sim.v
++
++Rewrites Gowin's simulation netlist of the WHOLE core (one module instance per LUT,
++flip-flop and memory) as plain assigns and always blocks that Verilator runs fast.
++Written for this project after ../zx81/tools/netlist_fast.py; the behaviour of the
++primitives follows Gowin's simlib/gw2a/prim_sim.v.
++
++What differs from the netlist, all of it at the edges of the chip:
++  * the PLLs and clock dividers are removed: clk_108m, clk_54m, clk_27m and the PLL
++    lock are inputs of the new module, driven by the bench in the built phase relation;
++  * two-way pins become <name>_i / <name>_o / <name>_oe ports (oe = 1: driven);
++  * the TMDS serialisers and LVDS buffers are removed: tmds0/1/2 are the 10-bit words
++    given to the serialisers (what leaves on HDMI);
++  * the SDRAM clock pin is what the ODDR cell makes of clk_108m (its inverse).
++Anything the script does not know stops it.
++"""
++import collections
++import re
++import sys
++
++INST = re.compile(r'^([A-Za-z]\w*)\s+(\\\S+\s|\w+)\s*\($')
++ALU_S = {0: '({0}) ^ ({1})', 1: '({0}) ^ ~({1})',
++         2: '({2}) ? ({0}) ^ ({1}) : ({0}) ^ ~({1})', 3: '({0}) ^ ~({1})',
++         4: '({0}) ^ ~({1})', 5: '~({0}) ^ ({1})', 6: '({0})', 7: '~({0})',
++         8: '({2}) ? ({0}) : ~({0})', 9: '({0}) & ({1})'}
++ALU_C = {0: '({0})', 1: '({0})', 2: '({0})', 3: "1'b1", 4: '({0})',
++         5: '({1})', 6: "1'b0", 7: "1'b1", 8: '({0})', 9: '({0}) & ({1})'}
++
++
++def num(v):
++    v = v.strip().strip('"')
++    m = re.match(r"(\d+)'([bh])([0-9a-fA-F_]+)", v)
++    if m:
++        return int(m.group(3).replace('_', ''), 2 if m.group(2) == 'b' else 16)
++    return v
++
++
++def whole_init(par, row_bits):
++    v = 0
++    for k in range(64):
++        s = par.get('INIT_RAM_%02X' % k)
++        if s:
++            v |= num(s) << (row_bits * k)
++    return v
++
++
++def main(src, dst):
++    lines = open(src, encoding='latin-1').read().splitlines()
++    decls, assigns, instances, params = [], [], [], collections.defaultdict(dict)
++    ports = []
++    i, state = 0, 'head'
++    while i < len(lines):
++        line = re.sub(r'^\s*\(\*.*?\*\)\s*', '', lines[i].rstrip())      # Gowin's attributes
++        s = line.strip()
++        m = INST.match(line)
++        if m and m.group(1) not in ('module',):
++            kind, name = m.group(1), m.group(2).strip()
++            body = []
++            i += 1
++            while True:
++                body.append(lines[i].strip())
++                if lines[i].rstrip().endswith(');'):
++                    break
++                i += 1
++            text = ' '.join(body)[:-2].strip()
++            p = {pm.group(1): pm.group(2).strip() + ' ' for pm in
++                 re.finditer(r'\.(\w+)\(((?:[^()]|\([^()]*\))*)\)', text)}
++            instances.append((kind, name, p))
++        elif s.startswith('defparam'):
++            d = re.match(r'defparam\s+(\\\S+|\w+)\s*\.(\w+)\s*=\s*(.*?);', s)
++            if not d:
++                sys.exit('defparam not understood: ' + s)
++            params[d.group(1).strip()][d.group(2)] = d.group(3).strip()
++        elif s.startswith('wire '):
++            decls.append(s)
++        elif re.match(r'(input|output|inout)\b', s):
++            ports.append(s)
++        elif s.startswith('assign '):
++            assigns.append(s)
++        elif s.startswith('module'):
++            state = 'ports'
++            while not lines[i].rstrip().endswith(');'):
++                i += 1
++        elif s.startswith('endmodule'):
++            break
++        elif s and not s.startswith('//') and not s.startswith('`'):
++            sys.exit('line not understood: ' + s)
++        i += 1
++
++    # ---- clocks: the generators go away, their outputs become inputs
++    gen = {}        # netlist net -> bench input
++    for kind, name, p in instances:
++        if kind == 'rPLL' and 'clk_main' in name:
++            gen[p['CLKOUT'].strip()] = 'sim_clk108'
++            gen[p['LOCK'].strip()] = 'sim_lock'
++        elif kind == 'rPLL':
++            gen[p['LOCK'].strip()] = 'sim_lock'
++            gen[p['CLKOUT'].strip()] = "sim_clk135"
++        elif kind == 'CLKDIV':
++            div = num(params[name]['DIV_MODE'])
++            gen[p['CLKOUT'].strip()] = {'4': 'sim_clk27', '2': 'sim_clk54'}[str(div)]
++    if sorted(set(gen.values())) != ['sim_clk108', 'sim_clk135', 'sim_clk27', 'sim_clk54', 'sim_lock']:
++        sys.exit('clock generators not as expected: %r' % gen)
++    clock_alias = {net: ('posedge', net) for net in gen}
++    # a clock made by inverting another: clock on the other edge of the source
++    inverted = {}
++    for kind, name, p in instances:
++        if kind == 'INV':
++            inverted[p['O'].strip()] = p['I'].strip()
++
++    def edge(clk):
++        c = clk.strip()
++        if c in inverted:
++            return 'negedge %s ' % inverted[c]
++        return 'posedge %s ' % c
++
++    top_in, top_out, io = [], [], []
++    for s in ports:
++        m = re.match(r'(input|output|inout)\s*(\[\d+:\d+\])?\s*(\w+);', s)
++        d, rng, nm = m.group(1), m.group(2) or '', m.group(3)
++        {'input': top_in, 'output': top_out, 'inout': io}[d].append((rng, nm))
++    drop_out = {'data_p', 'data_n', 'clk_p', 'clk_n'}
++    top_out = [(r, n) for r, n in top_out if n not in drop_out]
++
++    new_ports = []
++    body_decls = []
++    out = []
++    for r, n in top_in:
++        new_ports.append('input %s %s' % (r, n))
++    for n in ('sim_clk108', 'sim_clk54', 'sim_clk27', 'sim_clk135', 'sim_lock'):
++        new_ports.append('input %s' % n)
++    for r, n in top_out:
++        new_ports.append('output %s %s' % (r, n))
++    for r, n in io:
++        for suffix, d in (('_i', 'input'), ('_o', 'output'), ('_oe', 'output')):
++            new_ports.append('%s %s %s%s' % (d, r, n, suffix))
++    for k in range(3):
++        new_ports.append('output [9:0] tmds%d' % k)
++    for probe, w in (('dbg_addr', 16), ('dbg_cpu_din', 8), ('dbg_audio', 16), ('dbg_slot', 8),
++                     ('dbg_busy', 1), ('dbg_cart', 1), ('dbg_kind', 3)):
++        new_ports.append('output [%d:0] %s' % (w - 1, probe))
++
++    port_names = {n for _, n in top_in + top_out + io}
++    for s in decls:
++        m = re.match(r'wire\s*(\[\d+:\d+\])?\s*(\\\S+|\w+)\s*;', s)
++        if not m:
++            sys.exit('wire not understood: ' + s)
++        if m.group(2) in port_names:
++            continue
++        body_decls.append(s)
++    names = {re.match(r'wire\s*(\[\d+:\d+\])?\s*(\\\S+|\w+)', s).group(2) for s in body_decls}
++    out += body_decls
++    for net, src_ in gen.items():
++        out.append('assign %s = %s;' % (net + ' ', src_))
++    out += assigns
++
++    clocked = collections.defaultdict(list)
++    grouped = collections.defaultdict(list)
++    asynchronous = collections.defaultdict(list)
++    counts = collections.Counter()
++    tmds = {}
++    bit_of = re.compile(r'^(\w+)(?:\[(\d+)\])?$')
++    n = 0
++    for kind, inst, p in instances:
++        n += 1
++        counts[kind] += 1
++        par = params.get(inst, {})
++        if re.match(r'LUT[1-4]$', kind):
++            width = int(kind[3])
++            init = par.get('INIT', "%d'h0" % (1 << width))
++            index = ', '.join(p['I%d' % k] for k in range(width - 1, -1, -1))
++            out.append('localparam [%d:0] L%d = %s;' % ((1 << width) - 1, n, init))
++            out.append('assign %s= L%d[{%s}];' % (p['F'], n, index))
++        elif kind == 'ALU':
++            mode = int(par.get('ALU_MODE', '0'))
++            a = (p['I0'], p['I1'], p.get('I3', "1'b0 "))
++            out.append('wire S%d = %s;' % (n, ALU_S[mode].format(*a)))
++            out.append('assign %s= S%d ^ (%s);' % (p['SUM'], n, p['CIN']))
++            if 'COUT' in p:
++                out.append('assign %s= S%d ? (%s) : (%s);'
++                           % (p['COUT'], n, p['CIN'], ALU_C[mode].format(*a)))
++        elif kind.startswith('MUX2'):
++            out.append('assign %s= (%s) ? (%s) : (%s);' % (p['O'], p['S0'], p['I1'], p['I0']))
++        elif kind in ('IBUF', 'OBUF'):
++            o, i_ = p['O'].strip(), p['I'].strip()
++            m = bit_of.match(i_)
++            if kind == 'IBUF' and m and m.group(1) in {nm for _, nm in io}:
++                i_ = '%s_i%s' % (m.group(1), '[%s]' % m.group(2) if m.group(2) else '')
++            m = bit_of.match(o)
++            if kind == 'OBUF' and m and m.group(1) in {nm for _, nm in io}:
++                sel = '[%s]' % m.group(2) if m.group(2) else ''
++                out.append('assign %s_o%s = %s ;' % (m.group(1), sel, i_))
++                out.append("assign %s_oe%s = 1'b1;" % (m.group(1), sel))
++            else:
++                out.append('assign %s = %s ;' % (o, i_))
++        elif kind == 'IOBUF':
++            m = bit_of.match(p['IO'].strip())
++            base, sel = m.group(1), '[%s]' % m.group(2) if m.group(2) else ''
++            out.append('assign %s= %s_i%s;' % (p['O'], base, sel))
++            out.append('assign %s_o%s = %s;' % (base, sel, p['I']))
++            out.append('assign %s_oe%s = ~(%s);' % (base, sel, p['OEN']))
++        elif kind == 'INV':
++            out.append('assign %s= ~(%s);' % (p['O'], p['I']))
++        elif kind == 'GND':
++            out.append("assign %s= 1'b0;" % p['G'])
++        elif kind == 'VCC':
++            out.append("assign %s= 1'b1;" % p['V'])
++        elif kind in ('GSR', 'ELVDS_OBUF', 'rPLL', 'CLKDIV'):
++            pass
++        elif kind == 'ODDR':
++            out.append('assign %s= (%s) ? (%s) : (%s);' % (p['Q0'], p['CLK'], p['D0'], p['D1']))
++        elif kind == 'OSER10':
++            k = int(re.search(r'gwSer(\d)', inst).group(1))
++            tmds[k] = ', '.join(p['D%d' % b] for b in range(9, -1, -1))
++        elif kind.startswith('RAM16'):
++            nbits = {'RAM16S1': 1, 'RAM16SDP1': 1, 'RAM16S4': 4, 'RAM16SDP4': 4}[kind]
++            for b in range(nbits):
++                key = 'INIT_%d' % b if nbits > 1 else 'INIT_0'
++                out.append('reg [15:0] M%d_%d = %s;' % (n, b, par.get(key, "16'h0000")))
++            single = kind in ('RAM16S1', 'RAM16S4')
++            out.append('wire [3:0] A%d = %s;' % (n, p['AD'] if single else p['RAD']))
++            out.append('wire [3:0] W%d = %s;' % (n, p['AD'] if single else p['WAD']))
++            out.append('wire [%d:0] I%d = %s;' % (nbits - 1, n, p['DI']))
++            out.append('assign %s= {%s};' % (p['DO'], ', '.join(
++                'M%d_%d[A%d]' % (n, b, n) for b in range(nbits - 1, -1, -1))))
++            clocked[edge(p['CLK'])].append('if (%s) begin %s end' % (p['WRE'], ' '.join(
++                'M%d_%d[W%d] <= I%d[%d];' % (n, b, n, n, b) for b in range(nbits))))
++        elif kind in ('pROM', 'SP', 'SDPB', 'SDPX9B', 'DPB'):
++            if kind in ('pROM', 'SP'):
++                width = int(par['BIT_WIDTH'])
++                if num(par.get('READ_MODE', "1'b0")) != 0:
++                    sys.exit(inst + ': pipelined read not handled')
++            else:
++                width = int(par['BIT_WIDTH_0'])
++                if int(par['BIT_WIDTH_1']) != width:
++                    sys.exit(inst + ': two widths not handled')
++                for key in ('READ_MODE', 'READ_MODE0', 'READ_MODE1'):
++                    if num(par.get(key, "1'b0")) != 0:
++                        sys.exit(inst + ': pipelined read not handled')
++            if width not in (1, 8, 9, 16):
++                sys.exit(inst + ': width %d not handled' % width)
++            x9 = kind == 'SDPX9B'
++            total = 18432 if x9 else 16384
++            depth = total // width
++            low = {1: 0, 8: 3, 9: 3, 16: 4}[width]
++            whole = whole_init(par, 288 if x9 else 256)
++            out.append('reg [%d:0] B%d [0:%d];' % (width - 1, n, depth - 1))
++            out.append('initial begin')
++            for w in range(depth):
++                v = (whole >> (w * width)) & ((1 << width) - 1)
++                out.append("  B%d[%d] = %d'h%x;" % (n, w, width, v))
++            out.append('end')
++            adr = lambda net: '%s[13:%d]' % (net, low)
++            if kind == 'pROM':
++                out.append("reg [%d:0] Q%d = 0;" % (width - 1, n))
++                out.append('wire [13:0] PA%d = %s;' % (n, p['AD']))
++                out.append('assign %s= Q%d;' % (p['DO'], n))
++                clocked[edge(p['CLK'])].append(
++                    "if (%s) Q%d <= 0; else if (%s) Q%d <= B%d[%s];"
++                    % (p['RESET'], n, p['CE'], n, n, adr('PA%d' % n)))
++            elif kind == 'SP':
++                mode = num(par.get('WRITE_MODE', "2'b00"))
++                out.append("reg [%d:0] Q%d = 0;" % (width - 1, n))
++                out.append('wire [13:0] PA%d = %s;' % (n, p['AD']))
++                out.append('wire [31:0] DI%d = %s;' % (n, p['DI']))
++                out.append('assign %s= Q%d;' % (p['DO'], n))
++                if width == 16:
++                    write = ('if (PA%d[0]) B%d[%s][7:0] <= DI%d[7:0]; if (PA%d[1]) B%d[%s][15:8] <= DI%d[15:8];'
++                             % (n, n, adr('PA%d' % n), n, n, n, adr('PA%d' % n), n))
++                else:
++                    write = 'B%d[%s] <= DI%d[%d:0];' % (n, adr('PA%d' % n), n, width - 1)
++                read = 'Q%d <= B%d[%s];' % (n, n, adr('PA%d' % n))
++                if mode == 0:
++                    after = 'if (!(%s)) %s' % (p['WRE'], read)
++                elif mode == 1:
++                    after = 'if (%s) Q%d <= DI%d[%d:0]; else %s' % (p['WRE'], n, n, width - 1, read)
++                else:
++                    after = read
++                clocked[edge(p['CLK'])].append(
++                    'if ((%s) && (%s)) begin %s end if (%s) Q%d <= 0; else if (%s) begin %s end'
++                    % (p['CE'], p['WRE'], write, p['RESET'], n, p['CE'], after))
++            elif kind in ('SDPB', 'SDPX9B'):
++                out.append("reg [%d:0] Q%d = 0;" % (width - 1, n))
++                out.append('wire [13:0] WA%d = %s;' % (n, p['ADA']))
++                out.append('wire [13:0] RA%d = %s;' % (n, p['ADB']))
++                out.append('wire [35:0] DI%d = %s;' % (n, p['DI']))
++                out.append('assign %s= Q%d;' % (p['DO'], n))
++                clocked[edge(p['CLKA'])].append(
++                    'if (%s) B%d[%s] <= DI%d[%d:0];' % (p['CEA'], n, adr('WA%d' % n), n, width - 1))
++                clocked[edge(p['CLKB'])].append(
++                    'if (%s) Q%d <= 0; else if (%s) Q%d <= B%d[%s];'
++                    % (p['RESETB'], n, p['CEB'], n, n, adr('RA%d' % n)))
++            else:   # DPB
++                for side, wm in (('A', 'WRITE_MODE0'), ('B', 'WRITE_MODE1')):
++                    mode = num(par.get(wm, "2'b00"))
++                    out.append("reg [%d:0] Q%s%d = 0;" % (width - 1, side, n))
++                    out.append('wire [13:0] A%s%d = %s;' % (side, n, p['AD' + side]))
++                    out.append('wire [15:0] DI%s%d = %s;' % (side, n, p['DI' + side]))
++                    out.append('assign %s= Q%s%d;' % (p['DO' + side], side, n))
++                    a = adr('A%s%d' % (side, n))
++                    wre, ce, rst = p['WRE' + side], p['CE' + side], p['RESET' + side]
++                    read = 'Q%s%d <= B%d[%s];' % (side, n, n, a)
++                    if mode == 0:
++                        after = 'if (!(%s)) %s' % (wre, read)
++                    elif mode == 1:
++                        after = 'if (%s) Q%s%d <= DI%s%d[%d:0]; else %s' % (wre, side, n, side, n, width - 1, read)
++                    else:
++                        after = read
++                    clocked[edge(p['CLK' + side])].append(
++                        'if ((%s) && (%s)) B%d[%s] <= DI%s%d[%d:0]; if (%s) Q%s%d <= 0; else if (%s) begin %s end'
++                        % (ce, wre, n, a, side, n, width - 1, rst, side, n, ce, after))
++        elif kind == 'MULT18X18':
++            for key in ('AREG', 'BREG', 'OUT_REG', 'PIPE_REG'):
++                if num(par.get(key, "1'b0")) != 0:
++                    sys.exit(inst + ': registered multiplier not handled')
++            for s_, sign in (('A', 'ASIGN'), ('B', 'BSIGN')):
++                out.append('wire [17:0] M%s%d = %s;' % (s_, n, p[s_]))
++                out.append('wire [35:0] X%s%d = {{18{(%s) & M%s%d[17]}}, M%s%d};' % (s_, n, p[sign], s_, n, s_, n))
++            out.append('assign %s= XA%d * XB%d;' % (p['DOUT'], n, n))
++        elif kind == 'MULTADDALU18X18':
++            if (num(par.get('MULTADDALU18X18_MODE', '0')) not in (0, '0') or num(par.get('CREG', "1'b0")) != 1
++                    or any(num(par.get(k, "1'b0")) != 0 for k in ('A0REG', 'A1REG', 'B0REG', 'B1REG', 'OUT_REG',
++                           'PIPE0_REG', 'PIPE1_REG', 'B_ADD_SUB', 'C_ADD_SUB'))):
++                sys.exit(inst + ': multiply-add mode not handled')
++            for s_, sign, bit in (('A0', 'ASIGN', 0), ('B0', 'BSIGN', 0), ('A1', 'ASIGN', 1), ('B1', 'BSIGN', 1)):
++                out.append('wire [17:0] M%s_%d = %s;' % (s_, n, p[s_]))
++                out.append('wire [1:0] G%s_%d = %s;' % (s_, n, p[sign]))
++                out.append('wire [54:0] X%s_%d = {{37{G%s_%d[%d] & M%s_%d[17]}}, M%s_%d};'
++                           % (s_, n, s_, n, bit, s_, n, s_, n))
++            out.append('reg [53:0] CR%d = 0;' % n)
++            out.append('wire [53:0] CIN%d = %s;' % (n, p['C']))
++            out.append('wire [54:0] DX%d = XA0_%d * XB0_%d + XA1_%d * XB1_%d + {1\'b0, CR%d};' % (n, n, n, n, n, n))
++            out.append('assign %s= DX%d[53:0];' % (p['DOUT'], n))
++            asynchronous[(edge(p['CLK']), p['RESET'], p['CE'])].append(
++                ('CR%d <= 0;' % n, 'CR%d <= CIN%d;' % (n, n)))
++        elif kind.startswith('DFF'):
++            ones = kind in ('DFFS', 'DFFSE', 'DFFP', 'DFFPE')
++            init = par.get('INIT', "1'b1" if ones else "1'b0")
++            out.append('reg Q%d = %s;' % (n, init))
++            out.append('assign %s= Q%d;' % (p['Q'], n))
++            load = 'Q%d <= %s;' % (n, p['D'])
++            ce = p.get('CE')
++            if kind in ('DFF', 'DFFE'):
++                grouped[(edge(p['CLK']), None, ce)].append((None, load))
++            elif kind in ('DFFR', 'DFFRE', 'DFFS', 'DFFSE'):
++                pin, value = ('SET', 1) if ones else ('RESET', 0)
++                grouped[(edge(p['CLK']), p[pin], ce)].append(("Q%d <= 1'b%d;" % (n, value), load))
++            elif kind in ('DFFC', 'DFFCE', 'DFFP', 'DFFPE'):
++                pin, value = ('PRESET', 1) if ones else ('CLEAR', 0)
++                asynchronous[(edge(p['CLK']), p[pin], ce)].append(("Q%d <= 1'b%d;" % (n, value), load))
++            else:
++                sys.exit('flip-flop not handled: ' + kind)
++        else:
++            sys.exit('primitive not handled: %s (%s)' % (kind, inst))
++
++    def body(items, reset, ce):
++        loads = ' '.join(load for _, load in items)
++        if ce is not None:
++            loads = 'if (%s) begin %s end' % (ce, loads)
++        if reset is not None:
++            loads = 'if (%s) begin %s end else begin %s end' % (
++                reset, ' '.join(r for r, _ in items), loads)
++        return loads
++
++    for (clk, reset, ce), items in grouped.items():
++        clocked[clk].append(body(items, reset, ce))
++    for clk, stmts in clocked.items():
++        out.append('always @(%s) begin' % clk)
++        out += ['  ' + s for s in stmts]
++        out.append('end')
++    controls = {}
++    for (clk, asyn, ce), items in asynchronous.items():
++        if asyn not in controls:
++            controls[asyn] = 'AR%d' % (len(controls) + 1)
++            out.append('wire %s = %s;' % (controls[asyn], asyn))
++        r = controls[asyn]
++        out.append('always @(%s or posedge %s)' % (clk, r))
++        out.append('  ' + body(items, r, ce))
++
++    for k in range(3):
++        out.append('assign tmds%d = {%s};' % (k, tmds[k]))
++    # probes: nets Gowin keeps by name
++    def probe(port, net, width):
++        if net in names:
++            out.append('assign %s = %s;' % (port, net))
++        else:
++            print('probe %s: no net %s' % (port, net))
++            out.append("assign %s = %d'd0;" % (port, width))
++    probe('dbg_addr', 'A_i', 16)
++    probe('dbg_cpu_din', 'cpu_din', 8)
++    probe('dbg_audio', 'audio_sample', 16)
++    probe('dbg_slot', 'ppi_port_a', 8)
++    # the cartridge loader (zero in a netlist without it)
++    probe('dbg_busy', 'ld_busy', 1)
++    probe('dbg_cart', 'cart_present', 1)
++    probe('dbg_kind', 'cart_kind', 3)
++    text = ('// generated by tools/netlist_sim.py from Gowin\'s netlist; do not edit\n'
++            'module msx_sim (\n  ' + ',\n  '.join(new_ports) + '\n);\n' + '\n'.join(out) + '\nendmodule\n')
++    open(dst, 'w').write(text)
++    print('%s: %s' % (dst, ', '.join('%d %s' % (v, k) for k, v in sorted(counts.items()))))
++    print('clock edges used: ' + ', '.join(sorted({c.strip() for c in clocked} | {c[0].strip() for c in asynchronous})))
++
++
++if __name__ == '__main__':
++    if len(sys.argv) != 3:
++        sys.exit(__doc__)
++    main(*sys.argv[1:])
+diff --git a/port/tools/psg_joy.v b/port/tools/psg_joy.v
+new file mode 100644
+index 0000000..5f2c934
+--- /dev/null
++++ b/port/tools/psg_joy.v
+@@ -0,0 +1,13 @@
++wire psg_req_r;
++assign psg_req_r = (bus_addr[7:0] == 8'hA2 && bus_iorq_n == 0 && bus_m1_n == 1 && bus_rd_n == 0) ? 1 : 0;
++wire psg_addr_w = (bus_addr[7:0] == 8'hA0 && bus_iorq_n == 0 && bus_m1_n == 1 && bus_wr_n == 0);
++wire psg_data_w = (bus_addr[7:0] == 8'hA1 && bus_iorq_n == 0 && bus_m1_n == 1 && bus_wr_n == 0);
++reg [3:0] psg_reg_sel = 4'd0;
++reg       psg_sel_port2 = 1'b0;      // reg 15 bit 6: 0 = joystick port 1, 1 = port 2
++always @(posedge clk_54m) begin
++    if (psg_addr_w) psg_reg_sel <= cpu_dout[3:0];
++    if (psg_data_w && psg_reg_sel == 4'd15) psg_sel_port2 <= cpu_dout[6];
++end
++// pad bits: 0 right, 1 left, 2 down, 3 up, 4 A, 5 B. MSX: bit 0 up 1 down 2 left 3 right 4 trigger 1 5 trigger 2, active low
++wire [7:0] psg_joy_pad = osd_status ? 8'h00 : (psg_sel_port2 ? joystick1 : joystick0);
++wire [7:0] psg_joy_data = { 2'b11, ~psg_joy_pad[5], ~psg_joy_pad[4], ~psg_joy_pad[0], ~psg_joy_pad[1], ~psg_joy_pad[2], ~psg_joy_pad[3] };
+diff --git a/port/tools/sd_adapter.v b/port/tools/sd_adapter.v
+new file mode 100644
+index 0000000..039d206
+--- /dev/null
++++ b/port/tools/sd_adapter.v
+@@ -0,0 +1,35 @@
++    // ---- the disk: the image the Companion has mounted in slot 0 (was: sd_reader on the card)
++    // sd_card answers the same request interface (start, sector, busy/done, a 512 byte buffer at
++    // outaddr). Card data the Nextor driver reads are made up from the image size, as an
++    // SD card of standard capacity (CSD version 1 style: (c_size+1) * 2^(mult+2) * 2^bl_len bytes,
++    // here 2048 bytes per count). Not verified against the driver on the board.
++    wire        sd_rbusy_w;
++    // sd_card announces a mount (or an eject: size 0) by a strobe of ONE clock with the size
++    // beside it, so both are kept here. Not cleared with the machine: the image usually arrives
++    // while the machine is held in reset. Less than 2 KB counts as no disk.
++    reg         sd_mounted_w = 1'b0;
++    reg  [23:0] sd_blocks_w = 24'd0;                                // 512 byte blocks
++    reg  [21:0] sd_bytes_w = 22'd0;                                 // for the cartridge loader
++    reg         sd_too_big_w = 1'b0;                                // longer than 2 MB
++    always @(posedge clk_27m) begin
++        if (comp_reset) sd_mounted_w <= 1'b0;
++        else if (sd_image_mounted_w[0]) begin
++            sd_mounted_w <= sd_image_size_w[40:11] != 30'd0;
++            sd_blocks_w <= sd_image_size_w[32:9];
++            sd_bytes_w <= sd_image_size_w[21:0];
++            sd_too_big_w <= sd_image_size_w[40:22] != 19'd0 || (sd_image_size_w[21] && sd_image_size_w[20:0] != 21'd0);
++        end
++    end
++    assign sd_card_stat_w       = sd_mounted_w ? 4'd6 : 4'd0;
++    assign sd_card_type_w       = sd_mounted_w ? 2'd2 : 2'd0;
++    assign sd_c_size_w          = sd_blocks_w[23:2] - 22'd1;
++    assign sd_c_size_mult_w     = 3'd0;
++    assign sd_read_bl_len_w     = 4'd9;
++    assign sd_mid_w             = 8'h4d;
++    assign sd_oid_w             = 16'h5358;
++    assign sd_pnm_w             = 40'h4d53584449;                   // "MSXDI"
++    assign sd_psn_w             = 32'h00000001;
++    assign sd_crc_error_w       = 1'b0;
++    assign sd_timeout_error_w   = 1'b0;
++    // busy from the moment the start is written, until the sector is done
++    assign sd_busy_w            = sd_rbusy_w | sd_pending_w | ff_sd_rstart | ff_sd_wstart;
+diff --git a/port/tools/sdram_cmd.py b/port/tools/sdram_cmd.py
+new file mode 100644
+index 0000000..ec1d3e8
+--- /dev/null
++++ b/port/tools/sdram_cmd.py
+@@ -0,0 +1,89 @@
++# Used by make_rtl.py: the SDRAM command, mask and address registers without hold paths.
++# Gowin can put a register in a pad's I/O cell only if nothing but the pad reads it, so a
++# register that keeps its value (feedback) or shares an odd clock enable stays in fabric.
++# The SDRAM takes address, bank and mask only with a command, in the cycles after
++# ff_sdr_seq 000 and 010; upstream's other cycles are NOP.
++def rewrite(t, sub):
++    t = sub(t, """            3'b010:
++                if( SdrSta[2] == 1 ) begin
++                    if( SdrSta[0] == 0 ) begin
++                        SdrCmd <= SdrCmd_rd;            //-- "100"(cpu read) / "110"(vdp read)
++                    end
++                    else begin
++                        SdrCmd <= SdrCmd_wr;            //-- "101"(cpu write) / "111"(vdp write)
++                    end
++                end
++            3'b011:
++                SdrCmd <= SdrCmd_xx;
++            default: ;
++                //null;
++        endcase""", """            3'b010:
++                if( SdrSta[2] == 1 ) begin
++                    if( SdrSta[0] == 0 ) begin
++                        SdrCmd <= SdrCmd_rd;            //-- "100"(cpu read) / "110"(vdp read)
++                    end
++                    else begin
++                        SdrCmd <= SdrCmd_wr;            //-- "101"(cpu write) / "111"(vdp write)
++                    end
++                end
++                else begin
++                    SdrCmd <= SdrCmd_xx;                 // msx port: was "keep" (the NOP of 001)
++                end
++            3'b011:
++                SdrCmd <= SdrCmd_xx;
++            default:
++                SdrCmd <= SdrCmd_xx;                     // msx port: was "keep" (the NOP of 011)
++        endcase""")
++    # data masks: all ones except in the column cycle of a read or write
++    a = t.index("""    always @ ( posedge clk_108m ) begin
++        case (ff_sdr_seq)
++            3'b000: begin
++                SdrUdq <= 1;""")
++    b = t.index("""    always @ ( posedge clk_108m ) begin
++        case (ff_sdr_seq)
++            3'b000: begin
++                if( SdrSta[2] == 0 ) begin""")
++    dqm = t[a:b]
++    dqm = sub(dqm, """    always @ ( posedge clk_108m ) begin
++        case (ff_sdr_seq)
++            3'b000: begin
++                SdrUdq <= 1;
++                SdrLdq <= 1;
++                SdrHUdq <= 1;
++                SdrHLdq <= 1;
++            end
++""", """    always @ ( posedge clk_108m ) begin
++        // msx port: masked unless the column cycle of an access says otherwise (was: kept)
++        SdrUdq <= 1;
++        SdrLdq <= 1;
++        SdrHUdq <= 1;
++        SdrHLdq <= 1;
++        case (ff_sdr_seq)
++""")
++    dqm = sub(dqm, """            3'b011: begin
++                SdrUdq <= 1;
++                SdrLdq <= 1;
++                SdrHUdq <= 1;
++                SdrHLdq <= 1;
++            end
++""", "")
++    t = t[:a] + dqm + t[b:]
++    # address: row (or mode word) in 000, column in every other cycle
++    t = sub(t, """        case (ff_sdr_seq)
++            3'b000: begin
++                if( SdrSta[2] == 0 ) begin""", """        if( ff_sdr_seq == 3'b000 ) begin             // msx port: was a case with hold
++                if( SdrSta[2] == 0 ) begin""")
++    t = sub(t, """            3'b010: begin                                                                             //-- set [column address]
++                SdrAdr[10:8] <= 3'b100;""", """        else begin                                                                                    //-- set [column address]
++                SdrAdr[10:8] <= 3'b100;""")
++    a = t.index("else begin                                                                                    //-- set [column address]")
++    end_old = """            end
++            default: ; //null;
++        endcase
++    end
++"""
++    b = t.index(end_old, a)
++    t = t[:b] + """        end
++    end
++""" + t[b + len(end_old):]
++    return t
+diff --git a/port/tools/sdram_dq_in.v b/port/tools/sdram_dq_in.v
+new file mode 100644
+index 0000000..9710148
+--- /dev/null
++++ b/port/tools/sdram_dq_in.v
+@@ -0,0 +1,40 @@
++    // msx port: both read latches take dq_in, the registered sample of the pads, once, at
++    // the end of ff_sdr_seq 6. dq_in then holds what the pads showed at the end of
++    // ff_sdr_seq 5: the second clk_108m edge after the one that follows the chip's READ
++    // edge (sim/sdram_timing.sh, msx.sdc). Upstream sampled the pads through fabric logic
++    // at the end of 5 and again at the end of 6, the second time after the chip had stopped
++    // driving; the CPU and the VDP get their value at the same edge as before.
++    always @ ( posedge clk_108m ) begin
++        if( ff_sdr_seq_6 == 1 ) begin
++            if( SdrSta_4 == 1 ) begin                        //-- read cpu
++`ifndef SDRAM_32
++                if( sdram_addr[0] == 0 ) begin
++                    RamDbi <= dq_in[7:0];
++                end
++                else begin
++                    RamDbi <= dq_in[15:8];
++                end
++`else
++                if( sdram_addr[1:0] == 2'b00 )
++                    RamDbi <= dq_in[7:0];
++                else if( sdram_addr[1:0] == 2'b01 )
++                    RamDbi <= dq_in[15:8];
++                else if( sdram_addr[1:0] == 2'b10 )
++                    RamDbi <= dq_in[23:16];
++                else
++                    RamDbi <= dq_in[31:24];
++`endif
++            end
++        end
++    end
++
++
++    //-- Data read latch for VDP
++    always @ ( posedge clk_108m ) begin
++            if( ff_sdr_seq_6 == 1 ) begin
++                if( SdrSta == 3'b110 ) begin                        //-- read vdp
++                    vram_dout <= { dq_in[15:8], dq_in[7:0] };
++                end
++            end
++    end
++
+diff --git a/port/tools/sdram_dq_out.v b/port/tools/sdram_dq_out.v
+new file mode 100644
+index 0000000..2ca9bef
+--- /dev/null
++++ b/port/tools/sdram_dq_out.v
+@@ -0,0 +1,12 @@
++    // msx port: data and output enable registers (upstream: one tristate register, SdrDat).
++    // The pins are driven only in the cycle of the write command, as before.
++    always @ ( posedge clk_108m ) begin
++        dq_oen <= { 32{ ~( ff_sdr_seq == 3'b010 && SdrSta[2] == 1 && SdrSta[0] == 1 ) } };
++        if( video_dlclk == 0 ) begin
++            dq_out <= { mapper_din, mapper_din, mapper_din, mapper_din };   //-- "101"(cpu write)
++        end
++        else begin
++            dq_out <= { vram_din, vram_din, vram_din, vram_din };           //-- "111"(vdp write)
++        end
++    end
++
+diff --git a/port/tools/timing_paths.py b/port/tools/timing_paths.py
+new file mode 100644
+index 0000000..ceab3cf
+--- /dev/null
++++ b/port/tools/timing_paths.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++"""timing_paths.py REPORT_tr_content.html [count] [clock]: the worst setup paths of a Gowin
++timing report as a table, and the cells along each of the first few."""
++import html, re, sys
++t = open(sys.argv[1], encoding="utf-8", errors="replace").read()
++n = int(sys.argv[2]) if len(sys.argv) > 2 else 10
++def text(x):
++    return html.unescape(re.sub(r"<[^>]+>", "", x)).strip()
++i = t.find("Setup Paths Table")
++i = t.find("Setup Paths Table", i + 20)
++rows = re.findall(r"<tr[^>]*>(.*?)</tr>", t[i:t.find("Hold Paths Table", i + 20)], re.S)
++for r in rows[:n + 1]:
++    c = [text(x) for x in re.findall(r"<td[^>]*>(.*?)</td>", r, re.S)]
++    if c:
++        print("  ".join(c[:6]), c[-1])
++for k in range(1, 4):
++    m = re.search(r"Path%d</h3>(.*?)(?:Path%d</h3>|Hold Analysis)" % (k, k + 1), t, re.S)
++    if not m:
++        continue
++    seg = m.group(1)
++    j = seg.find("Data Arrival Path")
++    j2 = seg.find("Data Required Path", j)
++    print("--- path", k)
++    for r in re.findall(r"<tr[^>]*>(.*?)</tr>", seg[j:j2], re.S):
++        c = [text(x) for x in re.findall(r"<td[^>]*>(.*?)</td>", r, re.S)]
++        if c:
++            print("   ", "  ".join(c))
+diff --git a/port/tools/top_header.v b/port/tools/top_header.v
+new file mode 100644
+index 0000000..966ca48
+--- /dev/null
++++ b/port/tools/top_header.v
+@@ -0,0 +1,87 @@
++module top
++#(
++    parameter SD_SLOT = 3 // 3
++)(
++    input wire ex_clk_27m,
++    input wire s1,                  // board button: reset
++
++    // the Companion (Pico), same pins as every core here
++    input  wire spi_csn,
++    input  wire spi_sck,
++    input  wire spi_mosi,
++    output wire spi_miso,
++    output wire spi_irqn,
++
++    //hdmi out
++    output wire [2:0] data_p,
++    output wire [2:0] data_n,
++    output wire clk_p,
++    output wire clk_n,
++
++    // flash (read only: the Nextor disk ROM)
++    output wire mspi_cs,
++    output wire mspi_sclk,
++    inout wire mspi_miso,
++    inout wire mspi_mosi,
++
++    // MicroSD
++    output wire sd_sclk,
++    inout wire sd_cmd,
++    inout wire [3:0] sd_dat,
++
++    output wire [5:0] led,          // active low
++
++    // Magic ports for SDRAM to be inferred
++    output wire O_sdram_clk,
++    output wire O_sdram_cke,
++    output wire O_sdram_cs_n, // chip select
++    output wire O_sdram_cas_n, // columns address select
++    output wire O_sdram_ras_n, // row address select
++    output wire O_sdram_wen_n, // write enable
++    inout wire [31:0] IO_sdram_dq, // 32 bit bidirectional data bus
++    output wire [10:0] O_sdram_addr, // 11 bit multiplexed address bus
++    output wire [1:0] O_sdram_ba, // two banks
++    output wire [3:0] O_sdram_dqm // 32/4
++);
++
++// ---- declared first, so that Gowin cannot drop them (WARN EX3638) ----
++wire [127:0] keyboard;
++wire [7:0]   joystick0, joystick1;
++wire         cfg_reset;
++wire [1:0]   cfg_volume, cfg_mapper, cfg_mega;
++wire [2:0]   cfg_cart;               // the menu's cartridge mapper, 0 = guess
++
++// cartridge loader (rtl/cart_loader.v): while it is busy the processor is held
++wire         ld_busy, ld_sd_rd, ld_wr, ld_rfsh;
++wire [12:0]  ld_sector;
++wire [8:0]   ld_baddr;
++wire [20:0]  ld_addr;
++wire [7:0]   ld_data;
++wire         cart_present;           // a cartridge is in the MegaRAM, in slot 1
++wire [2:0]   cart_kind;
++wire [7:0]   cart_mask;
++wire         cart_no_scc = cart_present && cart_kind != 3'd2;
++wire         cfg_scan;
++wire [1:0]   comp_leds;
++wire         osd_strobe, osd_start, osd_status;
++wire [7:0]   osd_data;
++wire [15:0]  audio_vol;
++wire [7:0]   sd_image_mounted_w;
++wire [63:0]  sd_image_size_w;
++wire         sd_pending_w;
++wire         comp_config_read;
++reg          cfg_machine_reset = 1'b1;   // R, or a changed slot setting
++reg          comp_reset = 1'b1;          // power-on only; never the machine's reset
++
++// EX3638: used before their declaration in the upstream file
++wire         ex_bus_clk_3m6;
++wire         vdp_int;
++reg  [15:0]  VrmDbi2;
++wire         megaram_req, megaram_wrt;
++wire [20:0]  megaram_addr;
++wire         config_enable_scanlines;
++reg          flash_wait_n;
++
++wire         clk_27m;
++wire         clock_locked;
++wire         ex_bus_reset_n;

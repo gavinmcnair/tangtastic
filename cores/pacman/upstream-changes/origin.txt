@@ -1,0 +1,16 @@
+Core: pacman
+Origin: https://github.com/harbaum/Pacman-TangNano9k
+Commit: 9498dfd1f8b4bade66577b1bd8259398859cf976
+Licence: GPL-3.0 (LICENSE at the repository root, checked in the fetched tree). Normal diff supplied.
+How known: pinned in the public shared/fetch.py (CLONES['pacman']) and cores/pacman/README.md; the development README names the same commit ("9498dfd"). I fetched exactly that commit.
+
+Shape of the patch (pacman-since-9498dfd1f8b4.patch, paths relative to the origin root):
+ - tangnano9k/src/video.v is MODIFIED (this is the origin's patches/video.v.patch applied; CR-free in origin).
+ - Everything else is NEW, under cores/pacman/ (our files). Origin files we do not use are not deleted
+   (the 9K top.sv is rewritten as cores/pacman/rtl/pacman_core.sv, not diffed against top.sv).
+ - Not in the patch (third-party copies, not ours): vendor/T80/*.vhd, vendor/hdmi/*.sv (hdl-util, MIT/Apache), vendor/mistle/* and
+   mcu_spi/sd_card/sd_rw/sdcmd_ctrl (MiSTle-Dev, fetched by hash via mistle.sha256), vendor/pacman/* (the origin's own file).
+   See cores/pacman/LICENCES.md in the this repository for their origins.
+ - Excluded as overlay: README.md, LICENSE, LICENCES.md. No binary files.
+Verification: git apply --check on a fresh copy of the origin tree at the commit: OK.
+Unresolved: the development history has no commits for this core (it was not committed when I looked), so "start commit" rests on the README/notes and fetch.py only.

@@ -4,7 +4,7 @@
 #
 #   tools/fetch_upstream.sh            from GitHub
 #   SMS_LOCAL=1 tools/fetch_upstream.sh   from the clones this Mac already has
-#                                         (../../shared/porting, ../../../refs), same commits
+#                                         (a local copy of the same projects), same commits
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)

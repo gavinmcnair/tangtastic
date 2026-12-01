@@ -1,0 +1,11 @@
+Commodore 16 core (c16)
+
+ORIGIN
+  Repository : https://github.com/MiSTle-Dev/C16Nano
+  Release    : v9   (file C16Nano_TN20k.bin)
+  Commit     : df53a40348cdec9e1939b33c8565e9e6e7d3899d   (what the tag v9 resolves to; git ls-remote --tags, checked fresh)
+  Licence    : GPL-3.0 (LICENSE at the commit)
+  How known  : Our notes call it a MiSTle core and record only the served file digest (src core README). The public tree names C16Nano v9 with a pinned SHA-256 (server/make_folder.py, cores/c16/README.md). Checked here: the v9 release asset downloaded afresh has exactly that SHA-256, equal to our served boot.core. Tag v9 resolves to the commit above. That the binary was built from exactly that commit is not proven.
+  Release file SHA-256 (as downloaded): c4cec095efec0adcec838fc2bf392faa146f75986b9530c79b279afb63bb54f0
+
+OUR CHANGE TO THE SOURCE: none. The served core is the origin's released file, not rebuilt and not edited. There is no source of ours to diff, so NO PATCH was produced.

@@ -1,0 +1,264 @@
+# file src/misc/sd_card.v
+@ 0 0 14
+//
+// The menu's copy of NanoMig's src/misc/sd_card.v (commit 55628ba), with a
+// second user of the card beside the core's drives: the music player, which
+// gives absolute sector numbers on the card (a_*), so that the system software
+// takes no part in its reads.  The changes, all marked "audio":
+//  - a_start with a_sector reads one sector; a_taken from acceptance to the
+//    end, a_done with the last clock, a_error then if the data's CRC was wrong
+//  - the core's own busy, done and bytes are hidden during those reads
+//  - the system software's sector number for a core request (command 2) waits
+//    if one of those reads is in progress, instead of replacing it
+//  - a drive request goes first, then the software's own, then the player's,
+//    which is taken only while the card is idle
+//  - the status byte's "core busy" does not include the player's reads (the
+//    software would wait a millisecond or more each time it saw it)
+@ 36 37 1
+module sd_card_audio # (
+@ 92 92 8
+
+    // audio: sector reads by absolute number
+    input			  a_start,
+    input [31:0]	  a_sector,
+    output			  a_taken,
+    output			  a_done,
+    output			  a_error,
+    output			  a_outen,
+@ 154 156 13
+// audio: who the request in core_request belongs to, and a sector number from
+// the software that waits for its turn
+reg        audio_owner;
+reg        relay_pending, relay_write;
+reg [31:0] relay_sector;
+wire       rd_err_int;   // sd_rw: the read that just ended had a bad CRC
+
+assign rbusy = (core_in_progress && !audio_owner)?busy_int:1'b0;
+assign rdone = (core_in_progress && !audio_owner)?done_int:1'b0;
+assign a_taken = audio_owner && core_request != CORE_REQ_IDLE;
+assign a_done = audio_owner && core_request == CORE_READING && done_int;
+assign a_error = rd_err_int;
+assign a_outen = (audio_owner && core_request == CORE_READING)?louten:1'b0;
+@ 158 159 1
+assign outen = (core_request == CORE_READING && !audio_owner)?louten:1'b0;   
+@ 365 365 5
+	  audio_owner <= 1'b0;
+	  relay_pending <= 1'b0;
+	  relay_write <= 1'b0;
+	  relay_sector <= 32'd0;
+	  core_sector <= 32'd0;
+@ 502 502 18
+	  // audio: a waiting software sector number goes first, then the player
+	  if(core_request == CORE_REQ_IDLE) begin
+		 if(relay_pending) begin
+			core_sector <= relay_sector;
+			core_request <= relay_write ? CORE_REQ_WRITE : CORE_REQ_READ;
+			audio_owner <= 1'b0;
+			relay_pending <= 1'b0;
+		 end else if(a_start && !data_strobe && !(start_any && direct_enable) &&
+		             !busy_int && !done_int && mcu_request != MCU_REQ_READ &&
+		             mcu_request != MCU_READY2WRITE) begin
+			core_sector <= a_sector;
+			core_request <= CORE_REQ_READ;
+			audio_owner <= 1'b1;
+		 end
+	  end
+
+`endif
+`ifndef NO_COMPANION
+@ 507 508 1
+		 if(start_any && direct_enable && core_request == CORE_REQ_IDLE && !relay_pending) begin
+@ 511 511 1
+			audio_owner <= 1'b0;
+@ 515 515 2
+
+
+@ 537 538 3
+			// audio: the player's reads do not count as "core busy": the
+			// software then asks at once, and its request goes next
+			data_out <= { card_stat, card_type, (relay_pending || (core_request != CORE_REQ_IDLE && !audio_owner)), mcu_wr_err };
+@ 564 567 3
+               if(byte_cnt == 4'd0) relay_sector[31:24] <= data_in;
+               if(byte_cnt == 4'd1) relay_sector[23:16] <= data_in;
+               if(byte_cnt == 4'd2) relay_sector[15: 8] <= data_in;
+@ 568 570 2
+                  relay_sector[ 7: 0] <= data_in;
+				  $display("sd_card.v: Core request %0d/%0d sector %0d/%8x", rstart, wstart, {relay_sector[31:8], data_in}, {relay_sector[31:8], data_in});
+@ 572 574 2
+				  if(start_any) relay_pending <= 1'b1;
+				  relay_write <= wstart_any;
+@ 806 807 2
+   .wr_err(wr_err_int),
+   .rd_err(rd_err_int)
+@ 809 810 1
+endmodule // sd_card_audio
+# file src/misc/sd_rw.v
+@ 0 0 14
+//--------------------------------------------------------------------------------------------------------
+// The loader's copy of NanoMig's src/misc/sd_rw.v, changed in one way: sectors
+// written one after another go to the card as one multiple block write (CMD25),
+// which cards store far faster than single blocks (CMD24). Nothing outside this
+// module changes: each sector is still asked for and answered on its own, after
+// the card has accepted it and is no longer busy.
+//  - the first sector of a run is a single block write, as before
+//  - a write of the following sector starts a CMD25, which is left open
+//  - while open, the next sector in order is sent as the next block
+//  - any other request, or STREAM_IDLE clocks without one, stops it (CMD12 and
+//    the card's busy time) before anything else happens
+//  - a block refused in an open write: stop first, so the blocks accepted before
+//    are kept, then fail that sector as before (the card is initialised again)
+// STREAM = 0 gives the old behaviour.
+@ 17 18 4
+    parameter [31:0] R1_ERR_MASK = 32'hC6C80000,
+    parameter       STREAM = 1,
+    // clocks an open multiple block write waits for its next sector: 5 ms
+    parameter [23:0] STREAM_IDLE = 24'd371250
+@ 51 52 4
+    output reg         wr_err,
+    // audio: the data of the read just ending did not match its CRC; set
+    // before rdone, cleared by the next transfer
+    output reg         rd_err
+@ 92 107 18
+localparam [4:0] CMD0      = 5'd0,
+                 CMD8      = 5'd1,   // interface condition commands
+                 CMD55_41  = 5'd2,   // ACMD ...
+                 ACMD41    = 5'd3,   // ... read OCR
+                 CMD2      = 5'd4,   // read CID
+                 CMD3      = 5'd5,   // get RCA
+                 CMD7      = 5'd6,   // select card
+                 CMD55_6   = 5'd7,   // ACMD ...
+                 READY     = 5'd8,   // was CMD17
+                 ACMD6     = 5'd9,   // ... read OCR
+                 CMD16     = 5'd10,
+                 CMD17     = 5'd11,
+                 READING   = 5'd12,
+                 CMD24     = 5'd13,   // CMD24 or CMD25: see "multi"
+                 WRITING   = 5'd14,
+                 OPEN      = 5'd16,   // a multiple block write waiting for its next sector
+                 CMD12     = 5'd17,   // stopping it
+                 STOPBUSY  = 5'd18;   // the card storing what it was given
+@ 108 109 14
+reg [4:0] sdcmd_stat = CMD0;
+
+reg        multi = 1'b0;      // the write under way is a multiple block write
+reg        stop_fail = 1'b0;  // stopping because a block failed
+reg [31:0] wsector = 0;       // the sector being written
+reg [31:0] next_sector = 0;   // the one after the last written
+reg        next_valid = 1'b0;
+reg [23:0] idle_cnt = 0;
+reg [1:0]  stop_tries = 0;
+reg [25:0] busy_cnt = 0;
+
+wire idle_state = (sdcmd_stat == READY) || (sdcmd_stat == OPEN);
+// the sector asked for is the one after the last written
+wire in_order = next_valid && (sector == next_sector);
+@ 136 137 4
+// busy from the moment of a request, not from the clock after: sd_card.v must
+// not hand over a second request while one waits, as one does here while an open
+// write is being stopped
+assign     rbusy  = !idle_state || rstart || wstart;
+@ 139 140 2
+// to the outside an open or closing write is a ready card
+assign card_stat = (sdcmd_stat[4]) ? READY[3:0] : sdcmd_stat[3:0];
+@ 192 192 28
+task reinit;
+begin
+    next_valid <= 1'b0;
+    clkdiv <= SLOWCLKDIV; card_type <= UNKNOWN; sdv1_maybe <= 1'b0;
+    cmd8_cnt <= 0; rca <= 0;
+    sdcmd_stat <= CMD0;
+end
+endtask
+
+// a stop that did not work: the card is initialised again. A request waiting for
+// the stop is then served; only a stop after a failed block fails a sector.
+task stop_broken;
+begin
+    if(stop_fail)
+        write_failed;
+    else
+        reinit;
+end
+endtask
+
+task stop_stream;
+begin
+    set_cmd(1, 8, 12, 'h00000000);
+    stop_tries <= 0;
+    sdcmd_stat <= CMD12;
+end
+endtask
+
+@ 196 196 2
+    next_valid <= 1'b0;
+    stop_fail <= 1'b0;
+@ 217 217 6
+        multi       <= 1'b0;
+        stop_fail   <= 1'b0;
+        next_valid  <= 1'b0;
+        idle_cnt    <= 0;
+        busy_cnt    <= 0;
+        stop_tries  <= 0;
+@ 227 231 26
+            end else if(sddat_stat==DONE) begin
+                if(sdcmd_stat == WRITING) begin
+                    next_sector <= wsector + 32'd1;
+                    next_valid <= 1'b1;
+                end
+                idle_cnt <= 0;
+                sdcmd_stat <= (sdcmd_stat == WRITING && multi) ? OPEN : READY;
+            end else if(sddat_stat==WERR) begin  // don't retry write
+                if(multi) begin
+                    stop_fail <= 1'b1;
+                    stop_stream;
+                end else
+                    write_failed;
+            end
+        end else if(sdcmd_stat == STOPBUSY) begin
+            if(ena_p) begin
+                busy_cnt <= busy_cnt + 26'd1;
+                // eight clocks for the card to show it is busy, then until it is not
+                if(busy_cnt >= 26'd8 && sddatin[0]) begin
+                    if(stop_fail)
+                        write_failed;
+                    else
+                        sdcmd_stat <= READY;
+                end else if(busy_cnt > WBUSY_TMO)
+                    stop_broken;
+            end
+@ 244 245 1
+                                set_cmd(1, 96, rstart?17:((STREAM && in_order)?25:24), (card_type==SDHCv2) ? sector : (sector<<9) );
+@ 247 247 3
+                                multi <= !rstart && STREAM && in_order;
+                                wsector <= sector;
+                                if(!rstart) next_valid <= 1'b0;
+@ 249 249 12
+                OPEN    :   if(rstart || wstart) begin
+                                if(!rstart && in_order) begin
+                                    wsector <= sector;
+                                    next_valid <= 1'b0;
+                                    wr_err <= 1'b0;
+                                    sdcmd_stat <= WRITING;   // the next block, no command
+                                end else
+                                    stop_stream;             // the request waits
+                            end else if(idle_cnt >= STREAM_IDLE)
+                                stop_stream;
+                            else
+                                idle_cnt <= idle_cnt + 24'd1;
+@ 296 296 9
+                CMD12   :   if(~timeout && ~syntaxe) begin
+                                busy_cnt <= 0;
+                                sdcmd_stat <= STOPBUSY;
+                            end else if(stop_tries != 2'd2) begin
+                                // giving up loses blocks already answered for
+                                stop_tries <= stop_tries + 2'd1;
+                                set_cmd(1, 128, 12, 'h00000000);
+                            end else
+                                stop_broken;
+@ 314 314 1
+        rd_err  <= 1'b0;
+@ 478 480 4
+		      // the data's CRC against the card's, line by line
+		      rd_err <= sdcmd_stat != WRITING &&
+		                (data_crc[0] != read_crc[0] || data_crc[1] != read_crc[1] ||
+		                 data_crc[2] != read_crc[2] || data_crc[3] != read_crc[3]);

@@ -1,0 +1,35 @@
+NES core: origin
+================
+Origin repository : https://github.com/nand2mario/nestang  (nestang)
+Commit we started from : 5b24a710b176fc33575cb7a69d3afabad92f1f7d
+Licence           : GPL-3.0 (COPYING at the origin's root; verified in the fetched tree).
+                    Bundled in its src/: T65 (BSD-style notice), hdmi2/ (hdl-util, MIT/Apache-2.0).
+How the commit is known : cores/nes/README.md "Where it comes from" (5b24a710b176) and
+                    cores/nes/scripts/fetch.sh (NESTANG=5b24a710b176fc33575cb7a69d3afabad92f1f7d).
+                    Fetched with `git fetch --depth 1` and the full hash matches.
+
+Other projects the core also takes files from (NOT part of the patch; fetched at build time,
+no licence file in those repositories according to the project notes, so nothing of them is in the patch):
+  MiSTle-Dev/MiSTeryNano  6c641e48691e21371f2e514087345b56ba7c8ce4   sector_dpram.v
+  MiSTle-Dev/NanoMig      55628ba7a0ad6c30bd726a732319fb60f2f774ea   mcu_spi.v, sd_card.v, sd_rw.v, sdcmd_ctrl.v
+(source: cores/nes/scripts/fetch.sh, prepare_work.sh)
+
+Patch layout
+------------
+nes-since-5b24a710b176.patch is a normal unified diff (git diff, a/ b/ prefixes, -U3, paths relative
+to the nestang root). Origin licence is GPL-3.0, so original lines appear in it.
+ - Changes to nestang files stay at their own paths under src/ (cart.sv, nes.v, nes2hdmi.sv,
+   sdram_nes.v, hdmi2/tmds_channel.sv, pllr/gowin_pll_nes.v, mappers/{MMC1,MMC5,Sunsoft,VRC,generic,misc}.sv).
+   These are exactly the contents of cores/nes/patches/*.patch applied to the origin.
+ - Files that are ours alone are added under port/ (a mirror of cores/nes/): port/rtl/*, port/config/nes.xml,
+   port/nes.cst, port/nes.sdc, port/build.tcl, port/build.sh, port/scripts/*, port/testroms/*.
+   (They are placed in port/ only because nestang already has a build.tcl and other files at its root.)
+ - Left out: README.md, LICENSE, LICENCES.md, .gitignore (overlay/housekeeping), cores/nes/patches/ itself
+   (it is the same content as the src/ part of this patch), and the simulation benches (sim/), which the
+   this repositorysitory does not ship.
+ - Binary files: none in the shipped core.
+
+Verification
+------------
+`git apply --check -p1` of the patch on a copy of the origin tree at the commit: OK, and `git apply`
+then succeeds (35 files: 12 modified, 23 new).

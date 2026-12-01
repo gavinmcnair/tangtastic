@@ -1,0 +1,24 @@
+Core: arcade (menu system "Arcade": Galaxian and Frogger; build target `dkong`: Donkey Kong)
+
+THREE origins. None of the three repositories contains a LICENSE file; file headers say "freeware for non-commercial use" (Katsumi Degawa's Galaxian/Donkey Kong files and the MC_STARS module), BSD-like three-condition terms (MikeJ's Scramble VHDL, T80, T48), or nothing. LICENCE RULE APPLIED: the origins' text is NOT in any patch. Each origin has an ADDITIONS-ONLY delta (our lines only, with line positions).
+Delta format (as shared/fetch.py apply_delta): "# file PATH [strip-cr]", then blocks "@ first end count" + count lines that replace original lines first..end-1 (0-based). "strip-cr" means the shipped build removes every CR from the origin file first (tools/prepare.sh does `tr -d '\r'` before patching), and positions count after that. apply_delta.py (this folder) applies a delta:
+   python3 -I apply_delta.py ORIGIN_CHECKOUT DELTA
+Paths are relative to the origin root. Modified origin files keep their origin path; our new files are under cores/arcade/ (their path in our repository). Excluded: README.md, LICENSE, LICENCES.md, .gitignore, binary files (none), generated outputs.
+
+1. https://github.com/MiSTer-devel/Arcade-Scramble_MiSTer
+   Commit 52b7b50711cbdef12cbbd7b37326bb61dff1928e. Licence: none stated in the repository (MikeJ's headers: BSD-like, three conditions; Katsumi Degawa's MC_STARS entity at the end of scramble_video.vhd: freeware for non-commercial use).
+   Delta: arcade-scramble-since-52b7b50711cb.delta. Modified: rtl/scramble.vhd, scramble_video.vhd, scramble_audio.vhd, scramble_pack.vhd, T80/T80.vhd, T80_MCode.vhd, T80s.vhd. New: the platform (rtl/arcade_*.sv, fb_*.sv, companion/hid/sysctrl, rtl/vhdl/*, config/arcade.xml, arcade.cst/.sdc, build.sh, tools/*, manifests, vendor/porting/companion_rom_loader.v, vendor/mistle/sector_dpram.v).
+   Note: rtl/vhdl/arcade_hw.vhd is derived from the origin's scramble_top.vhd (MikeJ's terms apply to the derived part); it is carried as a new file.
+2. https://github.com/MiSTer-devel/Arcade-Galaxian_MiSTer
+   Commit e6b4dc5e7a89b2f9aceeed338eab71ea9b5624aa. Licence: none stated; Katsumi Degawa's headers say freeware for non-commercial use; HIT.vhd/FIR.vhd/sine_package.vhd carry no text (they hold recorded sound samples).
+   Delta: arcade-galaxian-since-e6b4dc5e7a89.delta. No origin file is modified. Carries two new files: rtl/galaxian_sound.v (our translation of mc_sound_a/b/vco.vhd onto one clock: a DERIVED work, non-commercial terms apply) and tools/make_tables.py (reads the origin's HIT/FIR sample files).
+3. https://github.com/MiSTer-devel/Arcade-DonkeyKong_MiSTer
+   Commit 737a576b0b5510a71f0aea68a3d5b5560ed5d468. Licence: none stated; Katsumi Degawa's headers freeware non-commercial; t48/*.vhd BSD-like (t48/COPYING is GPL-2.0); mister-discrete GPL-3.0 where stated; dkongjr_iir_filter.v MIT.
+   Delta: arcade-donkeykong-since-737a576b0b55.delta. Modified: rtl/dkong_adec.v, dkong_bram.v, dkong_col_pal.v, dkong_obj.v, dkong_soundboard.sv, dkong_top.v, dkong_vram.v, dkong_wav_sound.sv, i8035ip.v, mister-discrete/dk_walk.sv, t48/opc_decoder.vhd, t48/opc_table.vhd, T80/T80.vhd, T80/T80_MCode.vhd. New: rtl/dkong/dkong_core.sv, dpram.v, config/dkong.xml, tools/make_dk_samples.py, tools/netlist_dkong.sh.
+   Note: our build also takes T80pa.vhd (and T80_Pack/ALU/Reg) for Donkey Kong from the Galaxian/Scramble repositories unchanged.
+
+How the commits are known: shared/fetch.py (BY_HASH['arcade']) pins these full hashes and finds each shipped source by SHA-256 in sources.sha256; the this README lists the 12-hex forms. I fetched each commit and checked that every file of sources.sha256 that exists in them is found there byte-for-byte (the HDMI files are not: they come from the fourth pinned repository).
+Other pinned third-party sources (shipped unchanged, not in the deltas): Schmiddty/SMSTangNano20k 5684d309f91f5a518b2cd6becfa6e327d35c135a (hdl-util HDMI encoder, MIT or Apache-2.0); MiSTle-Dev/NanoMig 55628ba7a0ad6c30bd726a732319fb60f2f774ea (mcu_spi, sd_card, sd_rw, sdcmd_ctrl; see mistle.sha256); MiSTle-Dev/C64Nano defe30e634d8afa1cecca1f45f4359f0a9cb8fc9 (osd_u8g2.v) per the development LICENCES.md (not fetched by me).
+Licence caveat of the whole: the bitstream mixes non-commercial parts (Galaxian sound, stars, DK model) with GPL-3.0 files; the public LICENCES.md says it cannot be combined and published, which is why the this repositorysitory ships source only.
+Verification (the delta equivalent of `git apply --check`): applying each delta to a fresh copy of its origin commit reproduces, byte for byte, (CR-stripped origin + the shipped patches/ files applied with `patch` + our new files). Checked for all three: OK. No hunk was applied by hand.
+Unresolved: none for the hashes. The Galaxian delta has no origin-file changes by design.

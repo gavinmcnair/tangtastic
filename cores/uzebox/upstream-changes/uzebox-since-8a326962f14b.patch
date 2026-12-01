@@ -1,0 +1,2786 @@
+diff --git a/port/build.sh b/port/build.sh
+new file mode 100755
+index 0000000..3944228
+--- /dev/null
++++ b/port/build.sh
+@@ -0,0 +1,74 @@
++#!/bin/sh
++# Builds the Uzebox core with Gowin and leaves out/uzebox.bin, checked.
++# Touches no hardware.
++set -eu
++cd "$(dirname "$0")"
++name=uzebox
++tools/apply.sh
++python3 tools/make_config.py > /dev/null
++python3 tools/rom_bits.py
++python3 tools/check_declared.py rtl/*.v
++dir=build/$name
++mkdir -p $dir out
++u=gen/uzetang/rtl
++sources="rtl/uze_tn20k_top.v rtl/uze_machine.v rtl/uze_media.v rtl/uze_sdcard.v
++    rtl/uze_osd.v rtl/companion_uze.v rtl/sysctrl_uze.v rtl/hid_uze.v
++    $u/uzebox_system.v $u/uzebox_core.v $u/avr_soc.v $u/avr_cpu.v $u/avr_io.v
++    $u/flash_bank.v $u/snes_pad.v $u/spiram_emu.v $u/sdram_ctl.v
++    $u/video_capture.v $u/framelock.v $u/uzebox_hdmi.v
++    vendor/mistle/mcu_spi.v vendor/mistle/sd_card.v vendor/mistle/sd_rw.v
++    vendor/mistle/sdcmd_ctrl.v vendor/mistle/sector_dpram.v
++    $u/hdmi/hdmi.sv $u/hdmi/tmds_channel.sv $u/hdmi/packet_picker.sv
++    $u/hdmi/packet_assembler.sv $u/hdmi/audio_clock_regeneration_packet.sv
++    $u/hdmi/audio_info_frame.sv $u/hdmi/audio_sample_packet.sv
++    $u/hdmi/auxiliary_video_information_info_frame.sv
++    $u/hdmi/source_product_description_info_frame.sv $u/hdmi/serializer.sv"
++{
++    echo "set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C"
++    for f in $sources uzebox.cst uzebox.sdc; do echo "add_file ../../$f"; done
++    echo "set_option -synthesis_tool gowinsynthesis"
++    echo "set_option -output_base_name $name"
++    echo "set_option -top_module uze_tn20k_top"
++    echo "set_option -verilog_std sysv2017"
++    echo "set_option -include_path {../../$u}"
++    # the SD card pins are dual purpose; the JTAG pins are left alone, so that
++    # the next core can be loaded
++    echo "set_option -use_sspi_as_gpio 1"
++    echo "set_option -use_mspi_as_gpio 1"
++    echo "set_option -place_option ${PLACE:-2}"
++    echo "set_option -route_option ${ROUTE:-1}"
++    echo "set_option -rw_check_on_ram 1"
++    echo "set_option -bit_compress 0"
++    echo "run all"
++} > $dir/build.tcl
++
++free_kb=$(df -k . | awk 'NR==2 {print $4}')
++[ "$free_kb" -gt 1572864 ] || { echo "less than 1.5 GB free, not building" >&2; exit 1; }
++
++rm -f out/$name.bin out/unchecked.bin $dir/impl/pnr/$name.fs
++if ! (cd $dir && SLOT_DIR=${SLOT_DIR:-/tmp/gowin-slots-overnight} \
++        sh ../../../spectrum/tools/gowin_slot.sh nice -n 15 ../../../../shared/tang/tools/gw_sh.sh \
++        build.tcl -NSAppSleepDisabled YES < /dev/null > ../../out/build.log 2>&1); then
++    echo "build failed, see out/build.log" >&2; grep -E '^ERROR' out/build.log | head >&2; exit 1
++fi
++if grep -E '^ERROR|Cannot open file|can.t open file' out/build.log; then exit 1; fi
++if grep EX3638 out/build.log; then exit 1; fi
++[ -f $dir/impl/pnr/$name.fs ] || { echo "no bitstream, see out/build.log" >&2; exit 1; }
++python3 ../../shared/tang/tools/fs_to_bin.py $dir/impl/pnr/$name.fs out/unchecked.bin
++cmp -s out/unchecked.bin $dir/impl/pnr/$name.bin || echo "note: differs from Gowin's own .bin"
++cp $dir/impl/pnr/$name.rpt.txt out/resources.rpt.txt
++cp $dir/impl/pnr/${name}_tr_content.html out/timing.html
++cp $dir/impl/pnr/$name.pin.html out/pins.html
++cp $dir/impl/pnr/device.cfg out/device.cfg
++grep -q '^set JTAG regular_io = false' out/device.cfg ||
++    { echo "the JTAG pins are not left as JTAG: see out/device.cfg" >&2; exit 1; }
++size=$(wc -c < out/unchecked.bin | tr -d ' ')
++[ "$size" -le 913408 ] || { echo "bitstream of $size bytes is too large" >&2; exit 1; }
++python3 tools/check_config_rom.py out/unchecked.bin gen/config.hex \
++    gen/bootloader.hex gen/eeprom_blank.hex
++python3 tools/check_timing.py out/timing.html
++mv out/unchecked.bin out/$name.bin
++mkdir -p deploy/Uzebox
++cp out/$name.bin deploy/Uzebox/boot.core.candidate
++shasum -a 256 deploy/Uzebox/boot.core.candidate
++echo "out/$name.bin: $size bytes, no timing violations, JTAG pins left alone"
+diff --git a/port/config/uzebox.xml b/port/config/uzebox.xml
+new file mode 100644
+index 0000000..9e9156d
+--- /dev/null
++++ b/port/config/uzebox.xml
+@@ -0,0 +1,27 @@
++<?xml version="1.0" encoding="utf-8"?>
++<config name="Uzebox" version="0">
++  <actions>
++    <action name="init"><load file="uzebox.ini"/><set id="R" value="1"/><set id="M" value="0"/></action>
++    <action name="ready"><set id="R" value="0"/></action>
++    <action name="save"><save file="uzebox.ini"/></action>
++    <action name="reset"><set id="R" value="1"/><set id="M" value="0"/><delay ms="20"/><set id="R" value="0"/></action>
++    <action name="selector"><set id="R" value="1"/><set id="M" value="1"/><delay ms="20"/><set id="R" value="0"/></action>
++    <action name="reset_hide"><link action="reset"/><hide/></action>
++    <action name="selector_hide"><link action="selector"/><hide/></action>
++    <action name="hide"><hide/></action>
++  </actions>
++  <menu label="Uzebox">
++    <fileselector label="Game" ext="uze;img" index="0" action="hide"/>
++    <fileselector label="EEPROM file" ext="sav" index="1"/>
++    <list label="Volume" id="A" default="3">
++      <listentry label="Off" value="0"/><listentry label="25%" value="1"/>
++      <listentry label="50%" value="2"/><listentry label="100%" value="3"/>
++    </list>
++    <list label="Pad buttons" id="B" default="0">
++      <listentry label="By name" value="0"/><listentry label="By place" value="1"/>
++    </list>
++    <button label="Reset" action="reset_hide"/>
++    <button label="Card game list" action="selector_hide"/>
++    <button label="Save settings" action="save"/>
++  </menu>
++</config>
+diff --git a/port/mistle.sha256 b/port/mistle.sha256
+new file mode 100644
+index 0000000..f5d767f
+--- /dev/null
++++ b/port/mistle.sha256
+@@ -0,0 +1,4 @@
++61df0cd2fdc1120a54a7230eedeb3c2f5c4c1dd37c633db720b6fe5685a168f7  vendor/mistle/mcu_spi.v  cores/amiga500/upstream/src/misc/mcu_spi.v
++9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  vendor/mistle/sd_card.v  cores/amiga500/upstream/src/misc/sd_card.v
++a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  vendor/mistle/sd_rw.v  cores/amiga500/upstream/src/misc/sd_rw.v
++326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  vendor/mistle/sdcmd_ctrl.v  cores/amiga500/upstream/src/misc/sdcmd_ctrl.v
+diff --git a/port/rtl/companion_uze.v b/port/rtl/companion_uze.v
+new file mode 100644
+index 0000000..167654c
+--- /dev/null
++++ b/port/rtl/companion_uze.v
+@@ -0,0 +1,121 @@
++// The whole Pico side of the core: SPI receiver, system control, input and SD
++// card. The overlay (SPI target 2) lives with the video; its bytes are passed
++// on. mcu_spi and sd_card are MiSTle's modules (NanoMig), used unchanged; the
++// wiring is that of vectrex/rtl/companion_vectrex.v of this project, with a
++// second drive and sector writes.
++// SPDX-License-Identifier: GPL-3.0-only
++module companion_uze #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter SD_CLK_DIV = 3'd0,     // 28.7 MHz / 2 = 14.3 MHz
++    parameter SD_SIMULATE = 0
++) (
++    input  wire        clk,
++    input  wire        reset,
++
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    // the core's own sector access: drive 0 the game, drive 1 the EEPROM
++    input  wire [1:0]  sd_rstart,
++    input  wire [1:0]  sd_wstart,
++    input  wire [31:0] sd_rsector,
++    output wire        sd_rbusy,
++    output wire        sd_rdone,
++    output wire        sd_outen,
++    output wire [8:0]  sd_outaddr,
++    output wire [7:0]  sd_outbyte,
++    input  wire [7:0]  sd_inbyte,
++    output wire [7:0]  sd_image_mounted,
++    output wire [63:0] sd_image_size,
++
++    // overlay bytes
++    output wire        osd_strobe,
++    output wire        mcu_start,
++    output wire [7:0]  mcu_data,
++    output reg         osd_opened,   // a pulse when the overlay is switched on
++
++    output wire [11:0] pad1,
++    output wire [11:0] pad2,
++    output wire        pad2_seen,
++
++    output wire        cfg_reset,
++    output wire        cfg_selector,
++    output wire [1:0]  cfg_volume,
++
++    output wire        config_read,
++    output wire [1:0]  leds
++);
++    wire       sys_strobe, hid_strobe, sdc_strobe, start;
++    wire [7:0] sys_data, hid_data, sdc_data;
++    wire       cfg_buttons;
++    assign mcu_start = start;
++
++    mcu_spi mcu (
++        .clk(clk), .reset(reset),
++        .spi_io_ss(spi_csn), .spi_io_clk(spi_sck),
++        .spi_io_din(spi_mosi), .spi_io_dout(spi_miso),
++        .mcu_sys_strobe(sys_strobe), .mcu_hid_strobe(hid_strobe),
++        .mcu_osd_strobe(osd_strobe), .mcu_sdc_strobe(sdc_strobe),
++        .mcu_start(start), .mcu_dout(mcu_data),
++        .mcu_sys_din(sys_data), .mcu_hid_din(hid_data),
++        .mcu_osd_din(8'h00),    .mcu_sdc_din(sdc_data)
++    );
++
++    reg o_command, o_first;
++    always @(posedge clk) begin
++        osd_opened <= 1'b0;
++        if (osd_strobe) begin
++            if (start) begin
++                o_command <= mcu_data == 8'd1;
++                o_first <= 1'b1;
++            end else begin
++                o_first <= 1'b0;
++                if (o_command && o_first && mcu_data[0]) osd_opened <= 1'b1;
++            end
++        end
++    end
++
++    hid_uze hid (
++        .clk(clk), .reset(reset), .release_pads(osd_opened),
++        .by_position(cfg_buttons),
++        .data_in_strobe(hid_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(hid_data),
++        .pad1(pad1), .pad2(pad2), .pad2_seen(pad2_seen)
++    );
++
++    wire       sdc_int;
++    wire [7:0] int_ack;
++
++    sysctrl_uze #(.CONFIG_FILE(CONFIG_FILE)) sysctrl (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(sys_strobe), .data_in_start(start),
++        .data_in(mcu_data), .data_out(sys_data),
++        .int_out_n(spi_irqn),
++        .int_in({4'b0000, sdc_int, 3'b000}), .int_ack(int_ack),
++        .leds(leds), .config_read(config_read),
++        .cfg_reset(cfg_reset), .cfg_selector(cfg_selector),
++        .cfg_volume(cfg_volume), .cfg_buttons(cfg_buttons)
++    );
++
++    // The card is shared: the Pico's file system and the core's two files.
++    sd_card #(.CLK_DIV(SD_CLK_DIV), .SIMULATE(SD_SIMULATE)) card (
++        .rstn(!reset), .clk(clk),
++        .sdclk(sd_clk), .sdcmd(sd_cmd), .sddat(sd_dat),
++        .data_strobe(sdc_strobe), .data_start(start),
++        .data_in(mcu_data), .data_out(sdc_data),
++        .irq(sdc_int), .iack(int_ack[3]),
++        .image_size(sd_image_size), .image_mounted(sd_image_mounted),
++        .rstart({6'd0, sd_rstart}), .wstart({6'd0, sd_wstart}),
++        .rsector(sd_rsector),
++        .rsrc(), .rbusy(sd_rbusy), .rdone(sd_rdone),
++        .inbyte(sd_inbyte), .outen(sd_outen), .outaddr(sd_outaddr),
++        .outbyte(sd_outbyte)
++    );
++endmodule
+diff --git a/port/rtl/hid_uze.v b/port/rtl/hid_uze.v
+new file mode 100644
+index 0000000..5fb9528
+--- /dev/null
++++ b/port/rtl/hid_uze.v
+@@ -0,0 +1,122 @@
++// The Companion's input target (SPI target 1) for the Uzebox core. Written for
++// this project, grown from vectrex/rtl/hid_vectrex.v.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++//   command 1  key: bit 7 set = released, bits 6:0 = USB HID usage code
++//              (modifier n arrives as 0x68 + n)
++//   command 3  joystick: device, buttons, analogue x, analogue y, extra
++//              buttons: 0 right, 1 left, 2 down, 3 up, 4..7 A B X Y
++//              extra: 0 L, 1 R, 2 Select, 3 Start
++//
++// Output: the Super Nintendo bit order the Uzebox kernel reads, 1 = pressed:
++//   0 B, 1 Y, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left, 7 Right,
++//   8 A, 9 X, 10 L, 11 R
++//
++// Pad 0 is player 1, pad 1 is player 2, further pads also drive player 1.
++// Keyboard (player 1): cursor keys, Z = B, X = A, A = Y, S = X, Q = L, W = R,
++// Enter = Start, right Shift or Tab = Select, Space = A.
++module hid_uze (
++    input  wire        clk,
++    input  wire        reset,
++    input  wire        release_pads,
++    input  wire        by_position,   // 0: A is A; 1: lower button is B
++    input  wire        data_in_strobe,
++    input  wire        data_in_start,
++    input  wire [7:0]  data_in,
++    output reg  [7:0]  data_out,
++    output reg  [11:0] pad1,
++    output reg  [11:0] pad2,
++    output reg         pad2_seen      // a second pad has reported
++);
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] device;
++    reg [7:0] joy [0:3];
++    reg [3:0] extra [0:3];
++
++    reg k_right, k_left, k_up, k_down;
++    reg k_z, k_x, k_a, k_s, k_q, k_w, k_enter, k_rshift, k_tab, k_space;
++
++    wire pressed = !data_in[7];
++    integer i;
++
++    always @(posedge clk) begin
++        if (data_in_strobe) begin
++            if (data_in_start) begin
++                command <= data_in;
++                state <= 4'd0;
++                data_out <= 8'h00;
++            end else begin
++                if (state != 4'd15) state <= state + 4'd1;
++                data_out <= 8'h00;
++                case (command)
++                    8'd0: if (state == 4'd0) data_out <= 8'h01;
++                    8'd1: if (state == 4'd0)
++                        case (data_in[6:0])
++                            7'h4f: k_right  <= pressed;
++                            7'h50: k_left   <= pressed;
++                            7'h51: k_down   <= pressed;
++                            7'h52: k_up     <= pressed;
++                            7'h1d: k_z      <= pressed;
++                            7'h1b: k_x      <= pressed;
++                            7'h04: k_a      <= pressed;
++                            7'h16: k_s      <= pressed;
++                            7'h14: k_q      <= pressed;
++                            7'h1a: k_w      <= pressed;
++                            7'h28: k_enter  <= pressed;
++                            7'h6d: k_rshift <= pressed;
++                            7'h2b: k_tab    <= pressed;
++                            7'h2c: k_space  <= pressed;
++                            default: ;
++                        endcase
++                    8'd3: begin
++                        if (state == 4'd0) device <= data_in;
++                        if (state == 4'd1 && device < 8'd4) joy[device[1:0]] <= data_in;
++                        if (state == 4'd1 && device == 8'd1) pad2_seen <= 1'b1;
++                        if (state == 4'd4 && device < 8'd4) extra[device[1:0]] <= data_in[3:0];
++                    end
++                    default: ;
++                endcase
++            end
++        end
++        if (release_pads)
++            for (i = 0; i < 4; i = i + 1) begin
++                joy[i] <= 8'd0; extra[i] <= 4'd0;
++            end
++        if (reset) begin
++            command <= 8'hff; state <= 4'd0; device <= 8'hff; data_out <= 8'h00;
++            pad2_seen <= 1'b0;
++            for (i = 0; i < 4; i = i + 1) begin
++                joy[i] <= 8'd0; extra[i] <= 4'd0;
++            end
++            {k_right, k_left, k_up, k_down} <= 4'd0;
++            {k_z, k_x, k_a, k_s, k_q, k_w} <= 6'd0;
++            {k_enter, k_rshift, k_tab, k_space} <= 4'd0;
++        end
++    end
++
++    // pad report -> console order
++    function [11:0] snes;
++        input [7:0] j;
++        input [3:0] e;
++        input       pos;
++        snes = {e[1], e[0],
++                pos ? j[7] : j[6],          // X
++                pos ? j[5] : j[4],          // A
++                j[0], j[1], j[2], j[3],     // right left down up
++                e[3], e[2],                 // start select
++                pos ? j[6] : j[7],          // Y
++                pos ? j[4] : j[5]};         // B
++    endfunction
++
++    wire [7:0] j1 = joy[0] | joy[2] | joy[3];
++    wire [3:0] e1 = extra[0] | extra[2] | extra[3];
++    wire [11:0] keys = {k_w, k_q, k_s, k_x | k_space,
++                        k_right, k_left, k_down, k_up,
++                        k_enter, k_rshift | k_tab, k_a, k_z};
++
++    always @(posedge clk) begin
++        pad1 <= snes(j1, e1, by_position) | keys;
++        pad2 <= snes(joy[1], extra[1], by_position);
++    end
++endmodule
+diff --git a/port/rtl/sysctrl_uze.v b/port/rtl/sysctrl_uze.v
+new file mode 100644
+index 0000000..1f4fdfc
+--- /dev/null
++++ b/port/rtl/sysctrl_uze.v
+@@ -0,0 +1,123 @@
++// System control target (SPI target 0) of the MiSTle companion protocol for
++// the Uzebox core: vectrex/rtl/sysctrl_vectrex.v of this project with this
++// core's settings, which follows MiSTeryNano's sysctrl.v and the Pico's
++// sysctrl.c.
++// SPDX-License-Identifier: GPL-3.0-only
++//
++// Byte timing: a strobe delivers each byte after the target byte. The first has
++// data_in_start set and is the command. What is put in data_out on one strobe
++// is returned to the Pico during the following byte.
++module sysctrl_uze #(
++    parameter CONFIG_FILE  = "config.hex",
++    parameter CONFIG_BYTES = 1024
++) (
++    input  wire       clk,
++    input  wire       reset,
++
++    input  wire       data_in_strobe,
++    input  wire       data_in_start,
++    input  wire [7:0] data_in,
++    output reg  [7:0] data_out,
++
++    output wire       int_out_n,      // to the Pico, low = something pending
++    input  wire [7:0] int_in,         // bit 3: SD card
++    output reg  [7:0] int_ack,
++
++    output reg  [1:0] leds,
++    output reg        config_read,    // the Pico has read the core's config
++
++    // settings from the on screen menu (ids are those of config/uzebox.xml)
++    output reg        cfg_reset,      // R: hold the console in reset
++    output reg        cfg_selector,   // M: hold a button through the next start
++    output reg  [1:0] cfg_volume,     // A: 0 off, 1 25%, 2 50%, 3 100%
++    output reg        cfg_buttons     // B: 0 pads by name, 1 by position
++);
++    localparam CMD_STATUS = 8'd0, CMD_LEDS = 8'd1, CMD_BUTTONS = 8'd3,
++               CMD_SET = 8'd4, CMD_IRQ_CTRL = 8'd5, CMD_IRQ_SRC = 8'd6,
++               CMD_CONFIG = 8'd8;
++
++    // The XML (gzip compressed) the Pico reads to learn the core's name and
++    // menu. Zero padded.
++    reg [7:0] config_rom [0:CONFIG_BYTES-1];
++    initial $readmemh(CONFIG_FILE, config_rom);
++
++    reg [$clog2(CONFIG_BYTES)-1:0] rom_addr;
++    reg [7:0] rom_data;
++    always @(posedge clk) rom_data <= config_rom[rom_addr];
++
++    reg [7:0] command;
++    reg [3:0] state;
++    reg [7:0] id;
++    reg       coldboot;       // set until the Pico has seen this fresh core
++    reg       sys_int;
++
++    assign int_out_n = !(int_in != 8'h00 || sys_int);
++
++    always @(posedge clk) begin
++        if (reset) begin
++            command <= 8'hff;
++            state <= 4'd0;
++            id <= 8'h00;
++            data_out <= 8'h00;
++            int_ack <= 8'h00;
++            leds <= 2'b00;
++            coldboot <= 1'b1;
++            sys_int <= 1'b1;      // announce the power-on
++            config_read <= 1'b0;
++            rom_addr <= 0;
++            // defaults; the Pico sends the menu's values soon after start
++            cfg_reset <= 1'b1;    // held until the Pico says otherwise
++            cfg_selector <= 1'b0;
++            cfg_volume <= 2'd3;
++            cfg_buttons <= 1'b0;
++        end else begin
++            int_ack <= 8'h00;
++            if (int_ack[0]) sys_int <= 1'b0;
++
++            if (data_in_strobe) begin
++                if (data_in_start) begin
++                    command <= data_in;
++                    state <= 4'd0;
++                    rom_addr <= 0;
++                    data_out <= 8'h00;
++                end else begin
++                    if (state != 4'd15) state <= state + 4'd1;
++                    data_out <= 8'h00;
++                    case (command)
++                        CMD_STATUS: begin
++                            // magic bytes, then core id 0 (generic core)
++                            if (state == 4'd0) data_out <= 8'h5c;
++                            if (state == 4'd1) data_out <= 8'h42;
++                        end
++                        CMD_LEDS:
++                            if (state == 4'd0) leds <= data_in[1:0];
++                        CMD_BUTTONS: ;                    // none wired: 0
++                        CMD_SET: begin
++                            if (state == 4'd0) id <= data_in;
++                            if (state == 4'd1) begin
++                                if (id == "R") cfg_reset <= data_in[1:0] != 2'd0;
++                                if (id == "M") cfg_selector <= data_in[0];
++                                if (id == "A") cfg_volume <= data_in[1:0];
++                                if (id == "B") cfg_buttons <= data_in[0];
++                            end
++                        end
++                        CMD_IRQ_CTRL: begin
++                            if (state == 4'd0) int_ack <= data_in;
++                            data_out <= {int_in[7:1], sys_int};
++                        end
++                        CMD_IRQ_SRC: begin
++                            data_out <= {7'd0, coldboot};
++                            if (state == 4'd0) coldboot <= 1'b0;
++                        end
++                        CMD_CONFIG: begin
++                            data_out <= rom_data;
++                            rom_addr <= rom_addr + 1'b1;
++                            config_read <= 1'b1;
++                        end
++                        default: ;                        // ignored
++                    endcase
++                end
++            end
++        end
++    end
++endmodule
+diff --git a/port/rtl/uze_machine.v b/port/rtl/uze_machine.v
+new file mode 100644
+index 0000000..9b872da
+--- /dev/null
++++ b/port/rtl/uze_machine.v
+@@ -0,0 +1,185 @@
++// The whole core without clocks and pins: the Uzebox (UzeTang, patched), the
++// Companion side, the game / card / EEPROM engine and the on screen menu.
++// Written for this project.
++// SPDX-License-Identifier: GPL-3.0-or-later
++module uze_machine #(
++    parameter CONFIG_FILE = "config.hex",
++    parameter SD_SIMULATE = 0,
++    parameter SETTLE_BITS = 16,
++    parameter FLUSH_BITS  = 25,
++    parameter SELECT_CYCLES = 26'd43_000_000   // 1.5 s
++) (
++    input  wire        clk,            // AVR, SDRAM and Companion: 28.6875 MHz
++    input  wire        reset,          // power on (clk)
++    input  wire        clk_pix,        // 27 MHz
++    input  wire        clk_pix5,
++    input  wire        rst_pix,
++
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    output wire        sdram_cke,
++    output wire        sdram_cs_n,
++    output wire        sdram_ras_n,
++    output wire        sdram_cas_n,
++    output wire        sdram_we_n,
++    output wire [10:0] sdram_addr,
++    output wire [1:0]  sdram_ba,
++    output wire [3:0]  sdram_dqm,
++    output wire [31:0] sdram_dq_out,
++    output wire        sdram_dq_oe,
++    input  wire [31:0] sdram_dq_in,
++
++    output wire [2:0]  tmds,
++    output wire        tmds_clock,
++
++    output wire [5:0]  leds
++);
++    // the watchdog's random seed, as UzeTang's top level
++    reg [31:0] lfsr = 32'h1;
++    always @(posedge clk) lfsr <= {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
++    wire avr_reset;
++    reg [31:0] wd_seed;
++    always @(posedge clk) if (avr_reset) wd_seed <= lfsr;
++
++    // ---------------- Companion ----------------
++    wire [1:0]  rstart, wstart;
++    wire [31:0] rsector;
++    wire        rbusy, rdone, outen;
++    wire [8:0]  outaddr;
++    wire [7:0]  outbyte, inbyte;
++    wire [7:0]  mounted;
++    wire [63:0] image_size;
++    wire        osd_strobe, mcu_start, osd_opened;
++    wire [7:0]  mcu_data;
++    wire [11:0] pad1, pad2;
++    wire        pad2_seen;
++    wire        cfg_reset, cfg_selector;
++    wire [1:0]  cfg_volume;
++    wire        config_read;
++    wire [1:0]  sys_leds;
++
++    companion_uze #(.CONFIG_FILE(CONFIG_FILE), .SD_SIMULATE(SD_SIMULATE)) companion (
++        .clk(clk), .reset(reset),
++        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++        .sd_rstart(rstart), .sd_wstart(wstart), .sd_rsector(rsector),
++        .sd_rbusy(rbusy), .sd_rdone(rdone), .sd_outen(outen),
++        .sd_outaddr(outaddr), .sd_outbyte(outbyte), .sd_inbyte(inbyte),
++        .sd_image_mounted(mounted), .sd_image_size(image_size),
++        .osd_strobe(osd_strobe), .mcu_start(mcu_start), .mcu_data(mcu_data),
++        .osd_opened(osd_opened),
++        .pad1(pad1), .pad2(pad2), .pad2_seen(pad2_seen),
++        .cfg_reset(cfg_reset), .cfg_selector(cfg_selector), .cfg_volume(cfg_volume),
++        .config_read(config_read), .leds(sys_leds)
++    );
++
++    // ---------------- game, card and EEPROM ----------------
++    wire        ld_we;
++    wire [14:0] ld_addr;
++    wire [15:0] ld_data;
++    wire [10:0] ee_addr;
++    wire        ee_we, ee_dirtied;
++    wire [7:0]  ee_wdata, ee_rdata;
++    wire        media_hold, boot_loader;
++    wire        card_present;
++    wire [31:0] card_blocks;
++    wire        card_rd, card_wr, card_abort, card_done;
++    wire [31:0] card_lba;
++    wire [8:0]  buf_addr;
++    wire        buf_we;
++    wire [7:0]  buf_wdata, buf_q;
++    wire        media_busy, game_loaded, save_present;
++
++    uze_media #(.SETTLE_BITS(SETTLE_BITS), .FLUSH_BITS(FLUSH_BITS)) media (
++        .clk(clk), .reset(reset),
++        .image_mounted(mounted), .image_size(image_size),
++        .sd_rstart(rstart), .sd_wstart(wstart), .sd_rsector(rsector),
++        .sd_rbusy(rbusy), .sd_rdone(rdone), .sd_outen(outen),
++        .sd_outaddr(outaddr), .sd_outbyte(outbyte), .sd_inbyte(inbyte),
++        .ld_we(ld_we), .ld_addr(ld_addr), .ld_data(ld_data),
++        .ee_addr(ee_addr), .ee_we(ee_we), .ee_wdata(ee_wdata), .ee_rdata(ee_rdata),
++        .ee_dirtied(ee_dirtied), .flush_now(osd_opened),
++        .hold(media_hold), .boot_loader(boot_loader),
++        .card_present(card_present), .card_blocks(card_blocks),
++        .card_rd(card_rd), .card_wr(card_wr), .card_lba(card_lba),
++        .card_abort(card_abort), .card_done(card_done),
++        .buf_addr(buf_addr), .buf_we(buf_we), .buf_wdata(buf_wdata), .buf_q(buf_q),
++        .busy_led(media_busy), .game_loaded(game_loaded),
++        .save_present_o(save_present)
++    );
++
++    wire       sd_cs_n, sd_xfer;
++    wire [7:0] sd_tx, sd_rx;
++
++    uze_sdcard card (
++        .clk(clk), .reset(avr_reset),
++        .present(card_present), .blocks(card_blocks),
++        .cs_n(sd_cs_n), .xfer(sd_xfer), .tx(sd_tx), .rx(sd_rx),
++        .req_rd(card_rd), .req_wr(card_wr), .req_lba(card_lba),
++        .req_abort(card_abort), .done(card_done),
++        .buf_addr(buf_addr), .buf_we(buf_we), .buf_wdata(buf_wdata), .buf_q(buf_q)
++    );
++
++    // "Card game list": Bootloader5 shows its list when a button is held
++    // while the console starts
++    reg [25:0] select_cnt = 26'd0;
++    reg        select_hold = 1'b0;
++    always @(posedge clk) begin
++        if (avr_reset)
++            select_cnt <= cfg_selector ? SELECT_CYCLES : 26'd0;
++        else if (select_cnt != 26'd0)
++            select_cnt <= select_cnt - 26'd1;
++        select_hold <= select_cnt != 26'd0;
++    end
++
++    // ---------------- the console ----------------
++    wire        led_sd, led_ram, video_locked;
++    wire [9:0]  cx, cy;
++    wire [23:0] rgb_core, rgb_final;
++
++    uzebox_system #(.SPIRAM_BITS(23), .SDRAM_FREQ(28_687_500)) sys (
++        .clk(clk), .clk_pix(clk_pix), .clk_pix5(clk_pix5),
++        .rst(reset), .avr_hold(cfg_reset | media_hold),
++        .rst_vec(boot_loader ? 16'h7800 : 16'h0000),
++        .rst_pix(rst_pix), .lock_en(1'b1), .wd_seed(wd_seed),
++        .ld_we(ld_we), .ld_addr(ld_addr), .ld_data(ld_data),
++        .pad1_buttons({4'd0, pad1 | {11'd0, select_hold}}), .pad1_connected(1'b1),
++        .pad2_buttons({4'd0, pad2}), .pad2_connected(pad2_seen),
++        .ee_ext_we(ee_we), .ee_ext_addr(ee_addr), .ee_ext_wdata(ee_wdata),
++        .ee_ext_rdata(ee_rdata), .ee_dirtied(ee_dirtied),
++        .sd_cs_n(sd_cs_n), .sd_xfer(sd_xfer), .sd_tx(sd_tx), .sd_rx(sd_rx),
++        .avr_reset(avr_reset),
++        .sdram_cke(sdram_cke), .sdram_cs_n(sdram_cs_n), .sdram_ras_n(sdram_ras_n),
++        .sdram_cas_n(sdram_cas_n), .sdram_we_n(sdram_we_n), .sdram_addr(sdram_addr),
++        .sdram_ba(sdram_ba), .sdram_dqm(sdram_dqm),
++        .sdram_dq_out(sdram_dq_out), .sdram_dq_oe(sdram_dq_oe),
++        .sdram_dq_in(sdram_dq_in),
++        .tmds(tmds), .tmds_clock(tmds_clock),
++        .cx(cx), .cy(cy), .rgb_core(rgb_core), .rgb_final(rgb_final),
++        .volume(cfg_volume),
++        .uart_tx(), .uart_rx(1'b1), .esp_rst_n(),
++        .led_sd(led_sd), .led_ram(led_ram), .video_locked(video_locked), .waiting(),
++        .dbg_istart(), .dbg_pc(), .cpu_ce()
++    );
++
++    uze_osd osd (
++        .clk(clk), .reset(reset),
++        .data_in_strobe(osd_strobe), .data_in_start(mcu_start), .data_in(mcu_data),
++        .clk_pixel(clk_pix), .cx(cx), .cy(cy),
++        .rgb_in(rgb_core), .rgb_out(rgb_final)
++    );
++
++    reg [23:0] beat = 24'd0;
++    always @(posedge clk) beat <= beat + 24'd1;
++    assign leds = {save_present, led_ram, led_sd, media_busy,
++                   config_read, video_locked ? beat[23] : beat[20]};
++endmodule
+diff --git a/port/rtl/uze_media.v b/port/rtl/uze_media.v
+new file mode 100644
+index 0000000..4059ef9
+--- /dev/null
++++ b/port/rtl/uze_media.v
+@@ -0,0 +1,411 @@
++// Everything between the Companion's drive images and the console.
++// Written for this project (Uzebox port of UzeTang).
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++//  drive 0  the game. What it is, is read from its first sector:
++//             "UZEBOX" at byte 0: a .uze file. The program (from byte 512) is
++//             written into the AVR's flash and the console starts at 0.
++//             anything else: an SD card image. The flash is erased, the
++//             console starts Bootloader5 and sees the image as its card
++//             (uze_sdcard.v).
++//  drive 1  the EEPROM, a file of 2048 bytes (optional). Read when mounted,
++//             written back after the game has stopped writing the EEPROM, and
++//             when the menu is opened.
++//
++// One sector request at a time. A request that has been given to sd_card is
++// never abandoned: if its result is no longer wanted it is still waited for
++// and then ignored. There are no time limits.
++module uze_media #(
++    parameter SETTLE_BITS = 16,      // pause between a mount and its first read
++    parameter FLUSH_BITS  = 25       // quiet time before the EEPROM is saved
++) (
++    input  wire        clk,
++    input  wire        reset,        // power on only
++
++    // sd_card
++    input  wire [7:0]  image_mounted,
++    input  wire [63:0] image_size,
++    output wire [1:0]  sd_rstart,
++    output wire [1:0]  sd_wstart,
++    output reg  [31:0] sd_rsector,
++    input  wire        sd_rbusy,
++    input  wire        sd_rdone,
++    input  wire        sd_outen,
++    input  wire [8:0]  sd_outaddr,
++    input  wire [7:0]  sd_outbyte,
++    output wire [7:0]  sd_inbyte,
++
++    // AVR flash, written while the console is held
++    output reg         ld_we,
++    output reg  [14:0] ld_addr,      // word address
++    output reg  [15:0] ld_data,
++
++    // AVR EEPROM, second port
++    output wire [10:0] ee_addr,
++    output wire        ee_we,
++    output wire [7:0]  ee_wdata,
++    input  wire [7:0]  ee_rdata,
++    input  wire        ee_dirtied,   // pulse: the console wrote the EEPROM
++    input  wire        flush_now,    // pulse: the menu was opened
++
++    // console
++    output wire        hold,         // keep it in reset
++    output reg         boot_loader,  // 1: start at Bootloader5, 0: at the game
++
++    // emulated card
++    output reg         card_present,
++    output reg  [31:0] card_blocks,
++    input  wire        card_rd,      // pulses
++    input  wire        card_wr,
++    input  wire [31:0] card_lba,
++    input  wire        card_abort,
++    output reg         card_done,
++    input  wire [8:0]  buf_addr,
++    input  wire        buf_we,
++    input  wire [7:0]  buf_wdata,
++    output reg  [7:0]  buf_q,
++
++    // status
++    output wire        busy_led,
++    output wire        game_loaded,
++    output wire        save_present_o
++);
++    localparam J_IDLE    = 4'd0,
++               J_CLEAR   = 4'd1,     // erase the game area of the flash
++               J_SETTLE  = 4'd2,
++               J_SNIFF   = 4'd3,     // read sector 0 of the game
++               J_PROG    = 4'd4,     // program sectors into the flash
++               J_SAVE_LD = 4'd5,
++               J_SAVE_WR = 4'd6,
++               J_CARD_RD = 4'd7,
++               J_CARD_WR = 4'd8;
++
++    localparam [14:0] APP_WORDS = 15'h7800;    // below the boot section
++    localparam [31:0] APP_BYTES = 32'h0000F000;
++
++    reg [3:0]  job;
++
++    // pending work
++    reg        g_pending, s_pending, c_rd_pending, c_wr_pending;
++    reg        g_busy;
++    reg [31:0] g_size, s_size;
++    reg [31:0] c_lba, c_wlba;
++    reg        c_stale;
++    reg        save_present;
++    reg        loaded;
++
++    // the sector request
++    reg        req;                 // asked, not yet accepted
++    reg        inflight;            // accepted or asked, not yet finished
++    reg        req_wr;
++    reg        req_slot;
++    reg        issued;              // this job step has issued its request
++
++    reg [14:0] clr_addr;
++    reg [SETTLE_BITS-1:0] settle;
++    reg [47:0] magic;
++    reg [31:0] prog_size;           // bytes still wanted
++    reg [7:0]  low_byte;
++    reg [31:0] byte_pos;            // offset in the program of the next byte
++    reg [1:0]  s_sector;
++
++    reg        dirty;
++    reg [FLUSH_BITS-1:0] quiet;
++    reg        flush_req;
++
++    assign sd_rstart = {2{req & ~req_wr}} & {req_slot, ~req_slot};
++    assign sd_wstart = {2{req &  req_wr}} & {req_slot, ~req_slot};
++
++    assign hold = g_pending | g_busy | s_pending | (job == J_SAVE_LD);
++    assign busy_led = inflight;
++    assign game_loaded = loaded;
++    assign save_present_o = save_present;
++
++    // ---------------- the 512 byte block buffer of the emulated card ------
++    reg [7:0] buffer [0:511];
++    wire      card_fill = job == J_CARD_RD && sd_outen && !c_stale && !g_pending;
++    wire      bw        = card_fill | buf_we;
++    wire [8:0] bwa      = card_fill ? sd_outaddr : buf_addr;
++    wire [7:0] bwd      = card_fill ? sd_outbyte : buf_wdata;
++    wire [8:0] bra      = (job == J_CARD_WR) ? sd_outaddr : buf_addr;
++    always @(posedge clk) begin
++        if (bw) buffer[bwa] <= bwd;
++        buf_q <= buffer[bra];
++    end
++
++    // ---------------- EEPROM ----------------
++    assign ee_addr  = {s_sector, sd_outaddr};
++    assign ee_we    = job == J_SAVE_LD && sd_outen;
++    assign ee_wdata = sd_outbyte;
++    assign sd_inbyte = req_slot ? ee_rdata : buf_q;
++
++    wire mount0 = image_mounted[0];
++    wire mount1 = image_mounted[1];
++    // an operation ends
++    wire op_done = inflight && sd_rdone;
++
++    always @(posedge clk) begin
++        ld_we <= 1'b0;
++        card_done <= 1'b0;
++
++        if (reset) begin
++            job <= J_IDLE;
++            g_pending <= 1'b0; s_pending <= 1'b0;
++            c_rd_pending <= 1'b0; c_wr_pending <= 1'b0;
++            g_busy <= 1'b0; g_size <= 32'd0; s_size <= 32'd0;
++            c_stale <= 1'b0; save_present <= 1'b0; loaded <= 1'b0;
++            req <= 1'b0; inflight <= 1'b0; req_wr <= 1'b0; req_slot <= 1'b0;
++            issued <= 1'b0; sd_rsector <= 32'd0;
++            boot_loader <= 1'b1; card_present <= 1'b0; card_blocks <= 32'd0;
++            dirty <= 1'b0; quiet <= 0; flush_req <= 1'b0;
++            clr_addr <= 15'd0; settle <= 0; s_sector <= 2'd0;
++        end else begin
++            if (req && sd_rbusy) req <= 1'b0;
++            if (op_done) begin
++                req <= 1'b0;
++                inflight <= 1'b0;
++            end
++
++            // ---------------- EEPROM bookkeeping ----------------
++            if (ee_dirtied) begin
++                dirty <= 1'b1;
++                quiet <= 0;
++            end else if (dirty && !(&quiet))
++                quiet <= quiet + 1'b1;
++            if (flush_now && dirty) flush_req <= 1'b1;
++
++            // ---------------- the jobs ----------------
++            case (job)
++            J_IDLE: begin
++                issued <= 1'b0;
++                if (g_pending) begin
++                    g_pending <= 1'b0;
++                    g_busy <= 1'b1;
++                    card_present <= 1'b0;
++                    loaded <= 1'b0;
++                    c_rd_pending <= 1'b0;
++                    c_wr_pending <= 1'b0;
++                    clr_addr <= 15'd0;
++                    job <= J_CLEAR;
++                end else if (s_pending) begin
++                    s_pending <= 1'b0;
++                    s_sector <= 2'd0;
++                    save_present <= 1'b0;
++                    dirty <= 1'b0;
++                    flush_req <= 1'b0;
++                    settle <= 0;
++                    job <= J_SAVE_LD;
++                end else if (c_wr_pending) begin
++                    c_wr_pending <= 1'b0;
++                    job <= J_CARD_WR;
++                end else if (c_rd_pending) begin
++                    c_rd_pending <= 1'b0;
++                    c_stale <= 1'b0;
++                    job <= J_CARD_RD;
++                end else if (save_present && dirty && (flush_req || &quiet)) begin
++                    dirty <= 1'b0;
++                    flush_req <= 1'b0;
++                    s_sector <= 2'd0;
++                    job <= J_SAVE_WR;
++                end
++            end
++
++            J_CLEAR: begin
++                ld_we <= 1'b1;
++                ld_addr <= clr_addr;
++                ld_data <= 16'hFFFF;
++                clr_addr <= clr_addr + 15'd1;
++                if (clr_addr == APP_WORDS - 15'd1) begin
++                    settle <= 0;
++                    job <= J_SETTLE;
++                end
++                if (g_pending) job <= J_IDLE;      // another game: again
++            end
++
++            J_SETTLE: begin
++                settle <= settle + 1'b1;
++                if (&settle) begin
++                    issued <= 1'b0;
++                    byte_pos <= 32'd0;
++                    magic <= 48'd0;
++                    job <= J_SNIFF;
++                end
++                if (g_pending) job <= J_IDLE;
++            end
++
++            J_SNIFF: begin
++                if (!issued) begin
++                    issued <= 1'b1;
++                    req <= 1'b1; inflight <= 1'b1;
++                    req_wr <= 1'b0; req_slot <= 1'b0;
++                    sd_rsector <= 32'd0;
++                end
++                if (sd_outen && inflight) begin
++                    if (sd_outaddr < 9'd6) magic <= {magic[39:0], sd_outbyte};
++                    // program size, little endian, at byte 8
++                    if (sd_outaddr == 9'd8)  prog_size[7:0]   <= sd_outbyte;
++                    if (sd_outaddr == 9'd9)  prog_size[15:8]  <= sd_outbyte;
++                    if (sd_outaddr == 9'd10) prog_size[23:16] <= sd_outbyte;
++                    if (sd_outaddr == 9'd11) prog_size[31:24] <= sd_outbyte;
++                end
++                if (issued && op_done) begin
++                    issued <= 1'b0;
++                    if (g_pending)
++                        job <= J_IDLE;
++                    else if (magic == "UZEBOX" && g_size > 32'd512) begin
++                        boot_loader <= 1'b0;
++                        // what the file really holds, at most the game area
++                        if (prog_size == 32'd0 || prog_size > g_size - 32'd512)
++                            prog_size <= (g_size - 32'd512 > APP_BYTES) ?
++                                         APP_BYTES : g_size - 32'd512;
++                        else if (prog_size > APP_BYTES)
++                            prog_size <= APP_BYTES;
++                        sd_rsector <= 32'd1;
++                        job <= J_PROG;
++                    end else begin
++                        // a card image
++                        boot_loader <= 1'b1;
++                        card_present <= g_size >= 32'd512;
++                        card_blocks <= {9'd0, g_size[31:9]};
++                        g_busy <= 1'b0;
++                        loaded <= 1'b1;
++                        job <= J_IDLE;
++                    end
++                end
++            end
++
++            J_PROG: begin
++                if (!issued) begin
++                    issued <= 1'b1;
++                    req <= 1'b1; inflight <= 1'b1;
++                    req_wr <= 1'b0; req_slot <= 1'b0;
++                end
++                if (sd_outen && inflight && !g_pending && byte_pos < prog_size) begin
++                    byte_pos <= byte_pos + 32'd1;
++                    if (!byte_pos[0]) begin
++                        low_byte <= sd_outbyte;
++                        if (byte_pos + 32'd1 == prog_size) begin
++                            ld_we <= 1'b1;
++                            ld_addr <= byte_pos[15:1];
++                            ld_data <= {8'hFF, sd_outbyte};
++                        end
++                    end else begin
++                        ld_we <= 1'b1;
++                        ld_addr <= byte_pos[15:1];
++                        ld_data <= {sd_outbyte, low_byte};
++                    end
++                end
++                if (issued && op_done) begin
++                    issued <= 1'b0;
++                    if (g_pending)
++                        job <= J_IDLE;
++                    else if (byte_pos >= prog_size) begin
++                        g_busy <= 1'b0;
++                        loaded <= 1'b1;
++                        job <= J_IDLE;
++                    end else
++                        sd_rsector <= sd_rsector + 32'd1;
++                end
++            end
++
++            J_SAVE_LD: begin
++                if (!issued) begin
++                    settle <= settle + 1'b1;
++                    if (&settle) begin
++                        issued <= 1'b1;
++                        req <= 1'b1; inflight <= 1'b1;
++                        req_wr <= 1'b0; req_slot <= 1'b1;
++                        sd_rsector <= {30'd0, s_sector};
++                    end
++                end
++                if (issued && op_done) begin
++                    issued <= 1'b0;
++                    settle <= {SETTLE_BITS{1'b1}};
++                    s_sector <= s_sector + 2'd1;
++                    if (s_pending || g_pending)
++                        begin
++                            // start again later: a game goes first
++                            if (!s_pending) s_pending <= 1'b1;
++                            job <= J_IDLE;
++                        end
++                    else if (s_sector == 2'd3) begin
++                        save_present <= 1'b1;
++                        dirty <= 1'b0;
++                        job <= J_IDLE;
++                    end
++                end
++            end
++
++            J_SAVE_WR: begin
++                if (!issued) begin
++                    issued <= 1'b1;
++                    req <= 1'b1; inflight <= 1'b1;
++                    req_wr <= 1'b1; req_slot <= 1'b1;
++                    sd_rsector <= {30'd0, s_sector};
++                end
++                if (issued && op_done) begin
++                    issued <= 1'b0;
++                    s_sector <= s_sector + 2'd1;
++                    // a new save file: the old one is gone
++                    if (s_sector == 2'd3 || s_pending) job <= J_IDLE;
++                end
++            end
++
++            J_CARD_RD, J_CARD_WR: begin
++                if (!issued) begin
++                    if (g_pending || !card_present)
++                        job <= J_IDLE;
++                    else begin
++                        issued <= 1'b1;
++                        req <= 1'b1; inflight <= 1'b1;
++                        req_wr <= job == J_CARD_WR; req_slot <= 1'b0;
++                        sd_rsector <= (job == J_CARD_WR) ? c_wlba : c_lba;
++                    end
++                end
++                if (issued && op_done) begin
++                    issued <= 1'b0;
++                    if (!(job == J_CARD_RD && c_stale) && !g_pending &&
++                        !c_rd_pending && !c_wr_pending)
++                        card_done <= 1'b1;
++                    job <= J_IDLE;
++                end
++            end
++
++            default: job <= J_IDLE;
++            endcase
++
++            // ---------------- the emulated card's requests ----------------
++            // after the jobs: a new request wins over the one being taken
++            // A read that is no longer wanted is dropped; a write that has
++            // been accepted is always carried out.
++            if (card_abort || card_rd || card_wr) begin
++                c_stale <= 1'b1;
++                c_rd_pending <= card_rd;
++                card_done <= 1'b0;
++            end
++            if (card_rd) c_lba <= card_lba;
++            if (card_wr) begin
++                c_wr_pending <= 1'b1;
++                c_wlba <= card_lba;
++            end
++
++            // ---------------- mounts, at any time ----------------
++            if (mount0) begin
++                if (image_size[31:0] != 32'd0) begin
++                    g_pending <= 1'b1;
++                    g_size <= image_size[31:0];
++                end else
++                    card_present <= 1'b0;      // ejected
++            end
++            if (mount1) begin
++                if (image_size[31:0] >= 32'd2048) begin
++                    s_pending <= 1'b1;
++                    s_size <= image_size[31:0];
++                end else if (image_size[31:0] == 32'd0) begin
++                    s_pending <= 1'b0;
++                    save_present <= 1'b0;
++                end
++            end
++        end
++    end
++endmodule
+diff --git a/port/rtl/uze_osd.v b/port/rtl/uze_osd.v
+new file mode 100644
+index 0000000..17957b9
+--- /dev/null
++++ b/port/rtl/uze_osd.v
+@@ -0,0 +1,80 @@
++// The Companion's on screen menu over the 720x480 picture: 128x64 pixels, one
++// bit each, doubled to 256x128 and centred, with a border and a shadow.
++// SPI target 2: command 1 = show / hide, command 2 = tile number then bytes
++// (each byte is 8 pixels downwards), as MiSTeryNano's osd_u8g2.v. Written for
++// this project: the buffer is written on the console clock and read on the
++// pixel clock.
++// SPDX-License-Identifier: GPL-3.0-only
++module uze_osd (
++    input  wire        clk,            // companion clock
++    input  wire        reset,
++    input  wire        data_in_strobe,
++    input  wire        data_in_start,
++    input  wire [7:0]  data_in,
++
++    input  wire        clk_pixel,
++    input  wire [9:0]  cx,             // the encoder's counters
++    input  wire [9:0]  cy,
++    input  wire [23:0] rgb_in,         // belongs to pixel cx - 1
++    output wire [23:0] rgb_out
++);
++    localparam [9:0] X0 = (720 - 256) / 2, Y0 = (480 - 128) / 2;
++
++    reg       enabled = 1'b0;
++    reg [7:0] command;
++    reg       first;
++    reg [9:0] wr_addr;
++    reg [7:0] buffer [0:1023];
++
++    wire we = data_in_strobe && !data_in_start && command == 8'd2 && !first;
++
++    always @(posedge clk) begin
++        if (data_in_strobe) begin
++            if (data_in_start) begin
++                command <= data_in;
++                first <= 1'b1;
++            end else begin
++                first <= 1'b0;
++                if (command == 8'd1 && first) enabled <= data_in[0];
++                if (command == 8'd2) begin
++                    if (first) wr_addr <= {data_in[6:0], 3'b000};
++                    else wr_addr <= wr_addr + 10'd1;
++                end
++            end
++        end
++        if (reset) begin
++            enabled <= 1'b0;
++            command <= 8'hff;
++        end
++    end
++
++    always @(posedge clk)
++        if (we) buffer[wr_addr] <= data_in;
++
++    // The byte for the pixel that will be shown next (pixel cx) is read now.
++    wire [9:0] nx = cx - X0;
++    wire [9:0] ny = cy - Y0;
++    reg  [7:0] column;
++    always @(posedge clk_pixel)
++        column <= buffer[{ny[6:4], nx[7:1]}];
++
++    reg [1:0] en_s;
++    always @(posedge clk_pixel) en_s <= {en_s[0], enabled};
++
++    wire [9:0] px = cx - 10'd1;        // the pixel rgb_in belongs to
++    wire text   = px >= X0 && px < X0 + 10'd256 && cy >= Y0 && cy < Y0 + 10'd128;
++    wire box    = px >= X0 - 10'd4 && px < X0 + 10'd260 &&
++                  cy >= Y0 - 10'd4 && cy < Y0 + 10'd132;
++    wire shadow = px >= X0 + 10'd4 && px < X0 + 10'd268 &&
++                  cy >= Y0 + 10'd4 && cy < Y0 + 10'd140;
++    wire dot = text && column[ny[3:1]];
++
++    wire [23:0] dim    = {1'b0, rgb_in[23:17], 1'b0, rgb_in[15:9], 1'b0, rgb_in[7:1]};
++    wire [23:0] back   = {3'b000, rgb_in[23:19], 3'b010, rgb_in[15:11],
++                          3'b000, rgb_in[7:3]};
++
++    assign rgb_out = !en_s[1] ? rgb_in :
++                     dot ? 24'hffffff :
++                     box ? back :
++                     shadow ? dim : rgb_in;
++endmodule
+diff --git a/port/rtl/uze_sdcard.v b/port/rtl/uze_sdcard.v
+new file mode 100644
+index 0000000..08fe46f
+--- /dev/null
++++ b/port/rtl/uze_sdcard.v
+@@ -0,0 +1,331 @@
++// The SD card the Uzebox sees: an SDHC card in SPI mode, emulated at byte level
++// on the AVR's SPI master. Its blocks are the sectors of the card image the
++// Companion mounted in drive 0 (uze_media.v fetches and stores them).
++//
++// The command set and the reply timing follow the SD card model of UzeTang's
++// test bench (sim/tb_system.cpp, GPL-3.0-or-later), which runs Bootloader5:
++// one 0xFF before every R1, the data token when the block is ready.
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// Byte timing: the byte the card sends during a transfer is the one that is in
++// `rx` when the transfer starts (xfer). At that same edge the card takes the
++// AVR's byte and decides what `rx` will be for the following transfer. The SPI
++// master needs at least 16 clocks per byte, so the buffer RAM has long settled.
++module uze_sdcard (
++    input  wire        clk,
++    input  wire        reset,         // protocol reset (console reset)
++    input  wire        present,       // a card image is mounted
++    input  wire [31:0] blocks,        // its size in 512 byte blocks
++
++    input  wire        cs_n,
++    input  wire        xfer,          // an SPI transfer starts at this edge
++    input  wire [7:0]  tx,            // the AVR's byte
++    output reg  [7:0]  rx,
++
++    // block requests to the media engine
++    output reg         req_rd,        // pulses
++    output reg         req_wr,
++    output reg  [31:0] req_lba,
++    output reg         req_abort,
++    input  wire        done,          // pulse: the requested block is finished
++
++    // 512 byte block buffer
++    output reg  [8:0]  buf_addr,
++    output reg         buf_we,
++    output reg  [7:0]  buf_wdata,
++    input  wire [7:0]  buf_q
++);
++    localparam S_IDLE   = 4'd0,   // nothing to send
++               S_R1     = 4'd1,   // the 0xFF gap has been queued: R1 next
++               S_EXTRA  = 4'd2,   // further response bytes
++               S_RWAIT  = 4'd3,   // waiting for the block
++               S_RDATA  = 4'd4,
++               S_RCRC   = 4'd5,
++               S_RNEXT  = 4'd6,   // multiple block read: before the next block
++               S_REG    = 4'd7,   // CSD / CID
++               S_RERR   = 4'd8,   // data error token
++               S_WTOKEN = 4'd9,
++               S_WDATA  = 4'd10,
++               S_WCRC   = 4'd11,
++               S_WRESP  = 4'd12,
++               S_WBUSY  = 4'd13;
++
++    // what follows the response
++    localparam A_NONE = 3'd0, A_READ = 3'd1, A_WRITE = 3'd2, A_REG = 3'd3,
++               A_ERR = 3'd4;
++
++    reg [3:0]  st;
++    reg [2:0]  after;
++    reg [7:0]  r1;
++    reg [31:0] extra;
++    reg [2:0]  extra_n;
++    reg        multi;
++    reg        idle_state;     // the card's "in idle state" flag
++    reg        app;            // CMD55 seen
++    reg        regsel_cid;
++    reg [9:0]  idx;
++    reg [15:0] crc;
++    reg        ready;          // block fetched / written
++    reg        crc_second;
++
++    reg [2:0]  cmdlen;
++    reg [5:0]  cmd;
++    reg [31:0] arg;
++
++    function [15:0] crc16;
++        input [15:0] c;
++        input [7:0]  d;
++        reg [15:0] x;
++        integer i;
++        begin
++            x = c ^ {d, 8'h00};
++            for (i = 0; i < 8; i = i + 1)
++                x = x[15] ? {x[14:0], 1'b0} ^ 16'h1021 : {x[14:0], 1'b0};
++            crc16 = x;
++        end
++    endfunction
++
++    // CSD version 2.0: C_SIZE = (blocks / 1024) - 1
++    wire [21:0] c_size = (blocks[31:10] == 22'd0) ? 22'd0 : blocks[31:10] - 22'd1;
++    // the register byte for position idx - 2
++    wire [3:0] reg_pos = idx[3:0] - 4'd2;
++    wire [7:0] reg_byte_q = regsel_cid ? 8'h00 :
++                            reg_pos == 4'd0 ? 8'h40 :
++                            reg_pos == 4'd7 ? {2'b00, c_size[21:16]} :
++                            reg_pos == 4'd8 ? c_size[15:8] :
++                            reg_pos == 4'd9 ? c_size[7:0] : 8'h00;
++
++    wire is_cmd_start = tx[7:6] == 2'b01;
++    wire in_write = st == S_WDATA || st == S_WCRC;
++    wire read_cmd = cmd == 6'd17 || cmd == 6'd18;
++    wire write_cmd = cmd == 6'd24 || cmd == 6'd25;
++
++    always @(posedge clk) begin
++        req_rd <= 1'b0;
++        req_wr <= 1'b0;
++        req_abort <= 1'b0;
++        buf_we <= 1'b0;
++        if (done) ready <= 1'b1;
++        // after a write has been taken, move on to the next buffer position
++        if (buf_we) buf_addr <= buf_addr + 9'd1;
++
++        if (reset || !present) begin
++            st <= S_IDLE;
++            after <= A_NONE;
++            rx <= 8'hFF;
++            cmdlen <= 3'd0;
++            idle_state <= 1'b1;
++            app <= 1'b0;
++            multi <= 1'b0;
++            ready <= 1'b0;
++            buf_addr <= 9'd0;
++            if (st != S_IDLE) req_abort <= 1'b1;
++        end else if (cs_n) begin
++            // deselected: a half received command is dropped
++            cmdlen <= 3'd0;
++        end else if (xfer) begin
++            // ---------------- what the card sends next ----------------
++            rx <= 8'hFF;
++            case (st)
++            S_R1: begin
++                rx <= r1;
++                if (extra_n != 3'd0) st <= S_EXTRA;
++                else st <= S_IDLE;
++                if (extra_n == 3'd0)
++                    case (after)
++                        A_READ:  st <= S_RWAIT;
++                        A_WRITE: st <= S_WTOKEN;
++                        A_REG:   st <= S_REG;
++                        A_ERR:   st <= S_RERR;
++                        default: ;
++                    endcase
++                idx <= 10'd0;
++                crc <= 16'd0;
++                crc_second <= 1'b0;
++            end
++            S_EXTRA: begin
++                rx <= extra[31:24];
++                extra <= {extra[23:0], 8'hFF};
++                extra_n <= extra_n - 3'd1;
++                if (extra_n == 3'd1)
++                    st <= (after == A_REG) ? S_REG : S_IDLE;
++            end
++            S_RWAIT:
++                if (ready) begin
++                    rx <= 8'hFE;
++                    st <= S_RDATA;
++                    idx <= 10'd0;
++                    buf_addr <= 9'd0;
++                    crc <= 16'd0;
++                end
++            S_RDATA: begin
++                rx <= buf_q;
++                crc <= crc16(crc, buf_q);
++                buf_addr <= idx[8:0] + 9'd1;
++                idx <= idx + 10'd1;
++                if (idx == 10'd511) begin
++                    st <= S_RCRC;
++                    crc_second <= 1'b0;
++                end
++            end
++            S_RCRC: begin
++                rx <= crc_second ? crc[7:0] : crc[15:8];
++                crc_second <= 1'b1;
++                if (crc_second) st <= multi ? S_RNEXT : S_IDLE;
++            end
++            S_RNEXT:
++                // the next block is asked for only when the AVR goes on
++                // reading: a stop command (0x4C) here starts nothing
++                if (tx == 8'hFF) begin
++                    if (req_lba + 32'd1 < blocks) begin
++                        req_lba <= req_lba + 32'd1;
++                        req_rd <= 1'b1;
++                        ready <= 1'b0;
++                        st <= S_RWAIT;
++                    end else
++                        st <= S_RERR;
++                end
++            S_REG: begin
++                if (idx == 10'd0) rx <= 8'hFF;
++                if (idx == 10'd1) rx <= 8'hFE;
++                idx <= idx + 10'd1;
++                if (idx >= 10'd2) begin
++                    // idx 2..17: the register, 18 and 19: its CRC
++                    if (idx < 10'd18) begin
++                        rx <= reg_byte_q;
++                        crc <= crc16(crc, reg_byte_q);
++                    end else begin
++                        rx <= (idx == 10'd18) ? crc[15:8] : crc[7:0];
++                        if (idx == 10'd19) st <= S_IDLE;
++                    end
++                end
++            end
++            S_RERR: begin
++                rx <= 8'h08;                  // out of range
++                st <= S_IDLE;
++            end
++            S_WTOKEN:
++                if ((!multi && tx == 8'hFE) || (multi && tx == 8'hFC)) begin
++                    st <= S_WDATA;
++                    idx <= 10'd0;
++                    buf_addr <= 9'd0;
++                end else if (multi && tx == 8'hFD) begin
++                    multi <= 1'b0;
++                    ready <= 1'b1;
++                    st <= S_WBUSY;
++                    rx <= 8'hFF;
++                end
++            S_WDATA: begin
++                buf_we <= 1'b1;
++                buf_wdata <= tx;
++                idx <= idx + 10'd1;
++                if (idx == 10'd511) begin
++                    st <= S_WCRC;
++                    crc_second <= 1'b0;
++                end
++            end
++            S_WCRC: begin
++                crc_second <= 1'b1;
++                if (crc_second) begin
++                    if (req_lba < blocks) begin
++                        rx <= 8'h05;          // data accepted
++                        req_wr <= 1'b1;
++                        ready <= 1'b0;
++                    end else begin
++                        rx <= 8'h0D;          // write error
++                        ready <= 1'b1;
++                    end
++                    st <= S_WRESP;
++                end
++            end
++            S_WRESP: begin
++                rx <= 8'h00;
++                st <= S_WBUSY;
++            end
++            S_WBUSY:
++                if (ready) begin
++                    rx <= 8'hFF;
++                    if (multi) begin
++                        req_lba <= req_lba + 32'd1;
++                        st <= S_WTOKEN;
++                    end else
++                        st <= S_IDLE;
++                end else
++                    rx <= 8'h00;
++            default: ;
++            endcase
++
++            // ---------------- what the AVR is saying ----------------
++            if (!in_write) begin
++                if (cmdlen == 3'd0) begin
++                    if (is_cmd_start) begin
++                        cmd <= tx[5:0];
++                        cmdlen <= 3'd1;
++                    end
++                end else if (cmdlen < 3'd5) begin
++                    arg <= {arg[23:0], tx};
++                    cmdlen <= cmdlen + 3'd1;
++                end else begin
++                    // sixth byte (CRC): act on the command
++                    cmdlen <= 3'd0;
++                    rx <= 8'hFF;
++                    st <= S_R1;
++                    after <= A_NONE;
++                    extra_n <= 3'd0;
++                    multi <= 1'b0;
++                    app <= 1'b0;
++                    req_rd <= 1'b0;
++                    ready <= 1'b0;
++                    if (st == S_RWAIT || st == S_RDATA || st == S_RNEXT ||
++                        st == S_RCRC) req_abort <= 1'b1;
++                    r1 <= {7'd0, idle_state};
++                    if (app && cmd == 6'd41) begin
++                        idle_state <= 1'b0;
++                        r1 <= 8'h00;
++                    end else if (cmd == 6'd0) begin
++                        idle_state <= 1'b1;
++                        r1 <= 8'h01;
++                    end else if (cmd == 6'd1) begin
++                        idle_state <= 1'b0;
++                        r1 <= 8'h00;
++                    end else if (cmd == 6'd8) begin
++                        extra <= {8'h00, 8'h00, 8'h01, arg[7:0]};
++                        extra_n <= 3'd4;
++                    end else if (cmd == 6'd55) begin
++                        app <= 1'b1;
++                    end else if (cmd == 6'd58) begin
++                        extra <= 32'hC0FF8000;        // powered up, SDHC
++                        extra_n <= 3'd4;
++                    end else if (cmd == 6'd16 || cmd == 6'd59) begin
++                        ;
++                    end else if (read_cmd) begin
++                        req_lba <= arg;
++                        if (arg < blocks) begin
++                            after <= A_READ;
++                            multi <= cmd == 6'd18;
++                            req_rd <= 1'b1;
++                        end else
++                            after <= A_ERR;
++                    end else if (write_cmd) begin
++                        req_lba <= arg;
++                        after <= A_WRITE;
++                        multi <= cmd == 6'd25;
++                    end else if (cmd == 6'd12) begin
++                        // stop: a stuff byte, R1, one busy byte
++                        extra <= {8'h00, 24'hFFFFFF};
++                        extra_n <= 3'd1;
++                    end else if (cmd == 6'd13) begin
++                        extra <= {8'h00, 24'hFFFFFF};
++                        extra_n <= 3'd1;
++                    end else if (cmd == 6'd9 || cmd == 6'd10) begin
++                        regsel_cid <= cmd == 6'd10;
++                        after <= A_REG;
++                    end else begin
++                        r1 <= {5'd0, 1'b1, 1'b0, idle_state};   // illegal
++                    end
++                end
++            end
++        end
++    end
++
++endmodule
+diff --git a/port/rtl/uze_tn20k_top.v b/port/rtl/uze_tn20k_top.v
+new file mode 100644
+index 0000000..f7ea7ee
+--- /dev/null
++++ b/port/rtl/uze_tn20k_top.v
+@@ -0,0 +1,131 @@
++// Tang Nano 20K top level of the Uzebox core: clocks, resets and pins. The
++// clock set-up is UzeTang's (rtl/tang20k/uzetang_top.v, GPL-3.0-or-later,
++// Copyright (C) 2026 UzeTang contributors); the pins are this project's.
++//   PLL A: 135 MHz TMDS clock, /5 = 27 MHz pixel clock (720x480p)
++//   PLL B: 459 MHz / 16 = 28.6875 MHz: AVR, SDRAM and the Companion side
++// SPDX-License-Identifier: GPL-3.0-or-later
++module uze_tn20k_top (
++    input  wire        sys_clk,        // 27 MHz
++
++    // Companion SPI
++    input  wire        spi_csn,
++    input  wire        spi_sck,
++    input  wire        spi_mosi,
++    output wire        spi_miso,
++    output wire        spi_irqn,
++
++    output wire        sd_clk,
++    inout  wire        sd_cmd,
++    inout  wire [3:0]  sd_dat,
++
++    output wire [5:0]  leds_n,
++
++    output wire        tmds_clk_p,
++    output wire        tmds_clk_n,
++    output wire [2:0]  tmds_d_p,
++    output wire [2:0]  tmds_d_n,
++
++    // the SDRAM in the FPGA package: Gowin connects these names by itself
++    output wire        O_sdram_clk,
++    output wire        O_sdram_cke,
++    output wire        O_sdram_cs_n,
++    output wire        O_sdram_cas_n,
++    output wire        O_sdram_ras_n,
++    output wire        O_sdram_wen_n,
++    inout  wire [31:0] IO_sdram_dq,
++    output wire [10:0] O_sdram_addr,
++    output wire [1:0]  O_sdram_ba,
++    output wire [3:0]  O_sdram_dqm
++);
++    // ------------------------------------------------------------------
++    // Clocks
++    // ------------------------------------------------------------------
++    wire clk_tmds, clk_pix, clk_cpu, lock_a, lock_b;
++
++    rPLL #(
++        .FCLKIN("27"), .DEVICE("GW2AR-18C"),
++        .DYN_IDIV_SEL("false"), .IDIV_SEL(0),
++        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(4),          // 27 * 5 = 135 MHz
++        .DYN_ODIV_SEL("false"), .ODIV_SEL(4),            // VCO 540 MHz
++        .PSDA_SEL("0000"), .DYN_DA_EN("false"), .DUTYDA_SEL("1000"),
++        .CLKOUT_FT_DIR(1'b1), .CLKOUTP_FT_DIR(1'b1),
++        .CLKOUT_DLY_STEP(0), .CLKOUTP_DLY_STEP(0),
++        .CLKFB_SEL("internal"), .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"),
++        .CLKOUTD_BYPASS("false"), .DYN_SDIV_SEL(2),
++        .CLKOUTD_SRC("CLKOUT"), .CLKOUTD3_SRC("CLKOUT")
++    ) pll_a (
++        .CLKOUT(clk_tmds), .LOCK(lock_a), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(),
++        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(sys_clk), .CLKFB(1'b0),
++        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0), .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
++    );
++
++    CLKDIV #(.DIV_MODE("5"), .GSREN("false")) pix_div (
++        .CLKOUT(clk_pix), .HCLKIN(clk_tmds), .RESETN(lock_a), .CALIB(1'b0)
++    );
++
++    rPLL #(
++        .FCLKIN("27"), .DEVICE("GW2AR-18C"),
++        .DYN_IDIV_SEL("false"), .IDIV_SEL(0),
++        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(16),         // 27 * 17 = 459 MHz
++        .DYN_ODIV_SEL("false"), .ODIV_SEL(2),            // VCO 918 MHz
++        .PSDA_SEL("0000"), .DYN_DA_EN("false"), .DUTYDA_SEL("1000"),
++        .CLKOUT_FT_DIR(1'b1), .CLKOUTP_FT_DIR(1'b1),
++        .CLKOUT_DLY_STEP(0), .CLKOUTP_DLY_STEP(0),
++        .CLKFB_SEL("internal"), .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"),
++        .CLKOUTD_BYPASS("false"), .DYN_SDIV_SEL(16),     // 459 / 16 = 28.6875 MHz
++        .CLKOUTD_SRC("CLKOUT"), .CLKOUTD3_SRC("CLKOUT")
++    ) pll_b (
++        .CLKOUT(), .LOCK(lock_b), .CLKOUTP(), .CLKOUTD(clk_cpu), .CLKOUTD3(),
++        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(sys_clk), .CLKFB(1'b0),
++        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0), .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
++    );
++
++    // ---- resets ----
++    // power on: about 36 ms after both PLLs have locked. Only this resets the
++    // Companion side.
++    reg [19:0] rst_cnt = 20'd0;
++    reg        reset = 1'b1;
++    wire       locked = lock_a & lock_b;
++    always @(posedge clk_cpu or negedge locked)
++        if (!locked) begin
++            rst_cnt <= 20'd0;
++            reset <= 1'b1;
++        end else if (rst_cnt != 20'hFFFFF)
++            rst_cnt <= rst_cnt + 20'd1;
++        else
++            reset <= 1'b0;
++
++    reg [3:0] rst_pix_s = 4'hF;
++    always @(posedge clk_pix or negedge lock_a)
++        if (!lock_a) rst_pix_s <= 4'hF;
++        else rst_pix_s <= {rst_pix_s[2:0], 1'b0};
++
++    wire [31:0] dq_out;
++    wire        dq_oe;
++    assign IO_sdram_dq = dq_oe ? dq_out : 32'hzzzzzzzz;
++    assign O_sdram_clk = ~clk_cpu;
++
++    wire [2:0] tmds;
++    wire       tmds_clock;
++    wire [5:0] leds;
++    assign leds_n = ~leds;
++
++    uze_machine #(.CONFIG_FILE("../gen/config.hex")) machine (
++        .clk(clk_cpu), .reset(reset),
++        .clk_pix(clk_pix), .clk_pix5(clk_tmds), .rst_pix(rst_pix_s[3]),
++        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
++        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
++        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
++        .sdram_cke(O_sdram_cke), .sdram_cs_n(O_sdram_cs_n),
++        .sdram_ras_n(O_sdram_ras_n), .sdram_cas_n(O_sdram_cas_n),
++        .sdram_we_n(O_sdram_wen_n), .sdram_addr(O_sdram_addr),
++        .sdram_ba(O_sdram_ba), .sdram_dqm(O_sdram_dqm),
++        .sdram_dq_out(dq_out), .sdram_dq_oe(dq_oe), .sdram_dq_in(IO_sdram_dq),
++        .tmds(tmds), .tmds_clock(tmds_clock),
++        .leds(leds)
++    );
++
++    // emulated LVDS, as UzeTang's Gowin build and this project's other cores
++    ELVDS_OBUF tmds_bufd [2:0] (.I(tmds), .O(tmds_d_p), .OB(tmds_d_n));
++    ELVDS_OBUF tmds_bufc (.I(tmds_clock), .O(tmds_clk_p), .OB(tmds_clk_n));
++endmodule
+diff --git a/port/tools/apply.sh b/port/tools/apply.sh
+new file mode 100755
+index 0000000..d45d97d
+--- /dev/null
++++ b/port/tools/apply.sh
+@@ -0,0 +1,8 @@
++#!/bin/sh
++# gen/uzetang = vendor/uzetang (pristine upstream) + patches/uzetang.patch
++set -eu
++cd "$(dirname "$0")/.."
++rm -rf gen/uzetang
++mkdir -p gen
++cp -R vendor/uzetang gen/uzetang
++patch -s -d gen/uzetang -p2 < patches/uzetang.patch
+diff --git a/port/tools/check_config_rom.py b/port/tools/check_config_rom.py
+new file mode 100755
+index 0000000..7bd069d
+--- /dev/null
++++ b/port/tools/check_config_rom.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++"""check_config_rom.py BITSTREAM.bin HEXFILE...
++
++Fails unless the initialised block ROMs are really in the bitstream: Gowin only
++warns when a memory file is missing. The bits set in the block RAM section of
++the bitstream must be exactly those of the files given (the configuration ROM
++and Galaxian's two sample ROMs: every other block RAM starts empty).
++(Method of loader/tools/check_bitstream.py, by way of sms/tools.)"""
++import re
++import sys
++
++stream = open(sys.argv[1], "rb").read()
++
++
++def bits(data):
++    return sum(bin(byte).count("1") for byte in data)
++
++
++# after the logic frames come the block RAM frames, 430 bytes each: six 0xff,
++# the data, a two byte checksum
++SYNC, FRAME = b"\xff" * 6, 430
++start = next(m.start() for m in re.finditer(SYNC, stream)
++             if m.start() > 577000 and
++             stream[m.start() + FRAME:m.start() + FRAME + 6] == SYNC)
++found = sum(bits(stream[at + 6:at + FRAME - 2])
++            for at in range(start, len(stream) - FRAME, FRAME)
++            if stream[at:at + 6] == SYNC and
++            stream[at + FRAME:at + FRAME + 6] == SYNC)
++parts = []
++for name in sys.argv[2:]:
++    parts.append((name, bits(bytes(int(line, 16) for line in open(name)))))
++wanted = sum(count for _, count in parts)
++if found != wanted:
++    sys.exit(f"bitstream block RAM holds {found} set bits, expected {wanted} "
++             + " + ".join(f"{count} ({name})" for name, count in parts)
++             + ": is a ROM missing?")
++print(f"the ROM contents are in the bitstream ({found} bits: "
++      + ", ".join(f"{count} of {name}" for name, count in parts) + ")")
+diff --git a/port/tools/check_declared.py b/port/tools/check_declared.py
+new file mode 100644
+index 0000000..a64a91e
+--- /dev/null
++++ b/port/tools/check_declared.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++"""check_declared.py FILE...
++
++Fails if a signal is named above its declaration in the same module: Gowin only
++warns (EX3638) and may leave it unconnected. A quick check before a build; the
++build log is checked as well."""
++import re
++import sys
++
++KEY = r'\b(?:wire|reg|integer|logic|localparam|genvar)\b'
++bad = 0
++for name in sys.argv[1:]:
++    text = open(name).read()
++    # comments and strings out, line numbers kept
++    text = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group().count('\n'), text, flags=re.S)
++    text = re.sub(r'//[^\n]*', '', text)
++    text = re.sub(r'"[^"\n]*"', '""', text)
++    for module in re.finditer(r'\bmodule\b.*?\bendmodule\b', text, re.S):
++        body, first = module.group(), text.count('\n', 0, module.start()) + 1
++        lines = body.split('\n')
++        declared = {}
++        for n, line in enumerate(lines):
++            for m in re.finditer(KEY + r'\s*(?:signed\s*)?(?:\[[^\]]*\]\s*)*([^;)=]*(?:=[^;]*)?)', line):
++                # names of a declaration list: each at the start or after a comma
++                part = re.sub(r'\{[^{}]*\}|\([^()]*\)|\[[^\]]*\]', '', m.group(1))
++                for item in part.split(','):
++                    w = re.match(r'\s*(?:signed\s+)?([A-Za-z_]\w*)', item)
++                    if w and w.group(1) not in ('wire', 'reg', 'signed', 'input', 'output', 'inout'):
++                        declared.setdefault(w.group(1), n)
++        for fn in re.findall(r'\b(?:function|task)\b[^;(]*?([A-Za-z_]\w*)\s*[(;]', body):
++            declared.pop(fn, None)
++        for sig, at in declared.items():
++            for n, line in enumerate(lines[:at]):
++                # .port(...) names are not signals
++                if re.search(r'(?<![.\w\'])' + sig + r'\b', line):
++                    print(f"{name}:{first + n}: {sig} is declared further down (line {first + at})")
++                    bad += 1
++                    break
++sys.exit(1 if bad else 0)
+diff --git a/port/tools/check_timing.py b/port/tools/check_timing.py
+new file mode 100755
+index 0000000..96d6695
+--- /dev/null
++++ b/port/tools/check_timing.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Prints Gowin's clock speeds and fails if any timing path is violated.
++check_timing.py impl/pnr/loader_tr_content.html"""
++import html
++import re
++import sys
++
++page = open(sys.argv[1], errors="replace").read()
++rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
++         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
++        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
++
++violations = {}
++for cells in rows:
++    # clock speeds: number, clock name, constraint, actual, levels, entity
++    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
++        print(f"{cells[1]}: needs {cells[2]}, reaches {cells[3]}")
++    for kind in ("Setup", "Hold"):
++        if cells and cells[0] == f"Numbers of {kind} Violated Endpoints":
++            violations[kind.lower()] = int(cells[1])
++if len(violations) != 2:
++    sys.exit("timing report not understood")
++print(", ".join(f"{n} {kind} violations" for kind, n in violations.items()))
++sys.exit(1 if any(violations.values()) else 0)
+diff --git a/port/tools/collect_games.py b/port/tools/collect_games.py
+new file mode 100644
+index 0000000..fb6517a
+--- /dev/null
++++ b/port/tools/collect_games.py
+@@ -0,0 +1,169 @@
++#!/usr/bin/env python3
++"""collect_games.py UPSTREAM_GAMES_DIR UZEBOX_REPO_DIR
++
++Run once (python3 -I) on the downloaded repositories (not kept: clone those in
++games_held/repositories.txt again at the commits given): copies the chosen games,
++their data files and licence texts into games/, with games/manifest.json saying
++where each came from. tools/deploy_games.py makes deploy/Uzebox/disk from it."""
++import hashlib
++import json
++import pathlib
++import shutil
++import struct
++import subprocess
++import sys
++import zlib
++
++root = pathlib.Path(__file__).resolve().parent.parent
++up = pathlib.Path(sys.argv[1]).resolve()
++official = pathlib.Path(sys.argv[2]).resolve()
++out = root / "games"
++
++PLAYER = "nicksen782_OnlineUzeboxPlayer"
++REPOS = {
++    PLAYER: "https://github.com/nicksen782/OnlineUzeboxPlayer",
++    "artcfox_bugz": "https://github.com/artcfox/bugz",
++    "artcfox_circuit": "https://github.com/artcfox/circuit",
++    "artcfox_laser": "https://github.com/artcfox/laser",
++    "artcfox_laser2": "https://github.com/artcfox/laser2",
++    "HWHardsoft_Pipes": "https://github.com/HWHardsoft/Pipes",
++    "lawrencebrooks_iros": "https://github.com/lawrencebrooks/iros",
++    "Jubatian_foad": "https://github.com/Jubatian/foad",
++}
++
++
++def commit(d):
++    return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], check=True,
++                          capture_output=True, text=True).stdout.strip()
++
++
++OFFICIAL = ("GPL-3.0",
++            "source in the official Uzebox repository (github.com/Uzebox/uzebox, "
++            "demos/{}), whose licence is gpl-3.0.txt")
++WIKI = ("GPL-3.0-or-later (code), media CC BY-SA 3.0 as the wiki states",
++        "uzebox.org wiki page of the game, seen only as a web search excerpt")
++
++
++def own(repo, licence="GPL-3.0", how="LICENSE file"):
++    return (licence, f"{how} in the author's repository github.com/{repo}")
++
++
++# disk name, author, repository, path in it, (licence, evidence), data files
++G = []
++
++
++def g(name, author, repo, path, lic, data=()):
++    G.append((name, author, repo, path, lic, data))
++
++
++def p(folder, file):
++    return f"games/{folder}/{file}"
++
++
++g("2048", "Hartmut Wendt", PLAYER, p("100_2048", "2048.uze"), own("HWHardsoft/2048"))
++g("Block Boy", "Lee Weber (D3thAdd3r)", PLAYER, p("216_Block_Boy", "BLOCKBOY.UZE"),
++  ("GPL-3.0-or-later", "licence header of BlockBoy/BlockBoy.c in github.com/weber21w/uzebox-weber"))
++g("Bugz", "Matt Pandina", "artcfox_bugz", "default/bugz.uze", own("artcfox/bugz"))
++g("Chess", "Martin Sustek", PLAYER, p("116_Chess_4_Uzebox", "chess4uzebox.uze"),
++  (OFFICIAL[0], OFFICIAL[1].format("chess4uzebox")))
++g("Circuit Puzzle", "Matt Pandina", "artcfox_circuit", "default/circuit.uze",
++  own("artcfox/circuit", "GPL-3.0-or-later", "licence header of circuit.c"))
++g("Controller Tester", "Flavio Zavan", PLAYER, p("119_controller_tester", "controller-tester.uze"),
++  (OFFICIAL[0], OFFICIAL[1].format("ControllerTester")))
++g("Flight of a Dragon", "Sandor Zsuga (Jubatian)", "Jubatian_foad", "_bin_/foad.uze",
++  own("Jubatian/foad", how="LICENSE and README"))
++g("Frog Feast", "Lee Weber (D3thAdd3r)", PLAYER, p("194_Frog_Feast", "FRGFEAST.UZE"),
++  own("weber21w/uzebox-frog-feast"))
++g("G-Force", "Mapes", PLAYER, p("203_G_Force__wip_", "g-force.uze"), WIKI)
++g("Game of Life", "Alec Bourque", PLAYER, p("128_Game_of_Life", "gameoflife.uze"),
++  (OFFICIAL[0], OFFICIAL[1].format("GameOfLife")))
++g("Gorillas", "Hartmut Wendt", PLAYER, p("129_Gorillas", "gorillas.uze"), own("HWHardsoft/Gorillas"))
++g("Happy Easter", "Hartmut Wendt", PLAYER, p("191_Happy_Easter", "easter.uze"),
++  own("HWHardsoft/Happy-Easter"))
++g("Iros", "Lawrence Brooks", "lawrencebrooks_iros", "src/default/Iros.uze", own("lawrencebrooks/iros"))
++g("Lander", "Hartmut Wendt", PLAYER, p("133_Lander", "lander.uze"), own("HWHardsoft/Lander"))
++g("Laser Puzzle", "Matt Pandina", "artcfox_laser", "default/laser.uze", own("artcfox/laser"))
++g("Laser Puzzle II", "Matt Pandina", "artcfox_laser2", "default/laser2.uze", own("artcfox/laser2"))
++g("Maze", "Clay Cowgill", PLAYER, p("136_Maze", "maze.uze"), (OFFICIAL[0], OFFICIAL[1].format("Maze")))
++g("Megatris", "Alec Bourque", PLAYER, p("139_Megatris", "megatris.uze"),
++  (OFFICIAL[0], OFFICIAL[1].format("Megatris")))
++g("Pipes", "Hartmut Wendt", "HWHardsoft_Pipes", "default/pipes.uze",
++  ("GPL-3.0-or-later", "licence header of Pipes.c in github.com/HWHardsoft/Pipes; uzebox.org wiki"))
++g("Snake", "Charlie Green", PLAYER, p("223_Snake___Bytesquid_", "Snake.uze"),
++  own("charliegreen/snake", "MIT"))
++g("Toorums Quest", "Lee Weber (D3thAdd3r), after Petri Hakkinen", PLAYER,
++  p("207_Toorum_s_Quest", "TOORUMSQ.UZE"), own("weber21w/uzebox-toorums-quest"),
++  (("TOORUMSQ.DAT", p("207_Toorum_s_Quest", "TOORUMSQ.DAT")),
++   ("_HISCORE.DAT", p("207_Toorum_s_Quest", "_HISCORE.DAT"))))
++g("Uze Kickers", "GOSMA", PLAYER, p("199_Uze_Kickers", "Uzekickers.uze"), WIKI)
++g("Uze Snakes", "Flavio Zavan", PLAYER, p("158_Uze_Snakes", "uze-snakes.uze"),
++  own("flaviozavan/UzeSnakes", "GPL-3.0 (code), media CC BY / CC BY-SA", "gpl.txt and media-licenses.txt"))
++g("Uzepede", "Christian Garbs", PLAYER, p("161_Uzepede", "uzepede.uze"),
++  own("mmitch/uzepede", "GPL-3.0-or-later", "README and source header"))
++g("Whack-a-Mole", "Alec Bourque", PLAYER, p("165_Whack_A_Mole", "whack-a-mole.uze"),
++  (OFFICIAL[0], OFFICIAL[1].format("Whack-a-Mole")))
++g("Zombienator", "Peter Hedman", PLAYER, p("168_Zombienator", "zombienator.uze"),
++  (OFFICIAL[0], OFFICIAL[1].format("Zombienator")))
++g("Zooming Secretary", "Lee Weber (D3thAdd3r); original game by Pinwizz and Shiru (CC BY, as its screen says)", PLAYER,
++  p("221_Zooming_Secretary", "ZoomingSecretary.uze"), own("weber21w/uzebox-zooming-secretary"))
++
++
++def hex_to_uze(text, title):
++    mem, top, base = bytearray(b"\xff" * 61440), 0, 0
++    for line in text.split():
++        n, a, t = int(line[1:3], 16), int(line[3:7], 16), int(line[7:9], 16)
++        d = bytes.fromhex(line[9:9 + 2 * n])
++        if t == 0:
++            for i, b in enumerate(d):
++                if base + a + i < 61440:
++                    mem[base + a + i] = b
++                    top = max(top, base + a + i + 1)
++        elif t == 2:
++            base = int.from_bytes(d, "big") << 4
++        elif t == 4:
++            base = int.from_bytes(d, "big") << 16
++        elif t == 1:
++            break
++    prog = bytes(mem[:top])
++    h = bytearray(512)
++    h[0:8] = b"UZEBOX\x01\x00"
++    struct.pack_into("<I", h, 8, len(prog))
++    h[14:14 + len(title)] = title.encode()
++    struct.pack_into("<I", h, 0x14E, zlib.crc32(prog))
++    return bytes(h) + prog
++
++
++manifest = []
++for name, author, repo, path, (licence, evidence), data in G:
++    src = up / repo / path
++    blob = src.read_bytes()
++    note = ""
++    if path.endswith(".hex"):
++        blob = hex_to_uze(blob.decode("ascii"), name)
++        note = "made into a .uze from the Intel HEX file (header added)"
++    elif blob[:6] != b"UZEBOX":
++        size = struct.unpack_from("<I", blob, 8)[0]
++        if size != len(blob) - 512:
++            raise SystemExit(f"{name}: not a .uze file")
++        blob = b"UZEBOX\x01\x00" + blob[8:]
++        note = "the file had no UZEBOX mark in its header; the mark was put in"
++    folder = out / name
++    folder.mkdir(parents=True, exist_ok=True)
++    (folder / "game.uze").write_bytes(blob)
++    files = []
++    for card_name, data_path in data:
++        shutil.copyfile(up / repo / data_path, folder / card_name)
++        files.append(card_name)
++    manifest.append({
++        "name": name, "author": author, "licence": licence, "evidence": evidence,
++        "file_from": f"{REPOS[repo]} at {commit(up / repo)[:12]}, {path}",
++        "sha256": hashlib.sha256(blob).hexdigest(), "data": files, "note": note})
++
++# licence texts
++lic = out / "licences"
++lic.mkdir(exist_ok=True)
++shutil.copyfile(official / "gpl-3.0.txt", lic / "GPL-3.0.txt")
++shutil.copyfile(up / "charliegreen_snake" / "LICENSE", lic / "MIT-snake.txt")
++shutil.copyfile(up / "flaviozavan_UzeSnakes" / "media-licenses.txt", lic / "UzeSnakes-media.txt")
++(out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
++print(f"{len(manifest)} games")
+diff --git a/port/tools/deploy_games.py b/port/tools/deploy_games.py
+new file mode 100644
+index 0000000..eb4eb31
+--- /dev/null
++++ b/port/tools/deploy_games.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++"""Makes deploy/Uzebox/disk (what the menu lists) and deploy/Uzebox/LICENCES.txt
++from games/manifest.json. A game with data files becomes a card image holding
++the game and its files; the others stay .uze files."""
++import hashlib
++import json
++import pathlib
++import shutil
++import sys
++
++sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
++import mkfat
++
++root = pathlib.Path(__file__).resolve().parent.parent
++games = json.loads((root / "games/manifest.json").read_text())
++disk = root / "deploy/Uzebox/disk"
++shutil.rmtree(disk, ignore_errors=True)
++disk.mkdir(parents=True)
++lines = ["Uzebox for the Tang Nano 20K",
++         "",
++         "The core (boot.core) is a port of UzeTang, github.com/danboid/UzeTang",
++         "(commit 8a326962f14b), GPL version 3 or later, with changes for this system.",
++         "It contains hdl-util/hdmi (MIT or Apache 2.0, Sameer Puri), SD and SPI modules",
++         "of the MiSTle project, and, in its program memory, Bootloader5 of the Uzebox",
++         "project (GPL version 3, source in github.com/Uzebox/uzebox, demos/Bootloader5).",
++         "",
++         "Games in disk/. All are free homebrew; each keeps its own licence.",
++         "Licence texts are in licences/. Sources: at the repositories named below,",
++         "and in the Uzebox repository https://github.com/Uzebox/uzebox.", ""]
++for entry in games:
++    name = entry["name"]
++    folder = root / "games" / name
++    blob = (folder / "game.uze").read_bytes()
++    if hashlib.sha256(blob).hexdigest() != entry["sha256"]:
++        raise SystemExit(f"{name}: games/{name}/game.uze has changed")
++    if entry["data"]:
++        files = [("GAME.UZE", blob)] + [(f, (folder / f).read_bytes()) for f in entry["data"]]
++        target = disk / f"{name}.img"
++        target.write_bytes(mkfat.build(files))
++    else:
++        target = disk / f"{name}.uze"
++        target.write_bytes(blob)
++    lines += [f"{target.name}", f"  author:   {entry['author']}",
++              f"  licence:  {entry['licence']}", f"  evidence: {entry['evidence']}",
++              f"  file:     {entry['file_from']}"]
++    if entry["note"]:
++        lines.append(f"  note:     {entry['note']}")
++    if entry["data"]:
++        lines.append(f"  card image of the game and {', '.join(entry['data'])}")
++    lines.append("")
++(root / "deploy/Uzebox/LICENCES.txt").write_text("\n".join(lines))
++shutil.rmtree(root / "deploy/Uzebox/licences", ignore_errors=True)
++shutil.copytree(root / "games/licences", root / "deploy/Uzebox/licences")
++for f in (root / "deploy/licences").iterdir():
++    shutil.copyfile(f, root / "deploy/Uzebox/licences" / f.name)
++print(f"{len(games)} games in {disk.relative_to(root)}")
+diff --git a/port/tools/make_config.py b/port/tools/make_config.py
+new file mode 100644
+index 0000000..44ad8c6
+--- /dev/null
++++ b/port/tools/make_config.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++"""config/uzebox.xml -> gen/config.hex: gzip compressed, one byte per line, zero
++padded to the size of the ROM in rtl/sysctrl_uze.v."""
++import gzip
++import pathlib
++import sys
++import xml.dom.minidom
++
++root = pathlib.Path(__file__).resolve().parent.parent
++# make_config.py [XML OUTDIR]: the Arcade core's by default
++xml_path = root / (sys.argv[1] if len(sys.argv) > 1 else "config/uzebox.xml")
++out = root / (sys.argv[2] if len(sys.argv) > 2 else "gen")
++size = 1024
++text = xml_path.read_bytes()
++xml.dom.minidom.parseString(text)          # must be well formed
++packed = gzip.compress(text, compresslevel=9, mtime=0)
++if len(packed) >= size:
++    sys.exit(f"config.xml packs to {len(packed)} bytes, the ROM holds {size - 1}")
++if len(text) >= 8191:
++    sys.exit("config.xml is longer than the Pico reads")
++out.mkdir(parents=True, exist_ok=True)
++data = packed + bytes(size - len(packed))
++(out / "config.hex").write_text("".join(f"{b:02x}\n" for b in data))
++(out / "config.xml.gz").write_bytes(packed)
++print(f"{out.relative_to(root)}/config.hex: {len(text)} bytes of XML, {len(packed)} packed")
+diff --git a/port/tools/mkfat.py b/port/tools/mkfat.py
+new file mode 100644
+index 0000000..835d5b4
+--- /dev/null
++++ b/port/tools/mkfat.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++"""mkfat.py OUT.img FILE[=NAME]...
++
++Makes a FAT16 SD card image (no partition table) holding the given files in
++its root folder, for Uzebox games that read data from the card. Names must be
++8.3; they are stored in capitals. The image is 4 MB or more, padded to whole
++megabytes. The output depends only on the files' names and contents."""
++import pathlib
++import struct
++import sys
++
++SECTOR = 512
++
++
++def short_name(name):
++    base, _, ext = name.upper().rpartition(".") if "." in name else (name.upper(), "", "")
++    ok = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'()-@^_`{}~")
++    if not (0 < len(base) <= 8 and len(ext) <= 3 and set(base) <= ok and set(ext) <= ok):
++        raise SystemExit(f"not an 8.3 name: {name}")
++    return base.ljust(8).encode() + ext.ljust(3).encode()
++
++
++def build(files):
++    spc = 1                                    # sectors per cluster
++    need = sum(len(d) for _, d in files)
++    total = max(4 * 2048, (need * 5 // 4 // SECTOR + 2 * 2048))
++    total = (total + 2047) // 2048 * 2048
++    while total // spc > 60000:
++        spc *= 2
++    reserved, nfats, root_entries = 1, 2, 512
++    root_sectors = root_entries * 32 // SECTOR
++    fat_sectors = ((total // spc + 2) * 2 + SECTOR - 1) // SECTOR
++    data_start = reserved + nfats * fat_sectors + root_sectors
++    clusters = (total - data_start) // spc
++    assert 4085 <= clusters < 65525, clusters
++    img = bytearray(total * SECTOR)
++    boot = bytearray(SECTOR)
++    boot[0:3] = b"\xeb\x3c\x90"
++    boot[3:11] = b"MSDOS5.0"
++    struct.pack_into("<HBHBHHBHHHII", boot, 11, SECTOR, spc, reserved, nfats,
++                     root_entries, total if total < 65536 else 0, 0xF8,
++                     fat_sectors, 63, 255, 0, total if total >= 65536 else 0)
++    boot[36], boot[38] = 0x80, 0x29
++    boot[39:43] = struct.pack("<I", 0x555A4542)
++    boot[43:54] = b"UZEBOX     "
++    boot[54:62] = b"FAT16   "
++    boot[510:512] = b"\x55\xaa"
++    img[0:SECTOR] = boot
++    fat = [0xFFF8, 0xFFFF]
++    entries = bytearray()
++    cluster = 2
++    for name, data in files:
++        n = (len(data) + spc * SECTOR - 1) // (spc * SECTOR)
++        first = cluster if n else 0
++        for k in range(n):
++            fat.append(cluster + k + 1 if k < n - 1 else 0xFFFF)
++        at = (data_start + (cluster - 2) * spc) * SECTOR
++        img[at:at + len(data)] = data
++        cluster += n
++        e = bytearray(32)
++        e[0:11] = short_name(name)
++        e[11] = 0x20
++        struct.pack_into("<H", e, 16, 0x5D7D)   # dates: 2026-11-29
++        struct.pack_into("<H", e, 24, 0x5D7D)
++        struct.pack_into("<H", e, 26, first)
++        struct.pack_into("<I", e, 28, len(data))
++        entries += e
++    assert len(entries) <= root_entries * 32 and cluster - 2 <= clusters
++    table = struct.pack(f"<{len(fat)}H", *fat)
++    for i in range(nfats):
++        at = (reserved + i * fat_sectors) * SECTOR
++        img[at:at + len(table)] = table
++    at = (reserved + nfats * fat_sectors) * SECTOR
++    img[at:at + len(entries)] = entries
++    return bytes(img)
++
++
++def main():
++    if len(sys.argv) < 3:
++        raise SystemExit(__doc__)
++    files = []
++    for arg in sys.argv[2:]:
++        path, _, name = arg.partition("=")
++        files.append((name or pathlib.Path(path).name, pathlib.Path(path).read_bytes()))
++    names = [short_name(n) for n, _ in files]
++    if len(set(names)) != len(names):
++        raise SystemExit("two files with the same name")
++    pathlib.Path(sys.argv[1]).write_bytes(build(files))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/port/tools/ppm2png.py b/port/tools/ppm2png.py
+new file mode 100644
+index 0000000..662437b
+--- /dev/null
++++ b/port/tools/ppm2png.py
+@@ -0,0 +1,21 @@
++#!/usr/bin/env python3
++"""ppm2png.py FILE.ppm...   writes FILE.png beside each (binary P6, 8 bit)."""
++import struct
++import sys
++import zlib
++
++
++def chunk(tag, data):
++    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
++
++
++for name in sys.argv[1:]:
++    with open(name, "rb") as f:
++        assert f.readline().strip() == b"P6"
++        w, h = map(int, f.readline().split())
++        assert f.readline().strip() == b"255"
++        pix = f.read(w * h * 3)
++    raw = b"".join(b"\0" + pix[y * w * 3:(y + 1) * w * 3] for y in range(h))
++    with open(name[:-4] + ".png", "wb") as f:
++        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
++                + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+diff --git a/port/tools/rom_bits.py b/port/tools/rom_bits.py
+new file mode 100644
+index 0000000..060a0f1
+--- /dev/null
++++ b/port/tools/rom_bits.py
+@@ -0,0 +1,16 @@
++#!/usr/bin/env python3
++"""Writes the contents of the block RAMs that start filled, one byte per line,
++for check_config_rom.py: the bootloader (from the INIT values in
++bootloader_init.vh) and the blank EEPROM (2048 bytes of 0xff)."""
++import pathlib
++import re
++import sys
++
++root = pathlib.Path(__file__).resolve().parent.parent
++text = (root / "gen/uzetang/rtl/bootloader_init.vh").read_text()
++values = re.findall(r"`define\s+BOOTINIT_[EO]_[0-9A-F]{2}\s+256'h([0-9A-Fa-f_]+)", text)
++if len(values) != 128:
++    sys.exit(f"expected 128 bootloader INIT values, found {len(values)}")
++data = b"".join(bytes.fromhex(v.replace("_", "").zfill(64)) for v in values)
++(root / "gen/bootloader.hex").write_text("".join(f"{b:02x}\n" for b in data))
++(root / "gen/eeprom_blank.hex").write_text("ff\n" * 2048)
+diff --git a/port/tools/sheet.py b/port/tools/sheet.py
+new file mode 100644
+index 0000000..fe76489
+--- /dev/null
++++ b/port/tools/sheet.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++"""sheet.py OUT.png COLUMNS FILE.ppm...   puts screenshots (all the same size)
++at half size side by side, in the order given."""
++import struct
++import sys
++import zlib
++
++out, cols, files = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
++
++
++def load(name):
++    with open(name, "rb") as f:
++        assert f.readline().strip() == b"P6"
++        w, h = map(int, f.readline().split())
++        f.readline()
++        pix = f.read(w * h * 3)
++    half = [b"".join(pix[(y * w + x) * 3:(y * w + x) * 3 + 3] for x in range(0, w, 2))
++            for y in range(0, h, 2)]
++    return w // 2, h // 2, half
++
++
++tiles = [load(f) for f in files]
++w, h = tiles[0][0], tiles[0][1]
++rows = (len(tiles) + cols - 1) // cols
++gap = b"\xff\x00\xff" * 4
++lines = []
++for r in range(rows):
++    for y in range(h):
++        row = [tiles[r * cols + c][2][y] if r * cols + c < len(tiles) else bytes(w * 3)
++               for c in range(cols)]
++        lines.append(gap.join(row))
++    width = len(lines[-1]) // 3
++    lines += [b"\xff\x00\xff" * width] * 4
++W, H = len(lines[0]) // 3, len(lines)
++
++
++def chunk(tag, data):
++    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
++
++
++raw = b"".join(b"\0" + line for line in lines)
++with open(out, "wb") as f:
++    f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
++            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
++print(out, W, H)
+diff --git a/port/uzebox.cst b/port/uzebox.cst
+new file mode 100644
+index 0000000..3ba66da
+--- /dev/null
++++ b/port/uzebox.cst
+@@ -0,0 +1,56 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// Tang Nano 20K pins, those verified on the board by loader/loader.cst. The
++// SDRAM pins have none: Gowin connects the O_sdram_* / IO_sdram_* ports to the
++// memory in the package by name. As vectrex/vectrex.cst without the flash.
++
++IO_LOC "sys_clk" 4;
++IO_PORT "sys_clk" IO_TYPE=LVCMOS33 PULL_MODE=UP;
++
++// companion (Pico) SPI: MiSTle M0S pins 0..4
++IO_LOC "spi_miso" 42;
++IO_PORT "spi_miso" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_mosi" 41;
++IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_csn" 56;
++IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_sck" 54;
++IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
++IO_LOC "spi_irqn" 51;
++IO_PORT "spi_irqn" PULL_MODE=UP IO_TYPE=LVCMOS33;
++
++IO_LOC "sd_clk" 83;
++IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_cmd" 82;
++IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[0]" 84;
++IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[1]" 85;
++IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[2]" 80;
++IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++IO_LOC "sd_dat[3]" 81;
++IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
++
++IO_LOC "leds_n[0]" 15;
++IO_LOC "leds_n[1]" 16;
++IO_LOC "leds_n[2]" 17;
++IO_LOC "leds_n[3]" 18;
++IO_LOC "leds_n[4]" 19;
++IO_LOC "leds_n[5]" 20;
++IO_PORT "leds_n[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++IO_PORT "leds_n[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
++
++
++// HDMI
++IO_LOC "tmds_clk_p" 33,34;
++IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[0]" 35,36;
++IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[1]" 37,38;
++IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
++IO_LOC "tmds_d_p[2]" 39,40;
++IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
+diff --git a/port/uzebox.sdc b/port/uzebox.sdc
+new file mode 100644
+index 0000000..6acbd64
+--- /dev/null
++++ b/port/uzebox.sdc
+@@ -0,0 +1,21 @@
++// Uzebox core timing constraints (Gowin). Clocks as UzeTang's uzetang.sdc
++// (defined on the PLL / CLKDIV output pins), plus the Companion's SPI clock
++// and the audio clock.
++create_clock -name sys_clk  -period 37.037 -waveform {0 18.518} [get_ports {sys_clk}]
++create_clock -name clk_tmds -period 7.407  -waveform {0 3.703}  [get_pins {pll_a/CLKOUT}]
++create_clock -name clk_pix  -period 37.037 -waveform {0 18.518} [get_pins {pix_div/CLKOUT}]
++create_clock -name clk_cpu  -period 34.858 -waveform {0 17.429} [get_pins {pll_b/CLKOUTD}]
++// the SPI clock from the Pico (20 MHz)
++create_clock -name clk_spi  -period 50 -waveform {0 25} [get_ports {spi_sck}]
++// 48 kHz: aud_acc/clk_audio of uzebox_hdmi.v, a register of the pixel clock used
++// as the clock of the encoder's sample registers (Gowin names the net after
++// aud_acc[0]; left alone it is timed as an unrelated 100 MHz clock). Timing
++// exception, argued: the sample words change on the falling edge of this clock,
++// half a period (10 us) before the rising edge that takes them, and the encoder
++// brings them back to the pixel clock through its own toggle handshake.
++create_clock -name clk_audio -period 20833 -waveform {0 10416} [get_nets {machine/sys/hdmi_out/aud_acc[0]}]
++
++// The domains meet through the dual clock line buffer and overlay buffer,
++// synchronisers (frame toggle, sound toggle, video shown, overlay on), settings
++// that stand still, and the audio words above.
++set_clock_groups -asynchronous -group [get_clocks {clk_cpu}] -group [get_clocks {clk_pix}] -group [get_clocks {clk_tmds}] -group [get_clocks {clk_spi}] -group [get_clocks {clk_audio}] -group [get_clocks {sys_clk}]
+diff --git a/port/vendor/mistle/sector_dpram.v b/port/vendor/mistle/sector_dpram.v
+new file mode 100644
+index 0000000..e63f3c1
+--- /dev/null
++++ b/port/vendor/mistle/sector_dpram.v
+@@ -0,0 +1,35 @@
++// 512 x 8 true dual port RAM, in the shape MiSTle's sd_card.v instantiates
++// (it normally gets a Gowin IP block of this name). Written for this project;
++// inferred as block RAM by Gowin and simulated by Icarus as it stands.
++module sector_dpram (
++    input  wire       clka,
++    input  wire       reseta,
++    input  wire       cea,
++    input  wire       ocea,
++    input  wire [8:0] ada,
++    input  wire       wrea,
++    input  wire [7:0] dina,
++    output reg  [7:0] douta,
++    input  wire       clkb,
++    input  wire       resetb,
++    input  wire       ceb,
++    input  wire       oceb,
++    input  wire [8:0] adb,
++    input  wire       wreb,
++    input  wire [7:0] dinb,
++    output reg  [7:0] doutb
++);
++    reg [7:0] mem [0:511];
++
++    always @(posedge clka)
++        if (cea) begin
++            if (wrea) mem[ada] <= dina;
++            else douta <= mem[ada];
++        end
++
++    always @(posedge clkb)
++        if (ceb) begin
++            if (wreb) mem[adb] <= dinb;
++            else doutb <= mem[adb];
++        end
++endmodule
+diff --git a/rtl/avr_soc.v b/rtl/avr_soc.v
+index 01e5c00..a225c1b 100644
+--- a/rtl/avr_soc.v
++++ b/rtl/avr_soc.v
+@@ -30,6 +30,7 @@ module avr_soc (
+     input  wire [10:0] ee_ext_addr,
+     input  wire [7:0]  ee_ext_wdata,
+     output wire [7:0]  ee_ext_rdata,
++    output wire        ee_dirtied,
+ 
+     // SPI bus
+     output wire        spi_sck,
+@@ -237,9 +238,10 @@ module avr_soc (
+     // EEPROM 2 KB (port A: AVR, port B: external save/restore)
+     // ------------------------------------------------------------------
+     eeprom_ram eeprom (
+-        .clk(clk), .ce(ce), .addr(ee_addr), .we(ee_we), .d(ee_wdata), .q(ee_dout)
++        .clk(clk), .ce(ce), .addr(ee_addr), .we(ee_we), .d(ee_wdata), .q(ee_dout),
++        .xwe(ee_ext_we), .xaddr(ee_ext_addr), .xd(ee_ext_wdata), .xq(ee_ext_rdata)
+     );
+-    assign ee_ext_rdata = 8'hFF;      // external save / restore: not implemented yet
++    assign ee_dirtied = ce & ee_we & ~rst;
+ 
+ endmodule
+ 
+diff --git a/rtl/flash_bank.v b/rtl/flash_bank.v
+index ce5b279..215cc96 100644
+--- a/rtl/flash_bank.v
++++ b/rtl/flash_bank.v
+@@ -149,7 +149,7 @@ module flash_bank #(
+ endmodule
+ 
+ // ============================================================================
+-//  eeprom_ram.v - 2K x 8 EEPROM storage: one Gowin SP block, erased (0xFF)
++//  eeprom_ram.v - 2K x 8 EEPROM storage: one Gowin DPB block, erased (0xFF)
+ // ============================================================================
+ module eeprom_ram (
+     input  wire        clk,
+@@ -157,13 +157,21 @@ module eeprom_ram (
+     input  wire [10:0] addr,
+     input  wire        we,
+     input  wire [7:0]  d,
+-    output wire [7:0]  q
++    output wire [7:0]  q,
++    // second port: the save file
++    input  wire        xwe,
++    input  wire [10:0] xaddr,
++    input  wire [7:0]  xd,
++    output wire [7:0]  xq
+ );
+-    wire [31:0] dout;
+-    assign q = dout[7:0];
+-    SP #(
+-        .READ_MODE(1'b0), .WRITE_MODE(2'b00), .BIT_WIDTH(8),
+-        .BLK_SEL(3'b000), .RESET_MODE("SYNC"),
++    wire [15:0] dout, xout;
++    assign q  = dout[7:0];
++    assign xq = xout[7:0];
++    DPB #(
++        .READ_MODE0(1'b0), .READ_MODE1(1'b0),
++        .WRITE_MODE0(2'b00), .WRITE_MODE1(2'b00),
++        .BIT_WIDTH_0(8), .BIT_WIDTH_1(8),
++        .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC"),
+         .INIT_RAM_00({256{1'b1}}),
+         .INIT_RAM_01({256{1'b1}}),
+         .INIT_RAM_02({256{1'b1}}),
+@@ -229,8 +237,12 @@ module eeprom_ram (
+         .INIT_RAM_3E({256{1'b1}}),
+         .INIT_RAM_3F({256{1'b1}})
+     ) ram (
+-        .DO(dout), .DI({24'd0, d}), .BLKSEL(3'b000), .AD({addr, 3'b000}),
+-        .WRE(we), .CLK(clk), .CE(ce), .OCE(1'b1), .RESET(1'b0)
++        .DOA(dout), .DOB(xout),
++        .CLKA(clk), .OCEA(1'b1), .CEA(ce), .RESETA(1'b0), .WREA(we),
++        .CLKB(clk), .OCEB(1'b1), .CEB(1'b1), .RESETB(1'b0), .WREB(xwe),
++        .BLKSELA(3'b000), .BLKSELB(3'b000),
++        .ADA({addr, 3'b000}), .DIA({8'd0, d}),
++        .ADB({xaddr, 3'b000}), .DIB({8'd0, xd})
+     );
+ endmodule
+ // ============================================================================
+diff --git a/rtl/uzebox_core.v b/rtl/uzebox_core.v
+index 3264205..ef71c5b 100644
+--- a/rtl/uzebox_core.v
++++ b/rtl/uzebox_core.v
+@@ -37,11 +37,21 @@ module uzebox_core #(
+     input  wire [15:0] pad2_buttons,
+     input  wire        pad2_connected,
+ 
+-    // SD card (SPI mode)
+-    output wire        sd_sck,
+-    output wire        sd_mosi,
++    // reset vector: 0x0000 (game) or 0x7800 (bootloader)
++    input  wire [15:0] rst_vec,
++
++    // EEPROM second port (save file)
++    input  wire        ee_ext_we,
++    input  wire [10:0] ee_ext_addr,
++    input  wire [7:0]  ee_ext_wdata,
++    output wire [7:0]  ee_ext_rdata,
++    output wire        ee_dirtied,    // the AVR wrote the EEPROM
++
++    // SD card, seen byte by byte on the SPI bus (emulated outside)
+     output wire        sd_cs_n,
+-    input  wire        sd_miso,
++    output wire        sd_xfer,       // a transfer starts
++    output wire [7:0]  sd_tx,
++    input  wire [7:0]  sd_rx,         // the card's byte for that transfer
+ 
+     // SPI RAM backing store
+     output wire        mem_req,
+@@ -76,7 +86,7 @@ module uzebox_core #(
+     output wire [15:0] dbg_pc
+ );
+     wire [7:0] porta, ddra, portb, ddrb, portc, ddrc, portd, ddrd;
+-    wire       spi_sck, spi_mosi, spi_miso;
++    wire       spi_sck, spi_mosi;
+     wire       spi_xfer_start;
+     wire [7:0] spi_xfer_tx;
+     wire [7:0] spiram_rx;
+@@ -94,11 +104,13 @@ module uzebox_core #(
+     assign esp_rst_n = ~(ddrd[3] & ~portd[3]);   // as the Uzebox: PD3 driven low resets the ESP
+ 
+     avr_soc soc (
+-        .clk(clk), .ce(ce), .rst(rst), .rst_vec(16'h7800), .wd_seed(wd_seed),
++        .clk(clk), .ce(ce), .rst(rst), .rst_vec(rst_vec), .wd_seed(wd_seed),
+         .ld_we(ld_we), .ld_addr(ld_addr), .ld_data(ld_data),
+-        .ee_ext_we(1'b0), .ee_ext_addr(11'd0), .ee_ext_wdata(8'd0), .ee_ext_rdata(),
+-        .spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(spi_miso),
+-        .spi_int_rx(ram_cs_n ? 8'hFF : spiram_rx),
++        .ee_ext_we(ee_ext_we), .ee_ext_addr(ee_ext_addr),
++        .ee_ext_wdata(ee_ext_wdata), .ee_ext_rdata(ee_ext_rdata),
++        .ee_dirtied(ee_dirtied),
++        .spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(1'b1),
++        .spi_int_rx((ram_cs_n ? 8'hFF : spiram_rx) & (sdc_cs_n ? 8'hFF : sd_rx)),
+         .spi_xfer_start(spi_xfer_start), .spi_xfer_tx(spi_xfer_tx),
+         .pad1_data(pad1_data), .pad2_data(pad2_data),
+         .uart_tx(uart_tx), .uart_rx(uart_rx),
+@@ -119,10 +131,9 @@ module uzebox_core #(
+     );
+ 
+     // ---------------- SPI bus ----------------
+-    assign sd_sck   = spi_sck;
+-    assign sd_mosi  = spi_mosi;
+     assign sd_cs_n  = sdc_cs_n;
+-    assign spi_miso = sdc_cs_n ? 1'b1 : sd_miso;
++    assign sd_xfer  = spi_xfer_start;
++    assign sd_tx    = spi_xfer_tx;
+ 
+     spiram_emu #(.ADDR_BITS(SPIRAM_BITS)) spiram (
+         .clk(clk), .ce(ce), .rst(rst | wdt_reset), .cs_n(ram_cs_n),
+diff --git a/rtl/uzebox_hdmi.v b/rtl/uzebox_hdmi.v
+index caeb9de..20c34a6 100644
+--- a/rtl/uzebox_hdmi.v
++++ b/rtl/uzebox_hdmi.v
+@@ -37,12 +37,14 @@ module uzebox_hdmi #(
+     output wire [2:0]  tmds,
+     output wire        tmds_clock,
+ 
+-    // 1-bit sigma-delta DAC of the same sample, for analog audio out
+-    // (UzeTang Board: 1k + 10n low pass and a DC-blocking cap per RCA jack)
+-    output wire        audio_dac
++    input  wire        show,        // the console sends a picture (AVR domain)
++    input  wire [1:0]  volume,      // 0 off, 1 quarter, 2 half, 3 full
++
++    output wire [9:0]  cx,
++    output wire [9:0]  cy,
++    output wire [23:0] rgb_core,    // the console's picture at pixel cx - 1
++    input  wire [23:0] rgb_final    // what is sent (with the overlay)
+ );
+-    wire [9:0] cx;
+-    wire [9:0] cy;
+ 
+     // ---------------- video ----------------
+     // Pipeline (the encoder expects rgb of pixel cx-1):
+@@ -64,7 +66,11 @@ module uzebox_hdmi #(
+     wire [2:0] pr = pix_q[2:0];
+     wire [2:0] pg = pix_q[5:3];
+     wire [1:0] pb = pix_q[7:6];
+-    wire [23:0] rgb = act_q3 ? {pr, pr, pr[2:1], pg, pg, pg[2:1], pb, pb, pb, pb} : 24'd0;
++    // black while the console is in reset, rather than stale lines
++    reg [1:0] show_s;
++    always @(posedge clk_pixel) show_s <= {show_s[0], show};
++    assign rgb_core = (act_q3 && show_s[1]) ?
++                      {pr, pr, pr[2:1], pg, pg, pg[2:1], pb, pb, pb, pb} : 24'd0;
+ 
+     // frame marker for the AVR pause logic
+     always @(posedge clk_pixel) begin
+@@ -90,26 +96,30 @@ module uzebox_hdmi #(
+         tog_s <= {tog_s[1:0], snd_tog};
+         if (tog_s[2] != tog_s[1]) smp <= snd_val;
+     end
+-    // First-order sigma-delta at the 27 MHz pixel clock: the density of
+-    // ones follows the 8-bit sample, like the Uzebox's PWM audio pin.
+-    reg [8:0] dac_acc;
+-    always @(posedge clk_pixel) begin
+-        if (rst) dac_acc <= 9'd0;
+-        else     dac_acc <= {1'b0, dac_acc[7:0]} + {1'b0, smp};
+-    end
+-    assign audio_dac = dac_acc[8];
+-
+-    // one-pole low pass (~5 kHz) at 48 kHz, 16 bit signed output
+-    reg  signed [15:0] filt;
++    // one-pole low pass (~5 kHz) at 48 kHz, 16 bit signed output. All in
++    // the pixel clock domain: the words change on the falling edge of the
++    // audio clock and are taken by the encoder on its rising edge.
+     wire signed [15:0] x16 = {smp ^ 8'h80, 8'h00};
++    reg  signed [15:0] level;
++    always @(posedge clk_pixel)
++        case (volume)
++            2'd0:    level <= 16'sd0;
++            2'd1:    level <= x16 >>> 2;
++            2'd2:    level <= x16 >>> 1;
++            default: level <= x16;
++        endcase
++    reg  signed [15:0] filt = 16'sd0;
+     reg  [15:0] audio_word [1:0];
+     // the difference needs 17 bits: in 16 it wraps when the sample jumps by
+     // more than half the range, and the output then jumps the wrong way
+-    wire signed [16:0] fdiff = {x16[15], x16} - {filt[15], filt};
+-    always @(posedge clk_audio) begin
+-        filt <= filt + fdiff[16:1];
+-        audio_word[0] <= filt;
+-        audio_word[1] <= filt;
++    wire signed [16:0] fdiff = {level[15], level} - {filt[15], filt};
++    wire aud_fall = clk_audio && (aud_acc >= 11'd1125 - 11'd4);
++    always @(posedge clk_pixel) begin
++        if (aud_fall) begin
++            filt <= filt + fdiff[16:1];
++            audio_word[0] <= filt;
++            audio_word[1] <= filt;
++        end
+     end
+ 
+ `ifdef UZETANG_HDMI_LITE
+@@ -117,7 +127,7 @@ module uzebox_hdmi #(
+     // (rtl/hdmi/hdmi_lite.v), as yosys cannot read hdl-util's SystemVerilog
+     hdmi hdmi_i (
+         .clk_pixel_x5(clk_pixel_x5), .clk_pixel(clk_pixel), .clk_audio(clk_audio),
+-        .reset(rst), .rgb(rgb),
++        .reset(rst), .rgb(rgb_final),
+         .audio_sample_word0(audio_word[0]), .audio_sample_word1(audio_word[1]),
+         .tmds(tmds), .tmds_clock(tmds_clock), .cx(cx), .cy(cy),
+         .frame_width(), .frame_height(), .screen_width(), .screen_height()
+@@ -137,7 +147,7 @@ module uzebox_hdmi #(
+         .clk_pixel(clk_pixel),
+         .clk_audio(clk_audio),
+         .reset(rst),
+-        .rgb(rgb),
++        .rgb(rgb_final),
+         .audio_sample_word(audio_word),
+         .tmds(tmds),
+         .tmds_clock(tmds_clock),
+diff --git a/rtl/uzebox_system.v b/rtl/uzebox_system.v
+index f9df695..061cdfd 100644
+--- a/rtl/uzebox_system.v
++++ b/rtl/uzebox_system.v
+@@ -18,7 +18,9 @@ module uzebox_system #(
+     input  wire        clk,
+     input  wire        clk_pix,
+     input  wire        clk_pix5,
+-    input  wire        rst,          // AVR domain reset (power-on / reset button)
++    input  wire        rst,          // AVR domain reset (power on)
++    input  wire        avr_hold,     // console reset (menu, game load)
++    input  wire [15:0] rst_vec,
+     input  wire        rst_pix,      // pixel domain reset
+     input  wire        lock_en,      // frame lock enable
+     input  wire [31:0] wd_seed,
+@@ -34,11 +36,19 @@ module uzebox_system #(
+     input  wire [15:0] pad2_buttons,
+     input  wire        pad2_connected,
+ 
+-    // SD card
+-    output wire        sd_sck,
+-    output wire        sd_mosi,
++    // EEPROM second port
++    input  wire        ee_ext_we,
++    input  wire [10:0] ee_ext_addr,
++    input  wire [7:0]  ee_ext_wdata,
++    output wire [7:0]  ee_ext_rdata,
++    output wire        ee_dirtied,
++
++    // emulated SD card, byte level
+     output wire        sd_cs_n,
+-    input  wire        sd_miso,
++    output wire        sd_xfer,
++    output wire [7:0]  sd_tx,
++    input  wire [7:0]  sd_rx,
++    output wire        avr_reset,    // the console is in reset
+ 
+     // SDRAM
+     output wire        sdram_cke,
+@@ -56,7 +66,12 @@ module uzebox_system #(
+     // HDMI
+     output wire [2:0]  tmds,
+     output wire        tmds_clock,
+-    output wire        audio_dac,    // 1-bit audio DAC (pixel clock domain)
++    // overlay, mixed outside (pixel clock domain)
++    output wire [9:0]  cx,
++    output wire [9:0]  cy,
++    output wire [23:0] rgb_core,     // belongs to pixel cx - 1
++    input  wire [23:0] rgb_final,
++    input  wire [1:0]  volume,       // 0 off, 1 quarter, 2 half, 3 full
+ 
+     // status
+     output wire        uart_tx,      // USART0 (Uzenet ESP-12F)
+@@ -88,7 +103,10 @@ module uzebox_system #(
+     assign cpu_ce = ce;
+ 
+     // hold the AVR in reset until the SDRAM is initialised
+-    wire core_rst = rst | ~sdram_ready;
++    reg  hold_q = 1'b1;
++    always @(posedge clk) hold_q <= rst | ~sdram_ready | avr_hold;
++    wire core_rst = hold_q;
++    assign avr_reset = hold_q;
+ 
+     uzebox_core #(
+         .SPIRAM_BITS(SPIRAM_BITS)
+@@ -97,7 +115,10 @@ module uzebox_system #(
+         .ld_we(ld_we), .ld_addr(ld_addr), .ld_data(ld_data),
+         .pad1_buttons(pad1_buttons), .pad1_connected(pad1_connected),
+         .pad2_buttons(pad2_buttons), .pad2_connected(pad2_connected),
+-        .sd_sck(sd_sck), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .sd_miso(sd_miso),
++        .rst_vec(rst_vec),
++        .ee_ext_we(ee_ext_we), .ee_ext_addr(ee_ext_addr),
++        .ee_ext_wdata(ee_ext_wdata), .ee_ext_rdata(ee_ext_rdata), .ee_dirtied(ee_dirtied),
++        .sd_cs_n(sd_cs_n), .sd_xfer(sd_xfer), .sd_tx(sd_tx), .sd_rx(sd_rx),
+         .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),
+         .mem_rvalid(mem_rvalid), .mem_rdata(mem_rdata),
+         .lb_we(lb_we), .lb_addr(lb_waddr), .lb_data(lb_wdata),
+@@ -124,7 +145,9 @@ module uzebox_system #(
+         .lb_addr(lb_raddr), .lb_data(lb_rdata),
+         .snd_val(snd_val), .snd_tog(snd_tog),
+         .frame_tog(frame_tog),
+-        .tmds(tmds), .tmds_clock(tmds_clock), .audio_dac(audio_dac)
++        .show(video_locked), .volume(volume),
++        .cx(cx), .cy(cy), .rgb_core(rgb_core), .rgb_final(rgb_final),
++        .tmds(tmds), .tmds_clock(tmds_clock)
+     );
+ 
+     sdram_ctl #(.FREQ(SDRAM_FREQ), .AW(SPIRAM_BITS)) sdram (
+diff --git a/sim/gowin_prims.v b/sim/gowin_prims.v
+index 4edaef0..25e1650 100644
+--- a/sim/gowin_prims.v
++++ b/sim/gowin_prims.v
+@@ -151,15 +151,28 @@ module DPB #(
+         default: ir = 256'h0;
+         endcase
+         for (k = 0; k < 16; k = k + 1) mem[r * 16 + k] = ir[k * 16 +: 16];
++        for (k = 0; k < 32; k = k + 1) bmem[r * 32 + k] = ir[k * 8 +: 8];
+     end
+-    always @(posedge CLKA) if (CEA) begin
+-        if (WREA) mem[ADA[13:4]] <= DIA;
+-        DOA <= mem[ADA[13:4]];
+-    end
+-    always @(posedge CLKB) if (CEB) begin
+-        if (WREB) mem[ADB[13:4]] <= DIB;
+-        DOB <= mem[ADB[13:4]];
+-    end
++    reg [7:0] bmem [0:2047];
++    generate if (BIT_WIDTH_0 == 8) begin : bytes
++        always @(posedge CLKA) if (CEA) begin
++            if (WREA) bmem[ADA[13:3]] <= DIA[7:0];
++            else DOA <= {8'd0, bmem[ADA[13:3]]};
++        end
++        always @(posedge CLKB) if (CEB) begin
++            if (WREB) bmem[ADB[13:3]] <= DIB[7:0];
++            else DOB <= {8'd0, bmem[ADB[13:3]]};
++        end
++    end else begin : words
++        always @(posedge CLKA) if (CEA) begin
++            if (WREA) mem[ADA[13:4]] <= DIA;
++            DOA <= mem[ADA[13:4]];
++        end
++        always @(posedge CLKB) if (CEB) begin
++            if (WREB) mem[ADB[13:4]] <= DIB;
++            DOB <= mem[ADB[13:4]];
++        end
++    end endgenerate
+ endmodule
+ 
+ module SP #(

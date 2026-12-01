@@ -8,6 +8,16 @@ Not built here: this system uses the released core of its own project, unchanged
 
 All credit belongs to that project.
 
+## Starting point and changes
+
+Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit. This core is the origin's own release, so there is no patch.
+
+None. The core is MiSTeryNano's released binary used unchanged (cores/atarist/README.md: "Not built here"; working copy atarist/README.md: submodule "unchanged"). No source patch to offer.
+
+### Known limits
+- Build-to-tag match depends on the pinned SHA-256 only (see origin.txt).
+- The only addition is on the server side: server/make_folder.py adds a "!GEM Desktop" entry that starts the machine with empty drives (not a core change).
+
 ## Getting it
 
     python3 server/make_folder.py --upstream

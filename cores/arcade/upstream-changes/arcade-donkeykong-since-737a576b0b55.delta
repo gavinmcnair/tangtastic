@@ -1,0 +1,803 @@
+# file rtl/dkong_adec.v strip-cr
+@ 134 134 9
+// The board's flip-flop is clocked by VBLK itself and held clear while the NMI
+// is masked, so only an edge that happens while it is enabled sets it. The edge
+// detector's memory must therefore follow VBLK all the time: when it stood
+// still while masked, enabling the NMI during blanking gave a false edge and an
+// NMI at once (the game enables it there during its start-up).
+reg   W_VBLK_D;
+always@(posedge I_CLK24M)
+	W_VBLK_D <= W_VBLK;
+
+@ 136 138 0
+@ 141 142 0
+# file rtl/dkong_bram.v strip-cr
+@ 51 51 4
+	.enable_b(1'b1),
+	.wren_b(1'b0),
+	.data_b(8'd0),
+	.address_b(10'd0),
+@ 77 77 4
+	.enable_b(1'b1),
+	.wren_b(1'b0),
+	.data_b(4'd0),
+	.address_b(8'd0),
+@ 106 106 4
+	.enable_b(1'b1),
+	.wren_b(1'b0),
+	.data_b(6'd0),
+	.address_b(8'd0),
+@ 118 118 4
+	.enable_b(1'b1),
+	.wren_b(1'b0),
+	.data_b(9'd0),
+	.address_b(6'd0),
+@ 206 206 4
+	.enable_b(1'b1),
+	.wren_b(1'b0),
+	.data_b(8'd0),
+	.address_b(6'd0),
+@ 232 232 4
+	.enable_b(1'b1),
+	.wren_b(1'b0),
+	.data_b(8'd0),
+	.address_b(11'd0),
+# file rtl/dkong_col_pal.v strip-cr
+@ 61 61 4
+	.enable_a(1'b1),
+	.wren_a(1'b0),
+	.data_a(8'd0),
+	.enable_b(1'b1),
+@ 78 78 4
+	.enable_a(1'b1),
+	.wren_a(1'b0),
+	.data_a(8'd0),
+	.enable_b(1'b1),
+# file rtl/dkong_obj.v strip-cr
+@ 58 58 4
+// declared above its first use (Gowin and use before declaration)
+wire   [7:0]W_OBJ_DO_7C,W_OBJ_DO_7D,W_OBJ_DO_7E,W_OBJ_DO_7F;
+wire   [7:0]W_6H_Q;
+
+@ 82 82 7
+// The board clocks parts from 5F2's outputs and from other logic. Here every
+// such part is clocked by CLK_24M and takes its edge as an enable, on the same
+// (falling) edge that makes the signal rise, so it takes the values from just
+// before that edge. (Gowin cannot time derived clocks, and the line list's
+// data are due before the edge that moves its address.)
+wire W_5F2_RISE0 = !W_5F2_Q[0] && W_5F2_QB[0];
+wire W_5F2_RISE2 = !W_5F2_Q[2] && W_5F2_QB[2];
+@ 122 123 2
+wire   CLK_4L_D = ~(I_H_CNT[0]&(~I_H_CNT[1]));
+always@(negedge CLK_24M) CLK_4L <= CLK_4L_D;
+@ 131 132 1
+always@(negedge CLK_24M or negedge RST_4L)
+@ 133 135 2
+   if(RST_4L == 0)                  W_4L_Q <= 1'b0;
+   else if(!CLK_4L && CLK_4L_D)     W_4L_Q <= ~(W_7H&W_3P);
+@ 140 141 1
+always@(posedge CLK_24M or negedge W_5L_RST)
+@ 143 144 1
+   else if(!CLK_5L)     W_5L_Q <= W_5L_Q + 1'b1;   // CLK_12M is about to fall
+@ 170 171 1
+always@(negedge CLK_24M) if (W_5F2_RISE0) W_8H_Q <= W_8H_D;
+@ 173 174 1
+always@(negedge CLK_24M) if (W_5F2_RISE2) W_6J_Q <= W_HD[7:0];
+@ 190 197 9
+// 74109 at 8N, J = match flag inverted, K = 1: sets on 5F2's first output when
+// the flag is clear, else holds; held clear while H[9] is low
+reg    W_8N_R;
+assign W_8N_Q = W_8N_R;
+always@(negedge CLK_24M or negedge I_H_CNT[9])
+begin
+   if(I_H_CNT[9] == 1'b0)   W_8N_R <= 1'b0;
+   else if(W_5F2_RISE0 && !W_RAM_7M_DOBn[0]) W_8N_R <= 1'b1;
+end
+@ 214 215 0
+@ 268 268 1
+wire   CLK_3E_D = ~(~(I_H_CNT[0]&W_6K_Q[5])& CLK_12M);
+@ 269 270 1
+   CLK_3E <= CLK_3E_D;
+@ 277 278 2
+always@(negedge CLK_24M)
+if(!CLK_3E && CLK_3E_D)
+@ 296 311 13
+// the line buffer (2E, 2H) and the list of the sprites on the line (7M), each
+// showing its new data while it writes, as the original's RAM does
+reg    [5:0]line_ram[0:255];
+reg    [5:0]line_q;
+assign W_RAM_2EH_DO = line_q;
+always@(posedge CLK_24M)
+begin
+   if(~CLK_3E) begin
+      line_ram[W_RAM_2EH_AB] <= W_RAM_2EH_DI;
+      line_q <= W_RAM_2EH_DI;
+   end else
+      line_q <= line_ram[W_RAM_2EH_AB];
+end
+@ 312 313 11
+reg    [8:0]list_ram[0:63];
+reg    [8:0]list_q;
+assign W_RAM_7M_DOB = list_q;
+always@(negedge CLK_24M)
+begin
+   if(~CLK_5L) begin
+      list_ram[W_RAM_7M_AB] <= W_RAM_7M_DIB;
+      list_q <= W_RAM_7M_DIB;
+   end else
+      list_q <= list_ram[W_RAM_7M_AB];
+end
+@ 327 328 0
+@ 337 337 4
+	.enable_a(1'b1),
+	.wren_a(1'b0),
+	.data_a(8'd0),
+	.enable_b(1'b1),
+@ 354 354 4
+	.enable_a(1'b1),
+	.wren_a(1'b0),
+	.data_a(8'd0),
+	.enable_b(1'b1),
+@ 371 371 4
+	.enable_a(1'b1),
+	.wren_a(1'b0),
+	.data_a(8'd0),
+	.enable_b(1'b1),
+@ 388 388 4
+	.enable_a(1'b1),
+	.wren_a(1'b0),
+	.data_a(8'd0),
+	.enable_b(1'b1),
+# file rtl/dkong_soundboard.sv strip-cr
+@ 46 47 1
+	count <= {1'b0, count[increment_width - 1:0]} + 18'd32000 /* = 131072 * 6000000 / 24576000 */;
+# file rtl/dkong_top.v strip-cr
+@ 99 99 3
+// declared above its first use (Gowin and use before declaration)
+wire   W_H_BLANKn;
+wire   W_V_BLANKn;
+@ 133 133 5
+// declared here, before their first use: Gowin silently disconnects a signal
+// used before its declaration (it removed the sprite DMA)
+wire         W_DREQ;
+wire         W_2PSL;
+wire   [2:0] W_AREF;
+@ 148 150 0
+@ 251 252 1
+ram_1024_8 U_3C4C
+@ 253 266 6
+	.I_CLK(I_CLK_24576M),
+	.I_ADDR(W_CPU_A[9:0]),
+	.I_D(WI_D),
+	.I_CE(~W_RAM1_CSn),
+	.I_WE(~W_CPU_WRn),
+	.O_D(W_RAM1_DO)
+@ 267 267 1
+assign hs_data_out_RAM1 = 8'h00;
+@ 278 294 3
+// (the 1 KB of the DK3B bootleg is not built)
+assign W_RAMDK3B_DO = 8'h00;
+assign hs_data_out_RAMDK3 = 8'h00;
+@ 316 317 6
+// The sprite DMA reads this RAM while the processor is off its bus, so one
+// port serves both (as the two port RAM Gowin gave it a write mode this chip
+// does not have).
+wire       W_DMA_OWNS = ~W_CPU_BUSAKn;
+wire [7:0] W_RAM3_Q;
+ram_1024_8 U_3A4A
+@ 318 332 6
+	.I_CLK(I_CLK_24576M),
+	.I_ADDR(W_DMA_OWNS ? W_DMA_A : RAM3_ADDR),
+	.I_D(RAM3_DIN),
+	.I_CE(W_DMA_OWNS ? W_DMA_CE : RAM3_CE),
+	.I_WE(!W_DMA_OWNS && RAM3_WE),
+	.O_D(W_RAM3_Q)
+@ 333 333 2
+assign RAM3_DOUT = W_DMA_OWNS ? 8'h00 : W_RAM3_Q;
+assign W_DMA_D = W_RAM3_Q;
+@ 350 367 10
+// The sprite RAM (U 6PR): the DMA only writes, the video only reads. Written
+// out as such: as the general two port RAM Gowin gave it a write mode this chip
+// does not have.
+reg [7:0] sprite_ram [0:1023];
+reg [7:0] sprite_q;
+always @(posedge I_CLK_24576M) begin
+	if (W_DMA_CEB) sprite_ram[W_DMA_AB] <= W_DMA_DB;
+	sprite_q <= sprite_ram[W_OBJ_AB[9:0]];
+end
+assign W_OBJ_DI = sprite_q;
+@ 424 426 2
+assign W_2PSL  = W_5H_Q[3];
+assign W_DREQ  = W_5H_Q[5]; // DMA Trigger
+@ 470 471 1
+	
+@ 529 548 5
+// (Radar Scope's star field and grid are not built)
+assign W_RADARn = 1'b1;
+assign W_STARn = 1'b1;
+assign W_NOISE = 1'b0;
+assign W_DISPLAY_O = 1'b0;
+@ 553 554 0
+# file rtl/dkong_vram.v strip-cr
+@ 74 90 8
+// (one port: the second only served the high score logic, which is not here)
+ram_1024_8 U_2PR(
+.I_CLK(CLK_24M),
+.I_ADDR(W_vram_AB),
+.I_D(WI_DB),
+.I_CE(~W_vram_CS),
+.I_WE(~I_VRAM_WRn),
+.O_D(WO_DB)
+@ 91 91 1
+assign hs_data_out = 8'h00;
+@ 101 101 4
+	.enable_a(1'b1),
+	.wren_a(1'b0),
+	.data_a(4'd0),
+	.enable_b(1'b1),
+@ 114 114 2
+// declared above its first use (Gowin and use before declaration)
+wire   [7:0] W_3P_DO, W_3N_DO;
+@ 188 189 0
+@ 197 197 4
+	.enable_a(1'b1),
+	.wren_a(1'b0),
+	.data_a(8'd0),
+	.enable_b(1'b1),
+@ 214 214 4
+	.enable_a(1'b1),
+	.wren_a(1'b0),
+	.data_a(8'd0),
+	.enable_b(1'b1),
+# file rtl/dkong_wav_sound.sv strip-cr
+@ 75 75 5
+// as the original's blocking assignments saw them: the first two edges in the
+// same clock, the third a clock later
+wire   e_foot = ~old_foot_rq & foot_rq;
+wire   e_step = ~old_step_rq & step_rq;
+wire   [2:0]status_now = {status0[2], e_step, e_foot};
+@ 85 89 4
+    status0[0] <= e_foot;
+    old_foot_rq <= foot_rq;
+    status0[1] <= e_step;
+    old_step_rq <= step_rq;
+@ 90 93 3
+    old_jump_rq <= jump_rq;
+    if(status_now > status1)begin
+      if(status_now[2])begin
+@ 97 98 1
+      end else if(status_now[1])begin
+# file rtl/i8035ip.v strip-cr
+@ 108 109 1
+.p2l_low_imp_o(),
+# file rtl/mister-discrete/dk_walk.sv strip-cr
+@ 20 21 1
+    wire [15:0] mixer_input[1:0];   // the type of the mixer's port
+# file rtl/t48/opc_decoder.vhd strip-cr
+@ 75 75 4
+
+  -- keep the opcode tables out of block RAM
+  attribute syn_romstyle : string;
+  attribute syn_romstyle of t48_opc_decoder : entity is "logic";
+# file rtl/t48/opc_table.vhd strip-cr
+@ 61 61 4
+
+  -- keep the opcode tables out of block RAM
+  attribute syn_romstyle : string;
+  attribute syn_romstyle of t48_opc_table : entity is "logic";
+# file rtl/T80/T80.vhd strip-cr
+@ 128 128 2
+	attribute syn_romstyle : string;
+	attribute syn_romstyle of T80 : entity is "logic";
+@ 676 677 1
+						ioq := (ioq and "000000111") xor ('0'&BusA);
+# file rtl/T80/T80_MCode.vhd strip-cr
+@ 155 155 2
+	attribute syn_romstyle : string;
+	attribute syn_romstyle of T80_MCode : entity is "logic";
+# file cores/arcade/rtl/dkong/dkong_core.sv strip-cr
+@ 0 0 196
+// Donkey Kong as an "arcade_core" for rtl/arcade_machine.sv: the same ports as
+// rtl/arcade_core.sv (one of the two is compiled into a build), around the
+// MiSTer Donkey Kong core's dkong_top, with its ROM memories, the cabinet's
+// wiring and a plain pixel stream out of the video. The wiring follows
+// Arcade-DonkeyKong.sv. Written for this project.
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// clk is 24.3 MHz for the original's 24.576 MHz.
+//
+// Game file (tools/make_arc.py), 64 KB after the header:
+//   0000-3FFF program            4000-5FFF jump sample, 6000-77FF stomp
+//   8000-F4FF graphics, sound program and colour PROMs, as the core loads them
+//
+// The jump and stomp sounds of this core are recordings (11025 Hz, 8 bit) that
+// the MiSTer set-up supplies; walking is imitated in logic. Without samples
+// (the file holds 0x80 there) those two effects are silent.
+module arcade_core (
+    input  wire        clk,
+    input  wire        reset,
+    input  wire        galaxian,       // unused
+
+    input  wire        dl_wr,
+    input  wire [15:0] dl_addr,
+    input  wire [7:0]  dl_data,
+
+    // 0 right, 1 left, 2 up, 3 down, 4 fire, 5 coin, 6 start 1, 7 start 2
+    input  wire [7:0]  ctl,
+    // DIP switches, from the settings the machine passes through
+    input  wire        gal_lives,      // unused
+    input  wire [1:0]  gal_bonus,      // bonus at 7000, 10000, 15000, 20000
+    input  wire [1:0]  gal_coinage,    // 1c/1p, 2c/1p, 1c/2p, 3c/1p
+    input  wire [1:0]  frog_lives,     // 3, 4, 5, 6 lives
+
+    output reg         pix_valid,
+    output reg  [8:0]  pix_x,
+    output reg  [8:0]  pix_y,
+    output reg  [14:0] pix_rgb,
+    output reg         frame_done,
+
+    output wire [15:0] audio,
+
+    output wire [19:0] image_bytes,
+    output wire [15:0] image_games
+);
+    assign image_bytes = 20'h10000;
+    assign image_games = {8'd3, 8'd3};
+
+    wire right = ctl[0], left = ctl[1], up = ctl[2], down = ctl[3];
+    wire fire = ctl[4], coin = ctl[5], start1 = ctl[6], start2 = ctl[7];
+    // bit 7: upright cabinet
+    wire [7:0] dips = {1'b1, 1'b0, gal_coinage, gal_bonus, frog_lives};
+
+    // ---- the memories outside dkong_top ----
+    wire [15:0] main_a;
+    wire [11:0] snd_a;
+    wire [18:0] wav_a;
+    reg  [7:0]  main_rom [0:16383];
+    reg  [7:0]  snd_rom [0:4095];
+    reg  [7:0]  main_q, snd_q;
+    wire main_we = dl_wr && dl_addr[15:14] == 2'b00;
+    wire snd_we = dl_wr && dl_addr[15:12] == 4'hE;
+    always @(posedge clk) begin
+        if (main_we) main_rom[dl_addr[13:0]] <= dl_data;
+        main_q <= main_rom[main_a[13:0]];
+    end
+    always @(posedge clk) begin
+        if (snd_we) snd_rom[dl_addr[11:0]] <= dl_data;
+        snd_q <= snd_rom[snd_a];
+    end
+
+    // the samples where the core's sample player looks for them: jump at 1000,
+    // stomp at 3000
+    reg  [7:0] jump_rom [0:8191];
+    reg  [7:0] stomp_rom [0:6143];
+    wire       jump_we = dl_wr && dl_addr[15:13] == 3'b010;
+    wire       stomp_we = dl_wr && dl_addr[15:13] == 3'b011 && dl_addr[12:11] != 2'b11;
+    wire       in_jump = wav_a[15:0] >= 16'h1000 && wav_a[15:0] < 16'h3000;
+    wire       in_stomp = wav_a[15:0] >= 16'h3000 && wav_a[15:0] < 16'h4800;
+    wire [12:0] jump_a = wav_a[12:0] - 13'h1000;
+    wire [12:0] stomp_a = wav_a[12:0] - 13'h1000;     // 3000 is 1000 mod 2000
+    reg  [7:0] jump_q, stomp_q;
+    reg        was_jump, was_stomp;
+    always @(posedge clk) begin
+        if (jump_we) jump_rom[dl_addr[12:0]] <= dl_data;
+        jump_q <= jump_rom[jump_a];
+    end
+    always @(posedge clk) begin
+        if (stomp_we) stomp_rom[dl_addr[12:0]] <= dl_data;
+        stomp_q <= stomp_rom[stomp_a];
+    end
+    always @(posedge clk) begin
+        was_jump <= in_jump;
+        was_stomp <= in_stomp;
+    end
+    // elsewhere (the walking steps' recordings, not supplied): silence
+    wire [7:0] wav_q = was_jump ? jump_q : was_stomp ? stomp_q : 8'h80;
+
+    wire        o_pix, hblank_early, vblank;
+    wire [3:0]  r, g, b;
+    wire [15:0] sound;
+
+    dkong_top game (
+        .I_CLK_24576M(clk),
+        .I_RESETn(!reset),
+        .O_PIX(o_pix),
+        .I_U1(!up), .I_D1(!down), .I_L1(!left), .I_R1(!right), .I_J1(!fire),
+        .I_U2(!up), .I_D2(!down), .I_L2(!left), .I_R2(!right), .I_J2(!fire),
+        .I_S1(!start1), .I_S2(!start2), .I_C1(!coin),
+        .I_DIP_SW(dips),
+        .I_DKJR(1'b0), .I_DK3B(1'b0), .I_RADARSCP(1'b0), .I_PESTPLCE(1'b0),
+        .flip_screen(1'b0), .use_emulated_sfx(1'b1),
+        .H_OFFSET(9'd0), .V_OFFSET(9'd0),
+        .O_VGA_R(r), .O_VGA_G(g), .O_VGA_B(b),
+        .O_H_BLANK(hblank_early), .O_V_BLANK(vblank),
+        .O_VGA_H_SYNCn(), .O_VGA_V_SYNCn(),
+        .O_SOUND_DAT(sound),
+        .DL_ADDR(dl_addr), .DL_WR(dl_wr), .DL_DATA(dl_data),
+        .MAIN_CPU_A(main_a), .MAIN_CPU_DO(main_q),
+        .SND_ROM_A(snd_a), .SND_ROM_DO(snd_q),
+        .WAV_ROM_A(wav_a), .WAV_ROM_DO(wav_q),
+        .paused(1'b0),
+        .hs_address(16'd0), .hs_data_out(), .hs_data_in(8'd0),
+        .hs_write(1'b0), .hs_access(1'b0)
+    );
+
+    // Twice the core's level, clipped (in the game runs it stayed within 40 % of
+    // the range, so nothing clips there); then signed to unsigned: the machine
+    // takes the constant part away again.
+    wire [15:0] loud = sound[15] == sound[14] ? {sound[14:0], 1'b0}
+                                              : {sound[15], {15{!sound[15]}}};
+    assign audio = reset ? 16'h8000 : {!loud[15], loud[14:0]};
+
+    // ---- the picture ----
+    // The core gives the colour PROM's bits as they are (red and green three
+    // bits, blue two, each widened to four). The board mixes them with
+    // resistors and an amplifier that are far from linear: these are the
+    // brightnesses MAME computes for that circuit, rounded to five bits and
+    // measured from its palette (per channel; MAME also mixes a little between
+    // channels, up to about 16 of 255, which is left out).
+    function [4:0] level_r(input [2:0] v);
+        case (v)
+            3'd0: level_r = 5'd0;   3'd1: level_r = 5'd7;
+            3'd2: level_r = 5'd12;  3'd3: level_r = 5'd16;
+            3'd4: level_r = 5'd19;  3'd5: level_r = 5'd21;
+            3'd6: level_r = 5'd26;  default: level_r = 5'd30;
+        endcase
+    endfunction
+    function [4:0] level_g(input [2:0] v);
+        case (v)
+            3'd0: level_g = 5'd0;   3'd1: level_g = 5'd6;
+            3'd2: level_g = 5'd11;  3'd3: level_g = 5'd14;
+            3'd4: level_g = 5'd19;  3'd5: level_g = 5'd23;
+            3'd6: level_g = 5'd27;  default: level_g = 5'd31;
+        endcase
+    endfunction
+    function [4:0] level_b(input [1:0] v);
+        case (v)
+            2'd0: level_b = 5'd0;   2'd1: level_b = 5'd19;
+            2'd2: level_b = 5'd27;  default: level_b = 5'd31;
+        endcase
+    endfunction
+
+    // Arcade-DonkeyKong.sv delays the horizontal blanking by nine pixels
+    reg       pix_was = 1'b0;
+    reg [8:0] hblank_line = 9'h1ff;
+    wire      pixel = o_pix && !pix_was;       // one clock per pixel
+    wire      hblank = hblank_line[8];
+    reg       line_seen = 1'b0, vblank_was = 1'b1;
+    reg [8:0] x = 9'd0, y = 9'd0;
+    always @(posedge clk) begin
+        pix_was <= o_pix;
+        pix_valid <= 1'b0;
+        frame_done <= 1'b0;
+        if (pixel) begin
+            hblank_line <= {hblank_line[7:0], hblank_early};
+            vblank_was <= vblank;
+            if (vblank) begin
+                x <= 9'd0; y <= 9'd0; line_seen <= 1'b0;
+                if (!vblank_was) frame_done <= 1'b1;
+            end else if (hblank) begin
+                x <= 9'd0;
+                if (line_seen) y <= y + 9'd1;
+                line_seen <= 1'b0;
+            end else begin
+                line_seen <= 1'b1;
+                if (!x[8] && y < 9'd224) begin
+                    pix_valid <= 1'b1;
+                    pix_x <= x;
+                    pix_y <= y;
+                    pix_rgb <= {level_r(r[3:1]), level_g(g[3:1]), level_b(b[1:0])};
+                end
+                if (x != 9'd511) x <= x + 9'd1;
+            end
+        end
+    end
+endmodule
+# file cores/arcade/rtl/dkong/dpram.v strip-cr
+@ 0 0 47
+// Inferred replacement, in Verilog, for the Altera altsyncram wrapper "dpram"
+// of the MiSTer Donkey Kong core (same module and ports): true dual port,
+// registered reads. Unlike the original, whose ports show the new data while
+// they write, a port keeps its last read while it writes (the "normal" write
+// mode): the mode with the new data is one Gowin could not place for every
+// instance. No part of the core looks at a port's output in the clock after it
+// writes in a way that differs (the line buffer rewrites what it read).
+// Written for this project.
+// SPDX-License-Identifier: GPL-3.0-only
+module dpram #(
+    parameter addr_width_g = 8,
+    parameter data_width_g = 8
+) (
+    input                          clock_a,
+    input      [addr_width_g-1:0]  address_a,
+    input      [data_width_g-1:0]  data_a,
+    input                          enable_a,
+    input                          wren_a,
+    output reg [data_width_g-1:0]  q_a,
+
+    input                          clock_b,
+    input      [addr_width_g-1:0]  address_b,
+    input      [data_width_g-1:0]  data_b,
+    input                          enable_b,
+    input                          wren_b,
+    output reg [data_width_g-1:0]  q_b
+);
+    reg [data_width_g-1:0] ram [0:(1 << addr_width_g) - 1];
+
+    // Every port is connected: patches/dkong gives the instances what the VHDL
+    // port defaults gave them.
+    always @(posedge clock_a)
+        if (enable_a) begin
+            if (wren_a)
+                ram[address_a] <= data_a;
+            else
+                q_a <= ram[address_a];
+        end
+
+    always @(posedge clock_b)
+        if (enable_b) begin
+            if (wren_b)
+                ram[address_b] <= data_b;
+            else
+                q_b <= ram[address_b];
+        end
+endmodule
+# file cores/arcade/config/dkong.xml strip-cr
+@ 0 0 75
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Donkey Kong core: menu shown by the FPGA Companion -->
+<config name="DonkeyKong" version="0">
+  <actions>
+    <action name="init">
+      <load file="dkong.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="dkong.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="Donkey Kong">
+    <fileselector label="Game" ext="arc" index="0" action="hide"/>
+    <menu label="Picture">
+      <list label="Screen:" id="S" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x600" value="1"/>
+      </list>
+      <list label="Size:" id="P" default="0">
+        <listentry label="Sharp" value="0"/>
+        <listentry label="Full height" value="1"/>
+      </list>
+      <list label="Monitor:" id="O" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Upside down" value="1"/>
+        <listentry label="On its side" value="2"/>
+      </list>
+    </menu>
+    <menu label="Game settings">
+      <list label="Lives:" id="F" default="0">
+        <listentry label="3" value="0"/>
+        <listentry label="4" value="1"/>
+        <listentry label="5" value="2"/>
+        <listentry label="6" value="3"/>
+      </list>
+      <list label="Extra life:" id="B" default="0">
+        <listentry label="7000" value="0"/>
+        <listentry label="10000" value="1"/>
+        <listentry label="15000" value="2"/>
+        <listentry label="20000" value="3"/>
+      </list>
+      <list label="Coins:" id="C" default="0">
+        <listentry label="1 per game" value="0"/>
+        <listentry label="2 per game" value="1"/>
+        <listentry label="2 games" value="2"/>
+        <listentry label="3 per game" value="3"/>
+      </list>
+    </menu>
+    <list label="Volume:" id="A" default="3">
+      <listentry label="Mute" value="0"/>
+      <listentry label="25%" value="1"/>
+      <listentry label="50%" value="2"/>
+      <listentry label="100%" value="3"/>
+    </list>
+    <button label="Save settings" action="save"/>
+    <button label="Reset" action="reset_hide"/>
+  </menu>
+</config>
+# file cores/arcade/tools/make_dk_samples.py strip-cr
+@ 0 0 130
+#!/usr/bin/env python3
+"""Records Donkey Kong's jump and stomp sounds from the MAME installed on this
+computer, for the two effects the core cannot make itself.
+
+    make_dk_samples.py ROMDIR OUTFILE
+
+MAME computes these sounds from a model of the board's circuits; nothing is
+downloaded. The script runs the user's dkong set without a window or sound
+output, lets the silent part of the attract mode run, triggers one effect at a
+time by writing the sound latch as the game does, records MAME's sound, and
+writes the two effects as the core wants them: 8 KB for the jump and 6 KB for
+the stomp, 11025 Hz, unsigned 8 bit (0x80 is silence). Put the result into the
+game file with make_arc.py --samples.
+
+Standard library only.
+"""
+import array
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import wave
+
+RATE = 11025
+# effect: (sound latch address, bytes of the core's sample player, room)
+EFFECTS = {"jump": (0x7d01, 0x1e20, 0x2000), "stomp": (0x7d02, 0x1750, 0x1800)}
+TRIGGER = 600          # frame: the attract mode is quiet here
+REFRESH = 60.606061
+
+LUA = """
+local address = tonumber(os.getenv("DK_LATCH"))
+local trigger = tonumber(os.getenv("DK_FRAME"))
+local frame = 0
+dk_subscription = emu.add_machine_frame_notifier(function()
+    frame = frame + 1
+    local space = manager.machine.devices[":maincpu"].spaces["program"]
+    if address ~= 0 and frame >= trigger and frame < trigger + 3 then
+        space:write_u8(address, 1)
+    elseif frame == trigger + 3 and address ~= 0 then
+        space:write_u8(address, 0)
+    end
+end)
+"""
+
+
+def record(romdir, work, latch):
+    script = work / "poke.lua"
+    script.write_text(LUA)
+    out = work / f"latch{latch:04x}.wav"
+    env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_VIDEO_DRIVER="dummy",
+               DK_LATCH=str(latch), DK_FRAME=str(TRIGGER))
+    command = ["mame", "dkong", "-rompath", str(romdir), "-noreadconfig",
+               "-skip_gameinfo", "-video", "none", "-sound", "none", "-nothrottle",
+               "-seconds_to_run", "14", "-wavwrite", str(out), "-autoboot_delay", "0",
+               "-autoboot_script", str(script)]
+    for option in ("cfg", "nvram", "snapshot", "diff", "comment", "state", "input"):
+        command += [f"-{option}_directory", str(work / option)]
+    command += ["-homepath", str(work)]
+    done = subprocess.run(command, env=env, cwd=work, capture_output=True, text=True)
+    if done.returncode or not out.is_file():
+        sys.exit("MAME failed:\n" + done.stdout + done.stderr)
+    w = wave.open(str(out), "rb")
+    assert w.getsampwidth() == 2
+    samples = array.array("h", w.readframes(w.getnframes()))
+    return samples[0::w.getnchannels()], w.getframerate()
+
+
+def resample(samples, rate, count):
+    """count samples at RATE, each the mean of the source span it covers"""
+    step = rate / RATE
+    out = []
+    for i in range(count):
+        a, b = i * step, (i + 1) * step
+        total, k = 0.0, int(a)
+        while k < b:
+            weight = min(b, k + 1) - max(a, k)
+            total += weight * (samples[k] if k < len(samples) else 0)
+            k += 1
+        out.append(total / step)
+    return out
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    romdir = pathlib.Path(sys.argv[1]).resolve()
+    target = pathlib.Path(sys.argv[2])
+    result = bytearray()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # MAME's scratch files go beside the result, not into the system's folders
+    with tempfile.TemporaryDirectory(dir=target.parent.resolve()) as folder:
+        work = pathlib.Path(folder)
+        silent, rate = record(romdir, work, 0)
+        pieces = {}
+        for name, (latch, length, room) in EFFECTS.items():
+            samples, rate = record(romdir, work, latch)
+            # what the poke added: the difference from the run without it
+            added = [a - b for a, b in zip(samples, silent)]
+            start = int((TRIGGER - 6) / REFRESH * rate)
+            threshold = 200
+            onset = next((i for i in range(start, len(added))
+                          if abs(added[i]) > threshold), None)
+            if onset is None:
+                sys.exit(f"{name}: writing {latch:04x} made no sound")
+            pieces[name] = (resample(added[onset:], rate, length), onset / rate)
+    # one factor for both, so that they keep MAME's balance: the louder one
+    # nearly fills the 8 bits
+    peaks = {n: max(abs(v) for v in p) for n, (p, _) in pieces.items()}
+    scale = 110.0 / max(peaks.values())
+    for name, (latch, length, room) in EFFECTS.items():
+        piece, begins = pieces[name]
+        data = bytearray(max(0, min(255, int(round(128 + v * scale)))) for v in piece)
+        # fade the last 5 ms, so that the end does not click
+        fade = RATE // 200
+        for i in range(fade):
+            at = len(data) - fade + i
+            data[at] = int(round(128 + (data[at] - 128) * (1 - i / fade)))
+        data += bytes([128]) * (room - len(data))
+        result += data
+        loud = [i for i, v in enumerate(piece) if abs(v) > peaks[name] * 0.05]
+        print(f"{name}: begins {begins:.3f} s, peak {peaks[name]:.0f} of MAME's output "
+              f"({peaks[name] * scale:.0f} of 127), audible for "
+              f"{loud[-1] / RATE:.2f} s of {length / RATE:.2f} s")
+    target.write_bytes(result)
+    print(f"{target}: {len(result)} bytes")
+
+
+if __name__ == "__main__":
+    main()
+# file cores/arcade/tools/netlist_dkong.sh strip-cr
+@ 0 0 48
+#!/bin/sh
+# Donkey Kong's two processors are VHDL: Gowin turns each, as built, into its
+# simulation netlist, and tools/netlist_fast.py makes plain Verilog modules of
+# them under the names dkong_top and i8035ip.v instantiate (T80pa, t48_core).
+set -eu
+cd "$(dirname "$0")/.."
+. tools/files.sh
+tools/prepare.sh > /dev/null
+OUT=gen/netlist_dk
+stamp() { cat $DK_T80 $DK_T48 sim/dkong/*.v tools/netlist_fast.py tools/netlist_dkong.sh | shasum -a 256; }
+if [ -f $OUT/T80pa.v ] && [ -f $OUT/t48_core.v ] && [ -f $OUT/stamp ] &&
+   [ "$(stamp)" = "$(cat $OUT/stamp)" ]; then
+    exit 0
+fi
+mkdir -p $OUT
+make_one() {   # name of the netlist, name of the module, wrapper, VHDL files
+    name=$1; module=$2; wrap=$3; shift 3
+    dir=build/netlist_dk_$name
+    mkdir -p $dir
+    {
+        echo "set_device GW2A-LV18PG256C8/I7 -name GW2A-18C"
+        for f in "$@"; do echo "add_file ../../$f"; done
+        echo "add_file ../../sim/dkong/$wrap.v"
+        echo "set_option -synthesis_tool gowinsynthesis"
+        echo "set_option -output_base_name $name"
+        echo "set_option -vhdl_std vhd2008"
+        echo "set_option -verilog_std sysv2017"
+        echo "set_option -top_module $wrap"
+        echo "set_option -use_sspi_as_gpio 1"
+        echo "set_option -use_mspi_as_gpio 1"
+        echo "set_option -gen_verilog_sim_netlist 1"
+        echo "run all"
+    } > $dir/netlist.tcl
+    : > $dir/netlist.log
+    rm -f $dir/impl/pnr/$name.vo
+    (cd $dir && nice -n 15 ../../tools/gowin_slot.sh \
+        ../../../../shared/tang/tools/gw_sh.sh netlist.tcl -NSAppSleepDisabled YES \
+        < /dev/null > netlist.log 2>&1) || true
+    vo=$dir/impl/pnr/$name.vo
+    [ -s $vo ] && grep -q '^endmodule' $vo ||
+        { echo "no netlist: see $dir/netlist.log" >&2; exit 1; }
+    cp $vo $OUT/$name.vo
+    NETLIST_OWN_MODELS="SDPB SP" python3 tools/netlist_fast.py $OUT/$name.vo \
+        $OUT/$module.v $module $OUT/${module}_prims.v
+}
+make_one t80 T80pa t80_wrap $DK_T80
+make_one t48 t48_core t48_wrap $DK_T48
+stamp > $OUT/stamp

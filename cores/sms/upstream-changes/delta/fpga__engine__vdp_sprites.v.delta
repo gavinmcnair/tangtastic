@@ -1,0 +1,5 @@
+@ 107 107 1
+      integer           k;
+@ 114 115 2
+            for (k = 0; k <= MAX_SPPL; k = k + 1)
+               enable[k] <= 1'b0;

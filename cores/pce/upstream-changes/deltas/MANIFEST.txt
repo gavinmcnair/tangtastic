@@ -1,0 +1,28 @@
+Additions-only deltas (format of shared/fetch.py apply_delta: blocks
+"@ first end count", 0-based, end exclusive, followed by `count` lines that
+take the place of origin lines first..end-1). A delta holds only our lines and
+their positions; none of the origin's text.
+
+Apply to the files of the origin zip (PCEHeroTN_RC3_source.zip at the commit in
+../origin.txt), after unpacking it to a folder SRC:
+
+  delta file                         start from (in SRC)        result (in the core)
+  rtl__joypad.v.delta                rtl/joypad.v               rtl/joypad.v
+  rtl__pce_sdram_bank2.v.delta       rtl/pce_sdram_bank2.v      rtl/pce_sdram_bank2.v
+  rtl__pce_sdram_bank2_client.v.delta rtl/pce_sdram_bank2_client.v rtl/pce_sdram_bank2_client.v
+  rtl__pce_tn20k_top.v.delta         rtl/pcehero_nano_top.v     rtl/pce_tn20k_top.v   (a new name)
+  build.tcl.delta                    build_nano.tcl             build.tcl             (a new name)
+  pce.cst.delta                      pcehero_nano.cst           pce.cst               (a new name)
+  pce.sdc.delta                      pcehero.sdc                pce.sdc               (a new name)
+
+For the ones with a new name, copy the start file to the result name, then apply
+the delta to the copy; the origin file itself stays as it was.
+
+Line endings: most origin files use CRLF. Our top, build script, pin file and
+constraints use LF, so a line that differs from the origin only in its ending
+is carried in the delta. The three files edited in place (joypad, the two SDRAM files) keep CRLF line
+endings, as in the origin; their delta lines end in CRLF. The block header lines
+("@ first end count") end in LF.
+
+Verified: each delta applied to the origin file gives the core's file byte for
+byte (cmp).

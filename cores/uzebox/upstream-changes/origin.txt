@@ -1,0 +1,32 @@
+Uzebox core: origin
+===================
+Origin repository : https://github.com/danboid/UzeTang  (an Uzebox console core for the Tang Nano 20K, after the Uzebox Omega design)
+Commit we started from : 8a326962f14b82f23d33c33de606464ee24a8e93   (committed 2026-11-29 06:47:26 +0000, Dan MacDonald)
+Licence           : GPL-3.0-or-later (LICENSE in the fetched tree is GPL-3.0; the README and file headers say "or later");
+                    HDMI modules (rtl/hdmi) MIT or Apache-2.0 (LICENSE-MIT, LICENSE-APACHE in the vendored copy); Bootloader5 (firmware/bootloader5.hex,
+                    in program memory) GPL-3.0, source in github.com/Uzebox/uzebox.
+How the commit is known : cores/uzebox/vendor/uzetang/COMMIT (first line is the full hash and date); cores/uzebox/README.md ("8a326962f14b").
+                    Fetched with `git fetch --depth 1`; full hash matches. The vendored copy in cores/uzebox/vendor/uzetang was compared with the
+                    fetched tree: every file present is identical (some origin folders, e.g. PCB, doc, syn, tests, are simply not vendored).
+
+Other origin (NOT in the patch)
+  MiSTle-Dev/NanoMig  55628ba7a0ad6c30bd726a732319fb60f2f774ea   mcu_spi.v, sd_card.v, sd_rw.v, sdcmd_ctrl.v, used UNCHANGED
+  Source: cores/uzebox/mistle.sha256 (hashes of the four files, taken from the NanoMig tree; the commit is the one in the other cores' fetch scripts and
+  the amiga500 submodule, not named in this core's own files). No licence file at that repository's root. We change none of them, so there is nothing
+  to give for them; vendor/mistle/sector_dpram.v in the this repositorysitory is our own rewrite (its header says so) and is in the patch.
+
+Patch layout
+------------
+uzebox-since-8a326962f14b.patch: normal unified diff (git diff, a/ b/ prefixes, -U3), paths relative to the UzeTang root. Origin is GPL-3.0-or-later, so original lines appear.
+ - Our changes to UzeTang files stay at their own paths: rtl/avr_soc.v, rtl/flash_bank.v, rtl/uzebox_core.v, rtl/uzebox_hdmi.v, rtl/uzebox_system.v,
+   sim/gowin_prims.v (the content of cores/uzebox/patches/uzetang.patch applied with -p2).
+ - Our own files are added under port/ (mirror of cores/uzebox/): port/rtl/* (uze_tn20k_top.v, uze_machine.v, uze_media.v, uze_sdcard.v, uze_osd.v, companion_uze.v,
+   sysctrl_uze.v, hid_uze.v), port/config/uzebox.xml, port/uzebox.cst, port/uzebox.sdc, port/build.sh, port/mistle.sha256, port/tools/*,
+   port/vendor/mistle/sector_dpram.v.
+ - Left out: README.md, LICENSE, LICENCES.md, .gitignore; vendor/uzetang/* (pristine origin files), patches/ itself; simulation benches (sim/) and games, which the
+   this repositorysitory does not ship. Binary files: none in the patch.
+ - port/tools/apply.sh and port/build.sh refer to gen/uzetang = vendor/uzetang + patches/uzetang.patch; in a checkout of UzeTang with the patch applied, the vendor step is not needed.
+
+Verification
+------------
+`git apply --check -p1` on a copy of the origin tree at the commit: OK; `git apply` then succeeds (31 files: 6 modified, 25 new).

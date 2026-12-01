@@ -1,0 +1,14 @@
+# file src/misc/mcu_spi.v
+@ 6 7 3
+// MENU MUSIC COPY of MiSTle's mcu_spi.v (cores/atarist/upstream/src/misc), with
+// target 4, sound, added.
+module mcu_spi_audio (
+@ 21 21 2
+  output reg      mcu_aud_strobe, // byte strobe for the sound target
+  input  [7:0] mcu_aud_din,
+@ 84 84 1
+   mcu_aud_strobe <= 1'b0;
+@ 101 101 1
+	    if(spi_target == 8'd4) mcu_aud_strobe <= 1'b1;
+@ 116 116 1
+	   (spi_target == 8'd4)?mcu_aud_din:

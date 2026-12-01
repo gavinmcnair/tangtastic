@@ -1,0 +1,38 @@
+Mega Drive / Genesis core: origin
+=================================
+Main origin       : https://github.com/shawnchivers/genthang  (Gen Thang v1.9.7)
+Commit we started from : 4f7687282e2df1acc9a31a462a1744c980f1a4f7   (tagged "v1.9.7" in tools/fetch_upstream.sh)
+Licence           : GPL-3.0 (LICENSE in the fetched tree, verified). Its THIRD_PARTY.md lists BSD-style, MIT, ISC and other parts
+                    (T80, VDP and system under BSD-style headers, jt12/jt89 GPL-3.0, PicoRV32 ISC, hdl-util/hdmi MIT or Apache-2.0, FatFs).
+How the commit is known : cores/genesis/README.md "Where it comes from" (4f7687282e2d); cores/genesis/tools/fetch_upstream.sh
+                    (GT_REV=4f7687282e2df1acc9a31a462a1744c980f1a4f7); cores/genesis/tools/upstream.sha256 (file hashes).
+                    Fetched with `git fetch --depth 1`; full hash matches. Gen Thang itself comes from nand2mario's MDTang
+                    and MiSTer's Genesis core (its THIRD_PARTY.md).
+
+Further origins used by the core (NOT in the main patch)
+  john3dc/mega20k  d7ec64133fa8db4cf7a4b69e5b2b02a04571ccd1   licence GPL-3.0 (LICENSE verified in the fetched tree)
+        one file, src/rtl/jt12_genmix_small.v, copied into the build as src/jt12_genmix_small.v: the small audio mixer that our system.sv
+        changes use in place of Gen Thang's resampling mixer. It is fetched at build time and is not part of cores/genesis in the public
+        repository, so it is not in the patch (our system.sv change refers to it).
+  MiSTle-Dev/NanoMig  55628ba7a0ad6c30bd726a732319fb60f2f774ea   mcu_spi.v, sd_card.v, sd_rw.v, sdcmd_ctrl.v
+        no LICENSE file at the repository root and no licence notice in sd_card.v. We change sd_card.v (adding an output, 4 new lines), so only
+        our new lines are given: sd_card.v.delta, in the repository's delta format ("@ first end count" blocks, 0-based; lines first..end-1 of the
+        original are replaced by the count lines that follow). Checked: applying it to NanoMig's file at that commit gives the same file as
+        our patches/nanomig-0001-sd-card-pending.patch.
+  Source for both: cores/genesis/tools/fetch_upstream.sh.
+
+Main patch layout
+-----------------
+genesis-since-4f7687282e2d.patch: normal unified diff (git diff, a/ b/ prefixes, -U3), paths relative to the genthang root.
+ - Changes to Gen Thang's files stay at their own paths: src/system.sv and src/memory/sdram_md20k.v (our patches 0001 and 0002).
+ - Our own files are added under port/ (mirror of cores/genesis/): port/rtl/* (md_tn20k_top.sv, md_machine.sv, md_companion.v, sysctrl_md.v, hid_md.v,
+   md_media.sv, md_quirks.v, md_i2c_eeprom.v, md_video.sv, sector_dpram.v), port/config.xml, port/md.cst, port/md.sdc, port/build.sh, port/build.tcl,
+   port/tools/*. (port/ is used only because genthang has its own build.sh and build.tcl at the root.) Our sector_dpram.v is our own
+   rewrite (its header says so), not MiSTeryNano's file.
+ - Left out: README.md, LICENSE, LICENCES.md, .gitignore, patches/ itself, and the simulation benches and evidence (not shipped publicly).
+ - Binary files: none.
+
+Verification
+------------
+`git apply --check -p1` on a copy of the origin tree at the commit: OK; `git apply` then succeeds (36 files: 2 modified, 34 new). git warned about
+trailing whitespace in some added lines (generated quirks table); no error.

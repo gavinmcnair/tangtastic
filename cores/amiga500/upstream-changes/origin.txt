@@ -1,0 +1,8 @@
+Core: amiga500
+Origin: https://github.com/MiSTle-Dev/NanoMig
+Release used: v0.16-beta (asset NanoMig_500_v0.16-beta.bin, SHA-256 5d4545b7711a85e3e0df94caae32ec59425e32e6132b4d5700a3dceec607d5aa)
+Tag commit (lightweight tag, from git ls-remote): fb55563a1ffcbc0e6f21d32ec4005f0306f3c31b
+Licence: none (the repository has no licence file).
+How known: shipped core is the unmodified release binary, fetched by server/make_folder.py with a pinned SHA-256.
+Caveats: the project notes say the file predates 2026-11-25 and call it "v0.15 release build"; the this repository pins v0.16-beta by SHA-256. This is a discrepancy I could not resolve without the binary. A source checkout (submodule, not shipped) sits at 55628ba7a0ad6c30bd726a732319fb60f2f774ea (2026-11-22), which is a commit on main, not the tag; it is used only for shared SD-card/SPI source files by other cores.
+No patch: we do not modify this core.

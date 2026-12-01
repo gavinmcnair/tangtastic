@@ -1,0 +1,20 @@
+@ 14 17 3
+// Address: ram_addr[21:2]. Bits 20:2 are the word address inside a bank and
+// bit 21 picks the second ROM bank (changed for the 2.5 MB HuCard: upstream
+// used ram_addr[20:2] only, so a ROM above 2 MB wrapped onto its own start).
+@ 36 37 1
+    // 1 = also return the pair's second word on ram_dout_w2 (ROM's 8-byte lines).
+@ 55 56 1
+    output reg  [19:0] b2_addr,
+@ 86 87 1
+reg [19:0] cache_tag   [0:3];
+@ 106 107 1
+        b2_addr    <= 20'd0;
+@ 129 130 1
+                    cache_tag[ram_addr[3:2] & IDX_MASK] == ram_addr[21:2]) begin
+@ 137 138 1
+                    b2_addr  <= ram_addr[21:2];
+@ 143 144 1
+                            cache_tag[ram_addr[3:2] & IDX_MASK] == ram_addr[21:2])
+@ 173 174 1
+                if (WIDE_LINE) ram_dout_w2 <= b2_dout2;  // the second word lands 2 clk_ram after the first

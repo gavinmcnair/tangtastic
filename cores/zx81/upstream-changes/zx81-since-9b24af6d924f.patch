@@ -1,0 +1,4248 @@
+# tangtastic additions-only patch, format "delta-v1". It holds none of the origin's own
+# lines. Apply with apply_delta.py (same folder). For each file:
+#   "=== modify PATH": blocks "@ FIRST END COUNT" then COUNT lines that replace lines
+#     FIRST..END-1 (0-based) of the origin file; FIRST==END is a pure insertion
+#   "=== new PATH COUNT": our whole new file, COUNT lines follow
+#   "=== derive PATH FROM": a new file made from the origin file FROM (CRLF read as LF) with the
+#     same blocks, ending with "=== end"
+# (the same block form shared/fetch.py apply_delta uses)
+=== modify rtl/T80/T80.vhd
+@ 125 125 2
+	attribute syn_romstyle : string;
+	attribute syn_romstyle of T80 : entity is "logic";
+@ 264 265 1
+	mcode : entity work.T80_MCode
+@ 332 333 1
+	alu : entity work.T80_ALU
+@ 612 613 1
+						ioq := (ioq and "000000111") xor ('0'&BusA);
+@ 931 932 1
+	Regs : entity work.T80_Reg
+=== end
+=== modify rtl/T80/T80_MCode.vhd
+@ 147 147 2
+	attribute syn_romstyle : string;
+	attribute syn_romstyle of T80_MCode : entity is "logic";
+=== end
+=== modify rtl/T80/T80pa.vhd
+@ 111 112 1
+	u0 : entity work.T80
+=== end
+=== modify rtl/ym2149.sv
+@ 66 66 10
+reg [7:0] addr;
+reg [7:0] ymreg[16];
+reg [3:0]  cnt_div;
+reg        noise_div;
+reg [16:0] poly17;
+reg [4:0]  noise_gen_cnt;
+reg [11:0] tone_gen_cnt[1:3];
+reg [15:0] env_gen_cnt;
+reg env_hold;
+reg env_inc;
+@ 70 72 0
+@ 77 78 1
+		for (int i = 0; i < 16; i = i + 1) ymreg[i] <= 8'd0;
+@ 94 94 1
+reg [7:0] dout;
+@ 95 96 0
+@ 125 127 0
+@ 148 150 0
+@ 174 175 0
+@ 202 203 0
+@ 225 227 0
+@ 307 313 68
+function [7:0] volTable(input [5:0] i);
+	case (i)
+		6'd0: volTable = 8'h00;
+		6'd1: volTable = 8'h01;
+		6'd2: volTable = 8'h01;
+		6'd3: volTable = 8'h02;
+		6'd4: volTable = 8'h02;
+		6'd5: volTable = 8'h03;
+		6'd6: volTable = 8'h03;
+		6'd7: volTable = 8'h04;
+		6'd8: volTable = 8'h06;
+		6'd9: volTable = 8'h07;
+		6'd10: volTable = 8'h09;
+		6'd11: volTable = 8'h0a;
+		6'd12: volTable = 8'h0c;
+		6'd13: volTable = 8'h0e;
+		6'd14: volTable = 8'h11;
+		6'd15: volTable = 8'h13;
+		6'd16: volTable = 8'h17;
+		6'd17: volTable = 8'h1b;
+		6'd18: volTable = 8'h20;
+		6'd19: volTable = 8'h25;
+		6'd20: volTable = 8'h2c;
+		6'd21: volTable = 8'h35;
+		6'd22: volTable = 8'h3e;
+		6'd23: volTable = 8'h47;
+		6'd24: volTable = 8'h54;
+		6'd25: volTable = 8'h66;
+		6'd26: volTable = 8'h77;
+		6'd27: volTable = 8'h88;
+		6'd28: volTable = 8'ha1;
+		6'd29: volTable = 8'hc0;
+		6'd30: volTable = 8'he0;
+		6'd31: volTable = 8'hff;
+		6'd32: volTable = 8'h00;
+		6'd33: volTable = 8'h00;
+		6'd34: volTable = 8'h03;
+		6'd35: volTable = 8'h03;
+		6'd36: volTable = 8'h04;
+		6'd37: volTable = 8'h04;
+		6'd38: volTable = 8'h06;
+		6'd39: volTable = 8'h06;
+		6'd40: volTable = 8'h0a;
+		6'd41: volTable = 8'h0a;
+		6'd42: volTable = 8'h0f;
+		6'd43: volTable = 8'h0f;
+		6'd44: volTable = 8'h15;
+		6'd45: volTable = 8'h15;
+		6'd46: volTable = 8'h22;
+		6'd47: volTable = 8'h22;
+		6'd48: volTable = 8'h28;
+		6'd49: volTable = 8'h28;
+		6'd50: volTable = 8'h41;
+		6'd51: volTable = 8'h41;
+		6'd52: volTable = 8'h5b;
+		6'd53: volTable = 8'h5b;
+		6'd54: volTable = 8'h72;
+		6'd55: volTable = 8'h72;
+		6'd56: volTable = 8'h90;
+		6'd57: volTable = 8'h90;
+		6'd58: volTable = 8'hb5;
+		6'd59: volTable = 8'hb5;
+		6'd60: volTable = 8'hd7;
+		6'd61: volTable = 8'hd7;
+		6'd62: volTable = 8'hff;
+		6'd63: volTable = 8'hff;
+	endcase
+endfunction
+@ 314 320 3
+assign CHANNEL_A = volTable(A);
+assign CHANNEL_B = volTable(B);
+assign CHANNEL_C = volTable(C);
+@ 321 325 23
+`ifdef SIMULATION
+initial begin
+	ena_div = 0;
+	ena_div_noise = 0;
+	cnt_div = 0;
+	noise_div = 0;
+	noise_gen_op = 0;
+	poly17 = 0;
+	noise_gen_cnt = 0;
+	tone_gen_op = 0;
+	tone_gen_cnt[1] = 0;
+	tone_gen_cnt[2] = 0;
+	tone_gen_cnt[3] = 0;
+	env_ena = 0;
+	env_gen_cnt = 0;
+	env_vol = 0;
+	env_hold = 0;
+	env_inc = 0;
+	A = 0;
+	B = 0;
+	C = 0;
+end
+`endif
+=== end
+=== derive tang20k/rtl/zx_machine.sv ZX81.sv
+@ 1 4 1
+//  The ZX81 / ZX80 machine.
+@ 5 7 4
+//  Derived from ZX81.sv of MiSTer-devel/ZX81_MiSTer (commit 9b24af6):
+//    Port to MiSTer.  Copyright (C) 2018,2019 Sorgelig
+//    ZX80-ZX81 replica for MiST.  Copyright (C) 2018 Szombathelyi Gyorgy
+//  Changes for the Tang Nano 20K and the MiSTle FPGA Companion, 2026.
+@ 17 17 1
+//============================================================================
+@ 18 23 10
+// What differs from ZX81.sv (patches/zx_machine.diff is the full comparison):
+//  - the MiSTer framework (hps_io, scandoubler, ADC tape input) is gone; the
+//    settings come in as ports
+//  - clock enables are made on the rising edge (same relative timing)
+//  - memory is block RAM in zx_memory.v; the CHROMA81 colour RAM shares the
+//    top 16K bank, which the processor cannot see while CHROMA81 is on
+//  - the tape is not buffered: while the patched LOAD routine runs, the file
+//    is streamed from the SD card straight into memory (zx_files.v), and the
+//    routine is told to finish when the last byte has arrived. Reset does not
+//    eject the tape.
+@ 24 27 55
+module zx_machine #(
+    parameter ROM_FILE = "gen/zx8x.hex",
+    // clocks of reset after a change of model or memory size
+    parameter integer CHANGE_RESET = 1000000,
+    // Simulation only: 4 runs every clock enable four times as often, all in
+    // the same relation to one another, to shorten long runs. 1 when built.
+    parameter [4:0]   CE_STEP = 5'd1
+) (
+    input             clk_sys,          // 52 MHz
+    input             reset_in,         // any reset request
+
+    // settings
+    input             cfg_zx80,         // 0 ZX81, 1 ZX80
+    input       [1:0] cfg_mem,          // 0 16K, 1 32K, 2 48K, 3 1K
+    input             cfg_lowram,       // 8K of RAM at 2000h
+    input       [1:0] cfg_chr128,       // 0 128 chars, 1 64 chars, 2 disabled
+    input             cfg_qs_off,       // QS character board disabled
+    input             cfg_chroma,       // CHROMA81 fitted
+    input             cfg_ntsc,         // 0 50 Hz, 1 60 Hz
+    input             cfg_inverse,
+    input             cfg_black_border,
+    input       [1:0] cfg_slow_speed,   // 0 original, 1 no wait, 2 x2, 3 x8
+    input       [1:0] cfg_joystick,     // 0 cursor, 1 Sinclair, 2 ZX81
+
+    input       [4:0] joy,              // {fire, up, down, left, right}
+    input             qs_toggle,        // one clock: F1
+
+    // keyboard: the row address goes out, the five column lines come back
+    output     [15:0] cpu_addr,
+    input       [4:0] key_data,         // active low
+
+    // tape and companion files (zx_files.v)
+    input             tape_present,
+    output reg        tape_start = 0,   // one clock: LOAD has reached the tape
+    output reg        tapeloader = 0,   // the patched loader is running
+    input             tape_done,        // pulse: the whole tape is in memory
+    input             file_wr,
+    input       [1:0] file_target,      // 0 tape, 1 .col, 2 .chr, 3 ROM
+    input      [15:0] file_addr,        // offset in the file
+    input       [7:0] file_data,
+
+    // video, 6.5 MHz pixels
+    output            ce_pix,
+    output      [3:0] video_irgb,
+    output reg        hblank = 0,
+    output reg        vblank = 0,
+
+    // sound (ZON X-81 compatible AY)
+    output      [9:0] audio_l,
+    output      [9:0] audio_r,
+
+    // for the automatic LOAD and for tests
+    output            m1_fetch,         // one clock: an opcode fetch began
+    output            machine_reset,
+    output            is_zx81
+@ 29 95 1
+localparam TG_TAPE = 2'd0, TG_COL = 2'd1, TG_CHR = 2'd2, TG_ROM = 2'd3;
+@ 98 100 3
+reg  ce_cpu_p = 0;
+reg  ce_cpu_n = 0;
+reg  ce_6m5 = 0, ce_3m25 = 0, ce_psg = 0;
+@ 101 107 3
+reg [4:0] counter = 0;
+reg [1:0] turbo = 0;
+reg       slow_mode = 0;
+@ 108 111 3
+always @(posedge clk_sys) begin
+    counter <= counter + CE_STEP;
+    if (~slow_mode) turbo <= cfg_slow_speed;
+@ 112 130 10
+    if (slow_mode & turbo[1]) begin
+        ce_cpu_p <= (counter[2:0] == 3'd0) | turbo[0];
+        ce_cpu_n <= (counter[2:0] == 3'd4) | turbo[0];
+    end else begin
+        ce_cpu_p <= counter[3:0] == 4'd0;
+        ce_cpu_n <= counter[3:0] == 4'd8;
+    end
+    ce_3m25 <= counter[3:0] == 4'd0;
+    ce_6m5  <= counter[2:0] == 3'd0;
+    ce_psg  <= counter[4:0] == 5'd0;
+@ 132 133 1
+///////////////////   RESET   ///////////////////
+@ 134 139 5
+reg       reset = 1'b1;
+reg       zx81 = 1'b1;
+reg [1:0] mem_size = 2'd1;      // 0 - 1k, 1 - 16k, 2 - 32k, 3 - 48k
+reg [20:0] timeout = 0;
+wire [1:0] want_size = cfg_mem + 2'd1;
+@ 140 142 6
+always @(posedge clk_sys) begin
+    reset <= reset_in | (|timeout);
+    if (reset) begin
+        zx81 <= ~cfg_zx80;
+        mem_size <= want_size;
+    end
+@ 143 147 6
+    if (timeout != 0) timeout <= timeout - 1'd1;
+    if (!reset && (zx81 != ~cfg_zx80 || mem_size != want_size))
+        timeout <= CHANGE_RESET;
+end
+assign machine_reset = reset;
+assign is_zx81 = zx81;
+@ 148 175 1
+wire hz50 = ~cfg_ntsc;
+@ 188 189 2
+wire        nWAIT;
+wire        nNMI;
+@ 190 190 1
+// the netlist used in simulation has no unused ports
+@ 192 210 23
+    .RESET_n(~reset),
+    .CLK(clk_sys),
+    .CEN_p(ce_cpu_p),
+    .CEN_n(ce_cpu_n),
+    .WAIT_n(nWAIT),
+    .INT_n(nINT),
+    .NMI_n(nNMI),
+    .BUSRQ_n(1'b1),
+    .M1_n(nM1),
+    .MREQ_n(nMREQ),
+    .IORQ_n(nIORQ),
+    .RD_n(nRD),
+    .WR_n(nWR),
+    .RFSH_n(nRFSH),
+    .HALT_n(nHALT),
+    .BUSAK_n(),
+    .OUT0(1'b0),
+    .A(addr),
+    .DI(cpu_din),
+    .DO(cpu_dout),
+    .REG(),
+    .DIRSet(1'b0),
+    .DIR(212'd0)
+@ 211 211 1
+assign cpu_addr = addr;
+@ 212 219 3
+wire [7:0] mem_out;
+wire [7:0] io_dout;
+wire       nopgen;
+@ 220 229 2
+assign cpu_din = ({nMREQ, ~nM1 | nIORQ | nRD} == 2'b01) ? ((~nM1 & nopgen) ? 8'h00 : mem_out) :
+                 ({nMREQ, ~nM1 | nIORQ | nRD} == 2'b10) ? io_dout : 8'hFF;
+@ 230 252 3
+reg old_m1_f = 1'b1;
+always @(posedge clk_sys) old_m1_f <= nM1;
+assign m1_fetch = ~nM1 & old_m1_f & ~reset;
+@ 257 258 1
+wire ram_e    = addr[14] | ramHi_e | (ramLo_e & cfg_lowram);
+@ 259 263 4
+// Registers that ZX81.sv leaves to power up as zero are given that value here,
+// so that the simulation and Gowin start as the Altera build does.
+reg [7:0] ram_data_latch = 0;
+reg [2:0] row_counter = 0;
+@ 264 266 4
+wire [12:0] rom_a = nRFSH ? addr[12:0] :
+    { addr[12:9] + {3'd0, (addr[13] & ram_data_latch[7] & addr[8] & ~cfg_chr128[0])},
+      ram_data_latch[5:0], row_counter };
+wire        rom_e = ~addr[14] & ~addr[13] & (~addr[12] | zx81) & low16k_e;
+@ 267 274 16
+reg [15:0] ram_a;
+always @* begin
+    if (ramLo_e)
+        ram_a = {3'b001, ~cfg_chr128[1] ? rom_a : addr[12:0]};      // 8K at 2000h
+    else case (mem_size)
+        2'b00: ram_a = {6'b010000, addr[9:0]};                      // 1K
+        2'b01: ram_a = {2'b01, addr[13:0]};                         // 16K
+        default:
+            casez ({mem_size[0], addr[15:14]})
+                3'b?0?: ram_a = {2'b01, addr[13:0]};                // main 16K
+                3'b?10: ram_a = {2'b10, addr[13:0]};                // data 16K
+                3'b011: ram_a = {2'b01, addr[13:0]};                // 32K: mirrored main 16K
+                // 48K: last 16K on non-M1 cycles, mirrored main 16K on M1
+                default: ram_a = {nM1, 1'b1, addr[13:0]};
+            endcase
+    endcase
+@ 276 278 27
+//////////////////// CHROMA81 ////////////////////
+// mapped at C000 and accessible only in non-M1 cycles
+wire ch81_e   = cfg_chroma & ~nMREQ & nM1 & &addr[15:14];
+wire ch81_sel = ~nIORQ & (addr == 16'h7FEF) & cfg_chroma;
+reg  [7:0] ch81_dat = 0;
+
+//////////////////// QS CHRS /////////////////////
+reg  qs = 0;
+wire qs_e = nRFSH ? (addr[15:10] == 6'b100001) : (qs & (addr[15:9] == 7'b0001111)); // 8400-87FF / 1E00-1F00
+
+// file writes (zx_files.v)
+wire fw_tape = file_wr && file_target == TG_TAPE && tapeloader;
+wire fw_col  = file_wr && file_target == TG_COL;
+wire fw_chr  = file_wr && file_target == TG_CHR && file_addr < 16'd1024;
+wire fw_rom  = file_wr && file_target == TG_ROM && file_addr < 16'd12288;
+
+// where a tape byte goes: a .p file starts at 4009h, a .o file at 4000h
+wire [16:0] tape_off = {1'b0, file_addr} + (zx81 ? 17'd9 : 17'd0);
+wire [16:0] tape_lin = 17'h4000 + tape_off;
+wire [15:0] tape_phys = mem_size[1] ? tape_lin[15:0] : {2'b01, tape_off[13:0]};
+// beyond the end of memory (or into a colour RAM) nothing is written
+wire tape_fits = !mem_size[1] ||
+                 (!tape_lin[16] && !(tape_lin[15:14] == 2'b11 && (cfg_chroma || !mem_size[0])));
+
+wire [7:0] ram_out, rom_out, qs_out, ch81_out;
+
+zx_memory #(.ROM_FILE(ROM_FILE)) memory
+@ 279 284 28
+    .clk(clk_sys),
+
+    // main RAM, processor side
+    .ram_addr((fw_tape) ? tape_phys :
+              (fw_col)  ? {2'b11, 4'b0000, file_addr[9:0]} :
+              (ch81_e & ~nWR) ? {2'b11, addr[13:0]} : ram_a),
+    .ram_we((~nWR & ~nMREQ & ram_e & ~ch81_e) |
+            (~nWR & ch81_e) |
+            (fw_tape & tape_fits) |
+            (fw_col & cfg_chroma & (file_addr < 16'd1024))),
+    .ram_d(fw_tape | fw_col ? file_data : cpu_dout),
+    .ram_q(ram_out),
+
+    // colour RAM read (the top bank)
+    .col_addr(nRFSH ? addr[13:0] : {4'b0000, ram_data_latch[7], rom_a[8:0]}),
+    .col_q(ch81_out),
+
+    .rom_addr({(zx81 ? {1'b0, rom_a[12]} : 2'b10), rom_a[11:0]}),
+    .rom_q(rom_out),
+    .rom_we(fw_rom),
+    .rom_waddr(file_addr[13:0]),
+    .rom_d(file_data),
+
+    .qs_addr(nRFSH ? addr[9:0] : {ram_data_latch[7], rom_a[8:0]}),
+    .qs_we(fw_chr | (~nWR & ~nMREQ & qs_e)),
+    .qs_waddr(fw_chr ? file_addr[9:0] : addr[9:0]),
+    .qs_d(fw_chr ? file_data : cpu_dout),
+    .qs_q(qs_out)
+@ 286 294 5
+////////////////////  TAPE  //////////////////////
+// patch the load ROM routines to loop until the memory is filled from
+// $4000 (.o file) or $4009 (.p file):
+//   xor a; loop: nop or scf, jr nc loop, jp h0207 (jp h0203 - ZX80)
+reg tape_finished = 0;
+@ 295 315 13
+wire [15:0] patch_off = addr - (zx81 ? 16'h0347 : 16'h0207);
+reg  [7:0] patch_q;
+always @* begin
+    case (patch_off[2:0])
+        3'd0: patch_q = 8'hAF;
+        3'd1: patch_q = tape_finished ? 8'h37 : 8'h00;
+        3'd2: patch_q = 8'h30;
+        3'd3: patch_q = 8'hFD;
+        3'd4: patch_q = 8'hC3;
+        3'd5: patch_q = zx81 ? 8'h07 : 8'h03;
+        3'd6: patch_q = 8'h02;
+        default: patch_q = 8'h00;
+    endcase
+@ 317 328 4
+reg old_nM1 = 1'b1;
+always @(posedge clk_sys) begin
+    old_nM1 <= nM1;
+    tape_start <= 0;
+@ 329 331 5
+    if (reset) begin
+        tapeloader <= 0;
+        tape_finished <= 0;
+    end else begin
+        if (tape_done & tapeloader) tape_finished <= 1;
+@ 332 343 12
+        if (~nM1 & old_nM1) begin
+            if (tapeloader) begin
+                if (zx81 ? (addr >= 16'h03C3 || addr < 16'h0347)
+                         : (addr >= 16'h024D || addr < 16'h0207))
+                    tapeloader <= 0;
+            end else if (tape_present && addr == (zx81 ? 16'h0347 : 16'h0207)) begin
+                tapeloader <= 1;
+                tape_finished <= 0;
+                tape_start <= 1;
+            end
+        end
+    end
+@ 345 387 5
+assign mem_out = tapeloader                  ? patch_q  :
+                 (~cfg_qs_off & qs_e)        ? qs_out   :
+                 ch81_e                      ? ch81_out :
+                 rom_e                       ? rom_out  :
+                 ram_e                       ? ram_out  : 8'hFF;
+@ 393 394 1
+assign    nopgen = addr[15] & ~mem_out[6] & nHALT;
+@ 395 398 3
+reg       nopgen_store = 0;
+reg       NMIlatch = 0;
+reg       shifter_en = 0;
+@ 399 403 4
+reg [7:0] shifter_reg = 0;
+reg       inverse = 0;
+wire      video_out = (~cfg_inverse ^ shifter_reg[7] ^ inverse);
+reg [7:0] paper_reg = 0;
+@ 404 406 7
+reg [7:0] attr = 0, attr_latch = 0;
+reg       hsync = 0;
+reg       vsync = 0;    // cleaned version
+reg       vs = 0;       // momentary version, sometimes used for row_counter reset trick
+
+reg old_hsync_v = 0, old_hblank_v = 0;
+reg old_shifter_start = 0;
+@ 408 410 2
+    if (ce_6m5) begin
+        old_hsync_v <= hsync;
+@ 411 413 5
+        if (data_latch_enable) begin
+            ram_data_latch <= mem_out;
+            nopgen_store <= nopgen;
+            attr_latch <= ch81_out;
+        end
+@ 414 419 1
+        if (nMREQ & ce_cpu_p) inverse <= 0;
+@ 420 421 3
+        old_shifter_start <= shifter_start;
+        shifter_reg <= { shifter_reg[6:0], 1'b0 };
+        paper_reg   <= { paper_reg[6:0], 1'b0 };
+@ 422 432 6
+        if (~old_shifter_start & shifter_start) begin
+            shifter_reg <= (~nM1 & nopgen) ? 8'h0 : mem_out;
+            inverse <= ram_data_latch[7];
+            paper_reg <= 8'hFF;
+            attr <= ch81_dat[4] ? attr_latch : ch81_out;
+        end
+@ 433 435 2
+        if (~old_hsync_v & hsync) row_counter <= row_counter + 1'd1;
+        if (vs) row_counter <= 0;
+@ 436 441 5
+        // extended suppress to reduce garbage
+        old_hblank_v <= hblank;
+        if (~old_hblank_v & hblank) shifter_en <= 0;
+        if (old_hblank_v & ~hblank) shifter_en <= ~NMIlatch;
+    end
+@ 443 443 2
+wire kbd_n = nIORQ | nRD | addr[0];
+
+@ 444 446 0
+@ 447 450 3
+    if (~nIORQ & ~nWR & ~NMIlatch) vs <= 0;
+    if (~kbd_n & ~NMIlatch)        vs <= 1;
+    if (!hsync) vsync <= vs;
+@ 454 456 2
+assign nWAIT = ~nHALT | nNMI | (slow_mode & |cfg_slow_speed);
+assign nNMI = ~NMIlatch | ~hsync;
+@ 457 458 2
+reg [6:0] fcnt = 0;
+reg old_halt = 0, old_latch = 0;
+@ 459 461 2
+    old_latch <= NMIlatch;
+    old_halt  <= nHALT;
+@ 462 464 7
+    // Time out to enable turbo modes after reset,
+    // otherwise ZX81 FW won't enter slow mode!
+    if (~old_latch & NMIlatch) begin
+        if (&fcnt) slow_mode <= 1;
+        else fcnt <= fcnt + 1'd1;
+    end
+    if (old_halt & ~nHALT) slow_mode <= 0;
+@ 465 474 1
+    if (reset) {fcnt, slow_mode} <= 0;
+@ 476 479 1
+reg [7:0] sync_counter = 0;
+@ 480 486 6
+    if (ce_3m25) begin
+        sync_counter <= sync_counter + 1'd1;
+        if (sync_counter == 206) sync_counter <= 0;
+        if (sync_counter == 15)  hsync <= 1;
+        if (sync_counter == 31)  hsync <= 0;
+    end
+@ 487 488 1
+    if (~nM1 & ~nIORQ) {hsync, sync_counter} <= 0;
+@ 489 495 5
+    if (zx81) begin
+        if (~nIORQ & ~nWR & (addr[0] ^ addr[1])) NMIlatch <= addr[1];
+    end else begin
+        NMIlatch <= 0;
+    end
+@ 497 500 4
+// re-sync
+reg [8:0] cnt = 0;
+reg [4:0] vreg = 0;
+reg       old_hsync_r = 0;
+@ 501 504 3
+    if (ce_6m5) begin
+        cnt <= cnt + 1'd1;
+        if (cnt == 413) cnt <= 0;
+@ 505 508 2
+        if (cnt == 400) hblank <= 1;
+        if (cnt == 72)  hblank <= 0;
+@ 509 523 7
+        old_hsync_r <= hsync;
+        if (~old_hsync_r & hsync) begin
+            vreg <= {vreg[3:0], vsync};
+            vblank <= |{vreg, vsync};
+            if (&vreg[3:2]) cnt <= 0;
+        end
+    end
+@ 525 534 25
+reg [3:0] irgb;
+always @* begin
+    if (cfg_black_border & border)     irgb = 4'd0;
+    else if (~ch81_dat[5])             irgb = {4{video_out}};
+    else if (border)                   irgb = ch81_dat[3:0];
+    else                               irgb = video_out ? attr[7:4] : attr[3:0];
+end
+assign video_irgb = irgb;
+assign ce_pix = ce_6m5;
+
+// CHROMA81 control register, colour file flags
+reg set_m0 = 0;
+reg old_tapeloader_c = 0;
+always @(posedge clk_sys) begin
+    if (reset | ~cfg_chroma) {set_m0, ch81_dat} <= 0;
+    else if (ch81_sel & ~nWR) ch81_dat <= cpu_dout;
+
+    if (tape_start) set_m0 <= 0;
+    if (fw_col && cfg_chroma) begin
+        set_m0 <= 1;
+        if (file_addr == 16'd1024) ch81_dat[3:0] <= file_data[3:0];
+    end
+
+    old_tapeloader_c <= tapeloader;
+    if (old_tapeloader_c & ~tapeloader & set_m0 & cfg_chroma & ~reset) ch81_dat[5:4] <= 2'b10;
+@ 536 539 4
+reg qs_set = 0;
+reg old_tapeloader_q = 0;
+always @(posedge clk_sys) begin
+    if (qs_toggle) qs <= ~qs;
+@ 540 553 2
+    if (tape_start) qs_set <= 0;
+    if (fw_chr) qs_set <= 1;
+@ 554 558 2
+    old_tapeloader_q <= tapeloader;
+    if (old_tapeloader_q & ~tapeloader & qs_set) qs <= 1;
+@ 559 639 1
+    if (reset) {qs_set, qs} <= 0;
+@ 643 644 1
+wire       psg_sel = ~nIORQ & &addr[3:0]; // xF
+@ 648 658 17
+    .CLK(clk_sys),
+    .CE(ce_psg),
+    .RESET(reset),
+    .BDIR(psg_sel & ~nWR),
+    .BC(psg_sel & (&addr[7:6] ^ nWR)),
+    .DI(cpu_dout),
+    .DO(psg_out),
+    .CHANNEL_A(psg_ch_a),
+    .CHANNEL_B(psg_ch_b),
+    .CHANNEL_C(psg_ch_c),
+    .SEL(1'b0),
+    .MODE(1'b0),
+    .ACTIVE(),
+    .IOA_in(8'hFF),
+    .IOA_out(),
+    .IOB_in(8'hFF),
+    .IOB_out()
+@ 660 667 2
+assign audio_l = { 1'b0, psg_ch_a, 1'b0 } + { 2'b00, psg_ch_b };
+assign audio_r = { 1'b0, psg_ch_c, 1'b0 } + { 2'b00, psg_ch_b };
+@ 669 669 1
+wire [1:0] jsel = cfg_joystick;
+@ 670 684 1
+// ZX81 67890
+@ 686 687 1
+// Sinclair 1 67890
+@ 689 690 1
+// Cursor 56780
+@ 693 694 5
+// map to keyboard
+reg [7:0] zxp_out = 8'hFF;
+reg       zxp_use = 0;
+wire      zxp_sel = ~nIORQ & (addr == 16'hE007);
+
+@ 696 701 0
+@ 702 709 7
+    if (reset) {zxp_use, zxp_out} <= 9'h0FF;
+    else if (zxp_sel & ~nWR) begin
+        zxp_out <= 8'hFF;
+        if (cpu_dout == 8'hAA) zxp_out <= 8'hF0;
+        if (cpu_dout == 8'h55) zxp_out <= 8'h0F;
+        if (cpu_dout == 8'hA0) {zxp_use, zxp_out} <= {1'b1, ~joy[3:0], ~joy[4], 3'b000};
+    end
+@ 711 711 7
+wire tape_in = 1'b0;    // no cassette input on this board
+
+assign io_dout = ~kbd_n    ? { tape_in, hz50, 1'b0, key_data[4:0] & joy_kbd } :
+                 zxp_sel   ? zxp_out :
+                 ch81_sel  ? 8'hDF :
+                 psg_sel   ? psg_out : 8'hFF;
+
+=== end
+=== new tang20k/build.sh 36
+#!/bin/sh
+# Simulates, builds with Gowin, checks the result and puts it in out/ and
+# deploy/ZX81/. Nothing here touches any hardware.
+#   ./build.sh             everything
+# GOWIN_SLOTS=<dir> makes the Gowin run take one of three shared build slots.
+set -e
+cd "$(dirname "$0")"
+
+[ -f upstream/ZX81_MiSTer/ZX81.sv ] || ./setup.sh
+python3 tools/prepare.py
+python3 tools/make_config.py
+
+rm -rf build/gowin
+mkdir -p build/gowin out
+(cd build/gowin &&
+ ../../tools/gowin_slot.sh "$GOWIN_SLOTS" \
+    ../../../../shared/tang/tools/gw_sh.sh ../../build.tcl -NSAppSleepDisabled YES \
+    < /dev/null > ../gowin.log 2>&1) ||
+    { echo "build failed, see zx81/build/gowin.log" >&2; exit 1; }
+# Gowin only warns about a missing memory file, and about a net used as a
+# clock that zx81.sdc does not know (its paths would go unchecked)
+if grep -E "^ERROR|Cannot open file|TA1132|SP00" build/gowin.log; then exit 1; fi
+
+PNR=build/gowin/impl/pnr
+python3 tools/check_timing.py $PNR/zx81_tr_content.html
+python3 -I ../../shared/tang/tools/fs_to_bin.py $PNR/zx81.fs out/zx81.bin.new
+cmp out/zx81.bin.new $PNR/zx81.bin ||
+    { echo "the converted .fs and Gowin's .bin differ" >&2; exit 1; }
+mv -f out/zx81.bin.new out/zx81.bin
+python3 -I tools/check_bitstream.py out/zx81.bin gen/zx8x.bin config.xml
+
+cp $PNR/zx81.rpt.txt $PNR/zx81_tr_content.html $PNR/zx81.pin.html out/
+cp build/gowin.log out/gowin.log
+# the reports are kept in out/; the netlist and text bitstream are large
+rm -rf build/gowin
+echo "built out/zx81.bin ($(wc -c < out/zx81.bin | tr -d ' ') bytes)"
+=== new tang20k/build.tcl 62
+# Run by build.sh from build/gowin:  gw_sh ../../build.tcl
+set root ../..
+set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C
+
+# the Z80 (upstream T80, VHDL), made ready by tools/prepare.py
+add_file $root/gen/t80/T80_ALU.vhd
+add_file $root/gen/t80/T80_MCode.vhd
+add_file $root/gen/t80/T80_Reg.vhd
+add_file $root/gen/t80/T80.vhd
+add_file $root/gen/t80/T80pa.vhd
+add_file $root/gen/ym2149.sv
+
+add_file $root/rtl/zx81_top.sv
+add_file $root/rtl/plls.v
+add_file $root/rtl/serializer.sv
+add_file $root/rtl/zx_soc.v
+add_file $root/rtl/zx_machine.sv
+add_file $root/rtl/zx_memory.v
+add_file $root/rtl/zx_keyboard.v
+add_file $root/rtl/zx_autoload.v
+add_file $root/rtl/zx_files.v
+add_file $root/rtl/zx_framebuffer.v
+add_file $root/rtl/sdram32.v
+add_file $root/rtl/zx_video_out.v
+add_file $root/rtl/zx_osd.v
+add_file $root/rtl/sysctrl_zx81.v
+add_file $root/rtl/hid_zx81.v
+
+add_file $root/vendor/mistle/mcu_spi.v
+add_file $root/vendor/mistle/sd_card.v
+add_file $root/vendor/mistle/sd_rw.v
+add_file $root/vendor/mistle/sdcmd_ctrl.v
+add_file $root/vendor/mistle/sector_dpram.v
+add_file $root/vendor/porting/companion_rom_loader.v
+
+add_file $root/vendor/hdmi/hdmi.sv
+add_file $root/vendor/hdmi/audio_clock_regeneration_packet.sv
+add_file $root/vendor/hdmi/audio_info_frame.sv
+add_file $root/vendor/hdmi/audio_sample_packet.sv
+add_file $root/vendor/hdmi/auxiliary_video_information_info_frame.sv
+add_file $root/vendor/hdmi/packet_assembler.sv
+add_file $root/vendor/hdmi/packet_picker.sv
+add_file $root/vendor/hdmi/source_product_description_info_frame.sv
+add_file $root/vendor/hdmi/tmds_channel.sv
+
+add_file $root/zx81.cst
+add_file $root/zx81.sdc
+
+set_option -synthesis_tool gowinsynthesis
+set_option -output_base_name zx81
+set_option -verilog_std sysv2017
+set_option -vhdl_std vhd2008
+set_option -top_module zx81_top
+# the SD card pins are dual purpose; the JTAG pins are left alone
+set_option -use_sspi_as_gpio 1
+set_option -use_mspi_as_gpio 1
+set_option -rw_check_on_ram 0
+set_option -place_option 2
+set_option -route_option 1
+set_option -replicate_resources 1
+
+run all
+=== new tang20k/config.xml 103
+<?xml version="1.0" encoding="utf-8"?>
+<config name="ZX81" version="0">
+  <actions>
+    <action name="init">
+      <load file="zx81.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="zx81.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="40"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="reload_hide">
+      <set id="P" value="1"/>
+      <set id="P" value="0"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+  <menu label="ZX81">
+    <fileselector label="Tape:" ext="p;o" index="0" action="hide"/>
+    <button label="Load tape again" action="reload_hide"/>
+    <toggle label="Auto LOAD" id="A" default="1"/>
+    <button label="Reset" action="reset_hide"/>
+    <menu label="Machine">
+      <list label="Model:" id="M" default="0">
+        <listentry label="ZX81" value="0"/>
+        <listentry label="ZX80" value="1"/>
+      </list>
+      <list label="Main RAM:" id="G" default="0">
+        <listentry label="16KB" value="0"/>
+        <listentry label="32KB" value="1"/>
+        <listentry label="48KB" value="2"/>
+        <listentry label="1KB" value="3"/>
+      </list>
+      <list label="Low RAM:" id="L" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="8KB" value="1"/>
+      </list>
+      <list label="CHR$128/UDG:" id="C" default="0">
+        <listentry label="128 chars" value="0"/>
+        <listentry label="64 chars" value="1"/>
+        <listentry label="Off" value="2"/>
+      </list>
+      <list label="QS CHRS:" id="Q" default="0">
+        <listentry label="On (F1)" value="0"/>
+        <listentry label="Off" value="1"/>
+      </list>
+      <list label="CHROMA81:" id="K" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="SLOW speed:" id="T" default="0">
+        <listentry label="Original" value="0"/>
+        <listentry label="No wait" value="1"/>
+        <listentry label="x2" value="2"/>
+        <listentry label="x8" value="3"/>
+      </list>
+      <fileselector label="Colour .col:" ext="col" index="1"/>
+      <fileselector label="Chars .chr:" ext="chr" index="2"/>
+      <fileselector label="ROM:" ext="rom" index="3"/>
+    </menu>
+    <menu label="Picture and sound">
+      <list label="TV system:" id="V" default="0">
+        <listentry label="50Hz" value="0"/>
+        <listentry label="60Hz" value="1"/>
+      </list>
+      <list label="HDMI:" id="H" default="0">
+        <listentry label="720p60" value="0"/>
+        <listentry label="720p50" value="1"/>
+      </list>
+      <list label="Size:" id="S" default="0">
+        <listentry label="3x" value="0"/>
+        <listentry label="2x" value="1"/>
+        <listentry label="1024x600" value="2"/>
+      </list>
+      <toggle label="Inverse video" id="I" default="0"/>
+      <toggle label="Black border" id="B" default="0"/>
+      <toggle label="Mono sound" id="U" default="0"/>
+    </menu>
+    <menu label="Controls">
+      <list label="Joystick:" id="J" default="0">
+        <listentry label="Cursor" value="0"/>
+        <listentry label="Sinclair" value="1"/>
+        <listentry label="ZX81" value="2"/>
+      </list>
+      <toggle label="Key ghosting" id="Y" default="0"/>
+    </menu>
+    <button label="Save settings" action="save"/>
+  </menu>
+</config>
+=== new tang20k/mistle.sha256 5
+61df0cd2fdc1120a54a7230eedeb3c2f5c4c1dd37c633db720b6fe5685a168f7  vendor/mistle/mcu_spi.v  cores/amiga500/upstream/src/misc/mcu_spi.v
+9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  vendor/mistle/sd_card.v  cores/amiga500/upstream/src/misc/sd_card.v
+a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  vendor/mistle/sd_rw.v  cores/amiga500/upstream/src/misc/sd_rw.v
+326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  vendor/mistle/sdcmd_ctrl.v  cores/amiga500/upstream/src/misc/sdcmd_ctrl.v
+e71365b3d691532563667029b6b31e87c98e8008f59c472b6b8308f1023d80ed  vendor/mistle/sector_dpram.v  cores/atarist/upstream/src/tang/nano20k/gowin_dpb/sector_dpram.v
+=== new tang20k/rtl/hid_zx81.v 86
+// SPDX-License-Identifier: GPL-3.0-only
+// The Companion's input target (SPI target 1): keys and joysticks.
+//
+//   command 0  status: replies version 1.0
+//   command 1  key: bit 7 set = released, bits 6:0 = USB HID usage code
+//              (modifiers arrive as 68h..6Fh); further bytes are ignored
+//   command 3  joystick: device, then bits 0 right, 1 left, 2 down, 3 up,
+//              4 A, 5 B, 6 X, 7 Y; analog X, analog Y; then bits 0 L, 1 R,
+//              2 Select, 3 Start
+//
+// All pads are merged into one joystick, any of A, B, X, Y firing, as the
+// MiSTer core merges its two. Select+Start on a pad is reported as the board's
+// second button, which makes the Pico open or close its menu.
+module hid_zx81 (
+    input  wire       clk,
+    input  wire       reset,
+    input  wire       data_in_strobe,
+    input  wire       data_in_start,
+    input  wire [7:0] data_in,
+    output reg  [7:0] data_out,
+
+    output reg        key_strobe,
+    output reg  [7:0] key_code,
+    output reg        key_down,
+
+    output wire [4:0] joy,            // {fire, up, down, left, right}
+    output wire       menu_button
+);
+    reg [7:0] command;
+    reg [3:0] state;
+    reg [7:0] device;
+    reg [7:0] pad [0:7];
+    reg [1:0] meta [0:7];             // {Start, Select}
+
+    integer i;
+    always @(posedge clk) begin
+        if (reset) begin
+            command <= 8'hff;
+            state <= 4'd0;
+            device <= 8'hff;
+            data_out <= 8'h00;
+            key_strobe <= 1'b0;
+            key_code <= 8'h00;
+            key_down <= 1'b0;
+            for (i = 0; i < 8; i = i + 1) begin
+                pad[i] <= 8'd0;
+                meta[i] <= 2'd0;
+            end
+        end else begin
+            key_strobe <= 1'b0;
+            if (data_in_strobe) begin
+                if (data_in_start) begin
+                    command <= data_in;
+                    state <= 4'd0;
+                    data_out <= 8'h00;
+                end else begin
+                    if (state != 4'd15) state <= state + 4'd1;
+                    data_out <= 8'h00;
+                    case (command)
+                        8'd0: if (state == 4'd0) data_out <= 8'h01;
+                        8'd1: if (state == 4'd0) begin
+                            key_strobe <= 1'b1;
+                            key_code <= {1'b0, data_in[6:0]};
+                            key_down <= !data_in[7];
+                        end
+                        8'd3: begin
+                            if (state == 4'd0) device <= data_in;
+                            if (device < 8'd8) begin
+                                if (state == 4'd1) pad[device[2:0]] <= data_in;
+                                if (state == 4'd4) meta[device[2:0]] <= data_in[3:2];
+                            end
+                        end
+                        default: ;
+                    endcase
+                end
+            end
+        end
+    end
+
+    wire [7:0] all = pad[0] | pad[1] | pad[2] | pad[3] |
+                     pad[4] | pad[5] | pad[6] | pad[7];
+    assign joy = {|all[7:4], all[3], all[2], all[1], all[0]};
+
+    assign menu_button = (&meta[0]) | (&meta[1]) | (&meta[2]) | (&meta[3]) |
+                         (&meta[4]) | (&meta[5]) | (&meta[6]) | (&meta[7]);
+endmodule
+=== new tang20k/rtl/plls.v 57
+// SPDX-License-Identifier: GPL-3.0-only
+// 27 MHz -> 371.25 MHz (5 x the 74.25 MHz pixel clock): 27 * 55 / 4.
+// Settings as used for 720p on this board by loader/rtl/pll_hdmi.v.
+module pll_hdmi (
+    input  wire clkin,
+    output wire clkout,
+    output wire lock
+);
+    rPLL #(
+        .FCLKIN("27"),
+        .DYN_IDIV_SEL("false"),  .IDIV_SEL(3),
+        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(54),
+        .DYN_ODIV_SEL("false"),  .ODIV_SEL(2),
+        .DYN_DA_EN("false"),     .PSDA_SEL("0000"), .DUTYDA_SEL("1000"),
+        .DYN_SDIV_SEL(2),
+        .CLKFB_SEL("internal"),
+        .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"),
+        .CLKOUTD_SRC("CLKOUT"),  .CLKOUTD3_SRC("CLKOUT"),
+        .CLKOUT_FT_DIR(1'b1),    .CLKOUTP_FT_DIR(1'b1),
+        .CLKOUT_DLY_STEP(0),     .CLKOUTP_DLY_STEP(0),
+        .DEVICE("GW2AR-18C")
+    ) pll (
+        .CLKOUT(clkout), .LOCK(lock), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(),
+        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(clkin), .CLKFB(1'b0),
+        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
+        .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
+    );
+endmodule
+
+// The machine's clock: 27 MHz * 27 / 7 = 104.14 MHz, halved on CLKOUTD to
+// 52.07 MHz (the MiSTer core runs at 52 MHz: 0.14 % fast).
+module pll_sys (
+    input  wire clkin,
+    output wire clk_sys,
+    output wire lock
+);
+    wire clkout;
+    rPLL #(
+        .FCLKIN("27"),
+        .DYN_IDIV_SEL("false"),  .IDIV_SEL(6),
+        .DYN_FBDIV_SEL("false"), .FBDIV_SEL(26),
+        .DYN_ODIV_SEL("false"),  .ODIV_SEL(8),
+        .DYN_DA_EN("false"),     .PSDA_SEL("0000"), .DUTYDA_SEL("1000"),
+        .DYN_SDIV_SEL(2),
+        .CLKFB_SEL("internal"),
+        .CLKOUT_BYPASS("false"), .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"),
+        .CLKOUTD_SRC("CLKOUT"),  .CLKOUTD3_SRC("CLKOUT"),
+        .CLKOUT_FT_DIR(1'b1),    .CLKOUTP_FT_DIR(1'b1),
+        .CLKOUT_DLY_STEP(0),     .CLKOUTP_DLY_STEP(0),
+        .DEVICE("GW2AR-18C")
+    ) pll (
+        .CLKOUT(clkout), .LOCK(lock), .CLKOUTP(), .CLKOUTD(clk_sys), .CLKOUTD3(),
+        .RESET(1'b0), .RESET_P(1'b0), .CLKIN(clkin), .CLKFB(1'b0),
+        .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
+        .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
+    );
+endmodule
+=== new tang20k/rtl/sdram32.v 163
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Single word access to the 8 MB of 32 bit SDRAM inside the GW2AR-18, for the
+// picture buffers. Burst length 1, CAS latency 2, every access closes its row.
+//
+// The SDRAM clock is the inverse of clk, so commands and write data reach it
+// half a clock after they are launched, and read data is captured on the
+// falling edge of clk, two and a half clocks after the command left. That
+// timing is for clk around 52 MHz.
+module sdram32 #(
+    parameter integer CLK_HZ  = 52000000,
+    parameter integer INIT_US = 200
+) (
+    input  wire        clk,
+    input  wire        reset,
+
+    output wire        sd_clk,
+    output wire        sd_cke,
+    output wire        sd_cs_n,
+    output wire        sd_ras_n,
+    output wire        sd_cas_n,
+    output wire        sd_wen_n,
+    output reg  [10:0] sd_addr,
+    output reg  [1:0]  sd_ba,
+    output reg  [3:0]  sd_dqm,
+    inout  wire [31:0] sd_dq,
+
+    // one request at a time: hold `req` until `ack`
+    input  wire        req,
+    input  wire        we,
+    input  wire [18:0] addr,        // word address: row 11 bits, column 8 bits
+    input  wire [31:0] wdata,
+    output reg         ack,         // one clock: the request is taken
+    output reg  [31:0] rdata,
+    output reg         rvalid,      // one clock: rdata is the word read
+    output wire        ready
+);
+    //                            ras cas we
+    localparam [2:0] NOP       = 3'b111, ACTIVE  = 3'b011, READ    = 3'b101,
+                     WRITE     = 3'b100, PRECHG  = 3'b010, REFRESH = 3'b001,
+                     LOADMODE  = 3'b000;
+    localparam integer INIT_CLOCKS = (CLK_HZ / 1000000) * INIT_US;
+    // 4096 refreshes in 64 ms covers either row count of this part
+    localparam integer REFRESH_CLOCKS = (CLK_HZ / 1000000) * 15;
+
+    assign sd_clk = ~clk;
+    assign sd_cke = 1'b1;
+
+    reg [2:0] cmd;
+    assign sd_cs_n = 1'b0;
+    assign {sd_ras_n, sd_cas_n, sd_wen_n} = cmd;
+
+    reg        dq_oe;
+    reg [31:0] dq_out;
+    assign sd_dq = dq_oe ? dq_out : 32'bz;
+
+    reg [31:0] dq_in;
+    always @(negedge clk) dq_in <= sd_dq;
+
+    reg [15:0] init_cnt;
+    reg [9:0]  refresh_cnt;
+    reg        refresh_due;
+    reg [3:0]  step;
+    reg [4:0]  state;
+    localparam [4:0] S_WAIT = 0, S_PRE = 1, S_REF1 = 2, S_REF2 = 3, S_MODE = 4,
+                     S_IDLE = 5, S_ACCESS = 6, S_REFRESH = 7;
+    reg        is_write;
+    reg [7:0]  column;
+
+    assign ready = state == S_IDLE || state == S_ACCESS || state == S_REFRESH;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            state <= S_WAIT;
+            cmd <= NOP;
+            init_cnt <= 16'd0;
+            refresh_cnt <= 10'd0;
+            refresh_due <= 1'b0;
+            step <= 4'd0;
+            ack <= 1'b0;
+            rvalid <= 1'b0;
+            dq_oe <= 1'b0;
+            sd_dqm <= 4'b1111;
+            sd_addr <= 11'd0;
+            sd_ba <= 2'd0;
+            dq_out <= 32'd0;
+            rdata <= 32'd0;
+            is_write <= 1'b0;
+            column <= 8'd0;
+        end else begin
+            cmd <= NOP;
+            ack <= 1'b0;
+            rvalid <= 1'b0;
+            dq_oe <= 1'b0;
+
+            if (refresh_cnt == REFRESH_CLOCKS - 1) begin
+                refresh_cnt <= 10'd0;
+                refresh_due <= 1'b1;
+            end else
+                refresh_cnt <= refresh_cnt + 10'd1;
+
+            step <= step + 4'd1;
+            case (state)
+                S_WAIT: begin
+                    init_cnt <= init_cnt + 16'd1;
+                    if (init_cnt == INIT_CLOCKS) begin
+                        cmd <= PRECHG;
+                        sd_addr <= 11'b10000000000;     // all banks
+                        state <= S_PRE;
+                        step <= 4'd0;
+                    end
+                end
+                S_PRE: if (step == 4'd3) begin
+                    cmd <= REFRESH; state <= S_REF1; step <= 4'd0;
+                end
+                S_REF1: if (step == 4'd7) begin
+                    cmd <= REFRESH; state <= S_REF2; step <= 4'd0;
+                end
+                S_REF2: if (step == 4'd7) begin
+                    cmd <= LOADMODE;
+                    sd_addr <= 11'b000_0_010_0_000;     // CL 2, burst 1
+                    sd_ba <= 2'd0;
+                    state <= S_MODE; step <= 4'd0;
+                end
+                S_MODE: if (step == 4'd3) begin
+                    state <= S_IDLE; sd_dqm <= 4'b0000;
+                end
+                S_IDLE: begin
+                    step <= 4'd0;
+                    if (refresh_due) begin
+                        refresh_due <= 1'b0;
+                        cmd <= REFRESH;
+                        state <= S_REFRESH;
+                    end else if (req) begin
+                        ack <= 1'b1;
+                        cmd <= ACTIVE;
+                        sd_addr <= addr[18:8];
+                        sd_ba <= 2'd0;
+                        column <= addr[7:0];
+                        is_write <= we;
+                        dq_out <= wdata;
+                        state <= S_ACCESS;
+                    end
+                end
+                S_ACCESS: begin
+                    // clock 0 ACTIVE, 2 READ or WRITE with auto precharge
+                    if (step == 4'd1) begin
+                        cmd <= is_write ? WRITE : READ;
+                        sd_addr <= {1'b1, 2'b00, column};
+                        dq_oe <= is_write;
+                    end
+                    // the word is on dq_in from the falling edge in clock 5
+                    if (step == 4'd4 && !is_write) begin
+                        rdata <= dq_in;
+                        rvalid <= 1'b1;
+                    end
+                    if (step == 4'd6) state <= S_IDLE;
+                end
+                S_REFRESH: if (step == 4'd5) state <= S_IDLE;
+                default: state <= S_IDLE;
+            endcase
+        end
+    end
+endmodule
+=== new tang20k/rtl/serializer.sv 40
+// SPDX-License-Identifier: GPL-3.0-only
+// The 10:1 output stage for vendor/hdmi/hdmi.sv on the GW2AR, in place of the
+// library's serializer.sv (which only knows Xilinx and Altera parts). The
+// fourth channel is the pixel clock itself, as in loader/rtl/top.v.
+module serializer
+#(
+    parameter int NUM_CHANNELS = 3,
+    parameter real VIDEO_RATE = 74.25E6
+)
+(
+    input logic clk_pixel,
+    input logic clk_pixel_x5,
+    input logic reset,
+    input logic [9:0] tmds_internal [NUM_CHANNELS-1:0],
+    output logic [2:0] tmds,
+    output logic tmds_clock
+);
+    logic [9:0] sym [3:0];
+    assign sym[0] = tmds_internal[0];
+    assign sym[1] = tmds_internal[1];
+    assign sym[2] = tmds_internal[2];
+    assign sym[3] = 10'b0000011111;
+
+    logic [3:0] serial;
+    genvar i;
+    generate
+        for (i = 0; i < 4; i = i + 1) begin : ser
+            OSER10 oser (
+                .Q(serial[i]),
+                .D0(sym[i][0]), .D1(sym[i][1]), .D2(sym[i][2]), .D3(sym[i][3]),
+                .D4(sym[i][4]), .D5(sym[i][5]), .D6(sym[i][6]), .D7(sym[i][7]),
+                .D8(sym[i][8]), .D9(sym[i][9]),
+                .PCLK(clk_pixel), .FCLK(clk_pixel_x5), .RESET(reset)
+            );
+        end
+    endgenerate
+
+    assign tmds = serial[2:0];
+    assign tmds_clock = serial[3];
+endmodule
+=== new tang20k/rtl/sysctrl_zx81.v 183
+// SPDX-License-Identifier: GPL-3.0-only
+// System control target (SPI target 0) of the MiSTle companion protocol, with
+// this core's settings. Based on loader/rtl/sysctrl_loader.v (this project),
+// which follows MiSTeryNano's sysctrl.v and the Pico's sysctrl.c.
+//
+// Byte timing: a strobe delivers each byte after the target byte. The first has
+// data_in_start set and is the command. What is put in data_out on one strobe
+// is returned to the Pico during the following byte.
+//
+// The values are set by command 4 from the lists in config.xml; the reset
+// values here equal the defaults given there.
+module sysctrl_zx81 #(
+    parameter CONFIG_FILE = "config.hex"
+) (
+    input  wire       clk,
+    input  wire       reset,
+
+    input  wire       data_in_strobe,
+    input  wire       data_in_start,
+    input  wire [7:0] data_in,
+    output reg  [7:0] data_out,
+
+    output wire       int_out_n,      // to the Pico, low = something pending
+    input  wire [7:0] int_in,         // bit 3: SD card
+    output reg  [7:0] int_ack,
+
+    input  wire [1:0] buttons,        // reported to the Pico; bit 1 = menu
+    output reg  [1:0] leds,
+    output reg        config_read,    // the Pico has read the core's config
+
+    // settings
+    output reg  [1:0] cfg_reset,      // R: anything but 0 holds the machine
+    output reg        cfg_zx80,       // M
+    output reg        cfg_ntsc,       // V
+    output reg        cfg_hdmi50,     // H
+    output reg  [1:0] cfg_screen,     // S
+    output reg        cfg_inverse,    // I
+    output reg        cfg_border,     // B
+    output reg  [1:0] cfg_speed,      // T
+    output reg  [1:0] cfg_mem,        // G
+    output reg        cfg_lowram,     // L
+    output reg  [1:0] cfg_chr128,     // C
+    output reg        cfg_qs_off,     // Q
+    output reg        cfg_chroma,     // K
+    output reg  [1:0] cfg_joystick,   // J
+    output reg        cfg_ghosting,   // Y
+    output reg        cfg_autoload,   // A: 1 = on
+    output reg        cfg_mono,       // U: 1 = one speaker signal on both sides
+    output reg        reload_tape     // P: pulse when set to 1
+);
+    localparam CMD_STATUS = 8'd0, CMD_LEDS = 8'd1, CMD_BUTTONS = 8'd3,
+               CMD_SET = 8'd4, CMD_IRQ_CTRL = 8'd5, CMD_IRQ_SRC = 8'd6,
+               CMD_PORT = 8'd7, CMD_CONFIG = 8'd8;
+
+    // the XML the Pico reads to learn the core's name and menu, zero padded
+    reg [7:0] config_rom [0:4095];
+    initial $readmemh(CONFIG_FILE, config_rom);
+
+    reg [11:0] rom_addr;
+    reg [7:0]  rom_data;
+    always @(posedge clk) rom_data <= config_rom[rom_addr];
+
+    reg [7:0] command;
+    reg [7:0] id;
+    reg [3:0] state;
+    reg       coldboot;       // set until the Pico has seen this fresh core
+    reg       sys_int;
+    reg [1:0] buttons_seen;
+    reg       buttons_irq_enable;
+
+    assign int_out_n = !(int_in != 8'h00 || sys_int);
+
+    always @(posedge clk) begin
+        if (reset) begin
+            command <= 8'hff;
+            id <= 8'h00;
+            state <= 4'd0;
+            data_out <= 8'h00;
+            int_ack <= 8'h00;
+            leds <= 2'b00;
+            coldboot <= 1'b1;
+            sys_int <= 1'b1;      // announce the power-on
+            buttons_seen <= 2'b00;
+            buttons_irq_enable <= 1'b1;
+            config_read <= 1'b0;
+            rom_addr <= 12'd0;
+            cfg_reset <= 2'd1;    // held until the Companion releases it
+            cfg_zx80 <= 1'b0;
+            cfg_ntsc <= 1'b0;
+            cfg_hdmi50 <= 1'b0;
+            cfg_screen <= 2'd0;
+            cfg_inverse <= 1'b0;
+            cfg_border <= 1'b0;
+            cfg_speed <= 2'd0;
+            cfg_mem <= 2'd0;
+            cfg_lowram <= 1'b0;
+            cfg_chr128 <= 2'd0;
+            cfg_qs_off <= 1'b0;
+            cfg_chroma <= 1'b0;
+            cfg_joystick <= 2'd0;
+            cfg_ghosting <= 1'b0;
+            cfg_autoload <= 1'b1;
+            cfg_mono <= 1'b0;
+            reload_tape <= 1'b0;
+        end else begin
+            int_ack <= 8'h00;
+            reload_tape <= 1'b0;
+            if (int_ack[0]) sys_int <= 1'b0;
+
+            buttons_seen <= buttons;
+            if (buttons_irq_enable && buttons != buttons_seen) begin
+                sys_int <= 1'b1;
+                buttons_irq_enable <= 1'b0;   // until the Pico has read them
+            end
+
+            if (data_in_strobe) begin
+                if (data_in_start) begin
+                    command <= data_in;
+                    state <= 4'd0;
+                    rom_addr <= 12'd0;
+                    data_out <= 8'h00;
+                end else begin
+                    if (state != 4'd15) state <= state + 4'd1;
+                    data_out <= 8'h00;
+                    case (command)
+                        CMD_STATUS: begin
+                            // magic bytes, then core id 0 (generic core)
+                            if (state == 4'd0) data_out <= 8'h5c;
+                            if (state == 4'd1) data_out <= 8'h42;
+                        end
+                        CMD_LEDS:
+                            if (state == 4'd0) leds <= data_in[1:0];
+                        CMD_BUTTONS: begin
+                            data_out <= {6'd0, buttons};
+                            buttons_irq_enable <= 1'b1;
+                        end
+                        CMD_SET: begin
+                            if (state == 4'd0) id <= data_in;
+                            if (state == 4'd1)
+                                case (id)
+                                    "R": cfg_reset <= data_in[1:0];
+                                    "M": cfg_zx80 <= data_in[0];
+                                    "V": cfg_ntsc <= data_in[0];
+                                    "H": cfg_hdmi50 <= data_in[0];
+                                    "S": cfg_screen <= data_in[1:0];
+                                    "I": cfg_inverse <= data_in[0];
+                                    "B": cfg_border <= data_in[0];
+                                    "T": cfg_speed <= data_in[1:0];
+                                    "G": cfg_mem <= data_in[1:0];
+                                    "L": cfg_lowram <= data_in[0];
+                                    "C": cfg_chr128 <= data_in[1:0];
+                                    "Q": cfg_qs_off <= data_in[0];
+                                    "K": cfg_chroma <= data_in[0];
+                                    "J": cfg_joystick <= data_in[1:0];
+                                    "Y": cfg_ghosting <= data_in[0];
+                                    "A": cfg_autoload <= data_in[0];
+                                    "U": cfg_mono <= data_in[0];
+                                    "P": reload_tape <= data_in[0];
+                                    default: ;
+                                endcase
+                        end
+                        CMD_IRQ_CTRL: begin
+                            if (state == 4'd0) int_ack <= data_in;
+                            data_out <= {int_in[7:1], sys_int};
+                        end
+                        CMD_IRQ_SRC: begin
+                            // bit 0 cold boot, bit 2 the buttons changed
+                            data_out <= {5'd0, !buttons_irq_enable, 1'b0, coldboot};
+                            if (state == 4'd0) coldboot <= 1'b0;
+                        end
+                        CMD_PORT: ;                       // no serial ports
+                        CMD_CONFIG: begin
+                            data_out <= rom_data;
+                            rom_addr <= rom_addr + 12'd1;
+                            config_read <= 1'b1;
+                        end
+                        default: ;                        // ignored
+                    endcase
+                end
+            end
+        end
+    end
+endmodule
+=== new tang20k/rtl/zx81_top.sv 158
+// SPDX-License-Identifier: GPL-3.0-only
+// ZX81 on the Tang Nano 20K with a MiSTle FPGA Companion: pins, clocks and the
+// HDMI transmitter round zx_soc.v. Only this file, plls.v and serializer.sv
+// use Gowin primitives.
+module zx81_top (
+    input  wire        clk,            // 27 MHz crystal
+
+    // companion (Pico) SPI, the MiSTle "M0S" pins
+    input  wire        spi_csn,
+    input  wire        spi_sck,
+    input  wire        spi_mosi,
+    output wire        spi_miso,
+    output wire        spi_irqn,
+
+    output wire        sd_clk,
+    inout  wire        sd_cmd,
+    inout  wire [3:0]  sd_dat,
+
+    // the SDRAM inside the FPGA package; Gowin knows these names
+    output wire        O_sdram_clk,
+    output wire        O_sdram_cke,
+    output wire        O_sdram_cs_n,
+    output wire        O_sdram_cas_n,
+    output wire        O_sdram_ras_n,
+    output wire        O_sdram_wen_n,
+    inout  wire [31:0] IO_sdram_dq,
+    output wire [10:0] O_sdram_addr,
+    output wire [1:0]  O_sdram_ba,
+    output wire [3:0]  O_sdram_dqm,
+
+    output wire [5:0]  leds_n,
+
+    output wire        tmds_clk_p,
+    output wire        tmds_clk_n,
+    output wire [2:0]  tmds_d_p,
+    output wire [2:0]  tmds_d_n
+);
+    wire clk_x5, clk_pixel, clk_sys, lock_hdmi, lock_sys;
+    pll_hdmi pll0 (.clkin(clk), .clkout(clk_x5), .lock(lock_hdmi));
+    CLKDIV #(.DIV_MODE("5"), .GSREN("false")) clkdiv (
+        .CLKOUT(clk_pixel), .HCLKIN(clk_x5), .RESETN(lock_hdmi), .CALIB(1'b0)
+    );
+    pll_sys pll1 (.clkin(clk), .clk_sys(clk_sys), .lock(lock_sys));
+
+    // hold reset for about a millisecond after the PLLs lock
+    wire locked = lock_hdmi & lock_sys;
+    reg [16:0] por_count = 17'd0;
+    reg        reset = 1'b1;
+    always @(posedge clk_sys or negedge locked)
+        if (!locked) begin
+            por_count <= 17'd0;
+            reset <= 1'b1;
+        end else if (!por_count[16])
+            por_count <= por_count + 17'd1;
+        else
+            reset <= 1'b0;
+
+    // ---------------------------------------------------------- video, sound
+    wire        hdmi_50hz;
+    reg  [1:0]  preset_sync = 2'b11, rate_sync = 2'b00;
+    reg         rate50 = 1'b0;
+    reg  [4:0]  rate_hold = 5'd0;
+    reg         pixel_reset = 1'b1;
+    always @(posedge clk_pixel) begin
+        preset_sync <= {preset_sync[0], reset};
+        rate_sync <= {rate_sync[0], hdmi_50hz};
+        // a change of rate restarts the transmitter
+        if (preset_sync[1]) begin
+            rate_hold <= 5'd31;
+            rate50 <= 1'b0;
+        end else if (rate_sync[1] != rate50) begin
+            rate50 <= rate_sync[1];
+            rate_hold <= 5'd31;
+        end else if (rate_hold != 5'd0)
+            rate_hold <= rate_hold - 5'd1;
+        pixel_reset <= preset_sync[1] || rate_hold != 5'd0;
+    end
+
+    // 48 kHz from the pixel clock
+    reg [26:0] audio_phase = 27'd0;
+    reg        audio_toggle = 1'b0;
+    // a net of its own, kept so that zx81.sdc can name the clock
+    wire       clk_audio /* synthesis syn_keep=1 */;
+    assign clk_audio = audio_toggle;
+    always @(posedge clk_pixel)
+        if (audio_phase >= 27'd74250000 - 27'd96000) begin
+            audio_phase <= audio_phase - (27'd74250000 - 27'd96000);
+            audio_toggle <= !audio_toggle;
+        end else
+            audio_phase <= audio_phase + 27'd96000;
+
+    wire [10:0] cx, frame_width;
+    wire [9:0]  cy, frame_height;
+    wire [23:0] rgb;
+    wire [15:0] audio_left, audio_right;
+    wire [15:0] audio_word [1:0];
+    assign audio_word[0] = audio_left;
+    assign audio_word[1] = audio_right;
+
+    wire [2:0] tmds;
+    wire       tmds_clock;
+
+    hdmi #(
+        .VIDEO_ID_CODE(4), .VIDEO_REFRESH_RATE(60.0),
+        .AUDIO_RATE(48000), .AUDIO_BIT_WIDTH(16),
+        .VENDOR_NAME({"MiSTle", 16'd0}),
+        .PRODUCT_DESCRIPTION({"ZX81", 96'd0})
+    ) hdmi_i (
+        .clk_pixel_x5(clk_x5), .clk_pixel(clk_pixel), .clk_audio(clk_audio),
+        .reset(pixel_reset), .rate50(rate50), .rgb(rgb),
+        .audio_sample_word(audio_word),
+        .tmds(tmds), .tmds_clock(tmds_clock),
+        .cx(cx), .cy(cy),
+        .frame_width(frame_width), .frame_height(frame_height),
+        .screen_width(), .screen_height()
+    );
+
+    ELVDS_OBUF obuf_clk (.I(tmds_clock), .O(tmds_clk_p),  .OB(tmds_clk_n));
+    ELVDS_OBUF obuf_0   (.I(tmds[0]),    .O(tmds_d_p[0]), .OB(tmds_d_n[0]));
+    ELVDS_OBUF obuf_1   (.I(tmds[1]),    .O(tmds_d_p[1]), .OB(tmds_d_n[1]));
+    ELVDS_OBUF obuf_2   (.I(tmds[2]),    .O(tmds_d_p[2]), .OB(tmds_d_n[2]));
+
+    // The SDRAM's clock is the inverse of the machine's (see sdram32.v). It
+    // leaves through the pin's own double data rate register: an inverter in
+    // the logic would also become the clock of the capture registers, outside
+    // the timing analysis.
+    ODDR sdram_clock (
+        .Q0(O_sdram_clk), .Q1(), .D0(1'b0), .D1(1'b1), .TX(1'b0), .CLK(clk_sys)
+    );
+
+    // ---------------------------------------------------------- the core
+    wire [5:0] leds;
+    assign leds_n = ~leds;
+
+    // Gowin looks for memory files from the folder of the source that reads
+    // them (rtl/); the simulations, run from zx81/, use zx_soc.v's defaults
+    zx_soc #(
+        .CLK_HZ(52071428),
+        .ROM_FILE("../gen/zx8x.hex"),
+        .CONFIG_FILE("../gen/config.hex")
+    ) soc (
+        .clk(clk_sys), .reset(reset),
+        .spi_csn(spi_csn), .spi_sck(spi_sck), .spi_mosi(spi_mosi),
+        .spi_miso(spi_miso), .spi_irqn(spi_irqn),
+        .sd_clk(sd_clk), .sd_cmd(sd_cmd), .sd_dat(sd_dat),
+        .sdram_clk(), .sdram_cke(O_sdram_cke),
+        .sdram_cs_n(O_sdram_cs_n), .sdram_ras_n(O_sdram_ras_n),
+        .sdram_cas_n(O_sdram_cas_n), .sdram_wen_n(O_sdram_wen_n),
+        .sdram_addr(O_sdram_addr), .sdram_ba(O_sdram_ba),
+        .sdram_dqm(O_sdram_dqm), .sdram_dq(IO_sdram_dq),
+        .pclk(clk_pixel), .cx(cx), .cy(cy),
+        .frame_width(frame_width), .frame_height(frame_height),
+        .rgb(rgb), .hdmi_50hz(hdmi_50hz),
+        .clk_audio(clk_audio),
+        .audio_left(audio_left), .audio_right(audio_right),
+        .leds(leds)
+    );
+endmodule
+=== new tang20k/rtl/zx_autoload.v 175
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The automatic LOAD. When the Companion mounts a tape file, the machine is
+// restarted, and once BASIC is waiting for a key this types
+//
+//     ZX81:  LOAD ""      (J, Shift+P, Shift+P, NEWLINE)
+//     ZX80:  LOAD         (W, NEWLINE)
+//
+// as a user would. The ROM's LOAD routine then fetches the file (zx_machine.sv).
+//
+// "Waiting for a key" is seen from the processor: opcode fetches at an address
+// in the ROM's keyboard wait loop.
+module zx_autoload #(
+    parameter integer CLK_HZ        = 52000000,
+    parameter [15:0]  READY_ZX81    = 16'h04CF,  // BIT 0,(HL): the wait for a key
+    parameter [15:0]  READY_ZX80    = 16'h013C,
+    parameter integer RESET_MS      = 40,
+    parameter integer SETTLE_MS     = 250,       // after the first ready fetch
+    parameter integer TIMEOUT_MS    = 8000,      // type anyway
+    parameter integer PRESS_MS      = 120,
+    parameter integer GAP_MS        = 120
+) (
+    input  wire        clk,
+    input  wire        reset,           // power-on reset
+
+    input  wire        enable,          // menu: automatic LOAD on
+    input  wire        tape_new,        // pulse: a tape file was mounted
+    input  wire        tape_present,
+    input  wire        reload,          // pulse: menu "Load tape again"
+    input  wire        user_reset,      // menu reset, F11: holds the machine
+    input  wire        busy_reset,      // any other reset of the machine
+
+    input  wire        m1_fetch,
+    input  wire [15:0] addr,
+    input  wire        zx81,
+
+    output reg         reset_req,       // restart the machine
+    output reg  [39:0] keys,            // matrix, bit = row*5 + column
+    output reg         typing,          // `keys` owns the keyboard
+    output wire        active
+);
+    localparam integer MS = CLK_HZ / 1000;
+
+    localparam [2:0] IDLE = 3'd0, PENDING = 3'd1, RESETTING = 3'd2,
+                     BOOT = 3'd3, SETTLE = 3'd4, PRESS = 3'd5, GAP = 3'd6;
+    reg [2:0]  state;
+    reg [31:0] cycles;      // clocks within the present millisecond
+    reg [13:0] ms;          // milliseconds in the present state
+    reg [2:0]  step;
+
+    assign active = state != IDLE;
+
+    function [39:0] k(input [2:0] row, input [2:0] col);
+        k = 40'd1 << ({3'd0, row} * 6'd5 + {3'd0, col});
+    endfunction
+
+    wire [39:0] SHIFT = k(0, 0);
+    reg  [39:0] seq_key;
+    reg         seq_last;
+    always @* begin
+        seq_key = 40'd0;
+        seq_last = 1'b0;
+        if (zx81) begin
+            case (step)
+                3'd0: seq_key = k(6, 3);                          // J: LOAD
+                3'd1: seq_key = SHIFT | k(5, 0);                  // "
+                3'd2: seq_key = SHIFT | k(5, 0);                  // "
+                default: begin seq_key = k(6, 0); seq_last = 1'b1; end
+            endcase
+        end else begin
+            case (step)
+                3'd0: seq_key = k(2, 1);                          // W: LOAD
+                default: begin seq_key = k(6, 0); seq_last = 1'b1; end
+            endcase
+        end
+    end
+
+    wire ready_fetch = m1_fetch && addr == (zx81 ? READY_ZX81 : READY_ZX80);
+
+    reg user_reset_d;
+    wire start = (tape_new && enable) || (reload && tape_present);
+
+    always @(posedge clk) begin
+        if (reset) begin
+            state <= IDLE;
+            reset_req <= 1'b0;
+            keys <= 40'd0;
+            typing <= 1'b0;
+            cycles <= 32'd0;
+            ms <= 14'd0;
+            step <= 3'd0;
+            user_reset_d <= 1'b1;
+        end else begin
+            user_reset_d <= user_reset;
+            if (cycles == MS - 1) begin
+                cycles <= 32'd0;
+                if (!(&ms)) ms <= ms + 14'd1;
+            end else
+                cycles <= cycles + 32'd1;
+
+            if (start) begin
+                state <= PENDING;
+                reset_req <= 1'b0;
+                keys <= 40'd0;
+                typing <= 1'b0;
+            end else if (!tape_present && state != IDLE) begin
+                state <= IDLE;                      // ejected
+                reset_req <= 1'b0;
+                keys <= 40'd0;
+                typing <= 1'b0;
+            end else if (user_reset && !user_reset_d && state != PENDING) begin
+                state <= IDLE;                      // the user wants BASIC
+                reset_req <= 1'b0;
+                keys <= 40'd0;
+                typing <= 1'b0;
+            end else case (state)
+                IDLE: ;
+                // wait until nothing else holds the machine
+                PENDING:
+                    if (!user_reset) begin
+                        state <= RESETTING;
+                        reset_req <= 1'b1;
+                        cycles <= 32'd0;
+                        ms <= 14'd0;
+                    end
+                RESETTING:
+                    if (ms >= RESET_MS) begin
+                        state <= BOOT;
+                        reset_req <= 1'b0;
+                        cycles <= 32'd0;
+                        ms <= 14'd0;
+                    end
+                BOOT:
+                    // another reset (settings changed) starts the wait again
+                    if (busy_reset && ms > 1) begin
+                        cycles <= 32'd0;
+                        ms <= 14'd2;
+                    end else if (ready_fetch || ms >= TIMEOUT_MS) begin
+                        state <= SETTLE;
+                        cycles <= 32'd0;
+                        ms <= 14'd0;
+                    end
+                SETTLE:
+                    if (ms >= SETTLE_MS) begin
+                        state <= PRESS;
+                        typing <= 1'b1;
+                        step <= 3'd0;
+                        cycles <= 32'd0;
+                        ms <= 14'd0;
+                    end
+                PRESS: begin
+                    keys <= seq_key;
+                    if (ms >= PRESS_MS) begin
+                        keys <= 40'd0;
+                        state <= GAP;
+                        cycles <= 32'd0;
+                        ms <= 14'd0;
+                    end
+                end
+                GAP:
+                    if (ms >= GAP_MS) begin
+                        cycles <= 32'd0;
+                        ms <= 14'd0;
+                        if (seq_last) begin
+                            state <= IDLE;
+                            typing <= 1'b0;
+                        end else begin
+                            step <= step + 3'd1;
+                            state <= PRESS;
+                        end
+                    end
+                default: state <= IDLE;
+            endcase
+        end
+    end
+endmodule
+=== new tang20k/rtl/zx_files.v 203
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The files the Companion mounts, and their way into the machine.
+//
+//   slot 0  tape      .p (ZX81) or .o (ZX80)   read when LOAD reaches the tape
+//   slot 1  colours   .col (CHROMA81)          read just before the tape
+//   slot 2  chars     .chr (QS character board) read just before the tape
+//   slot 3  ROM       replaces the built in ROM, read at once
+//
+// All reading is done by porting/rtl/companion_rom_loader.v (one sector at a
+// time, flow controlled, copes with a mount in mid transfer); this module says
+// which file it is to read.
+module zx_files #(
+    parameter integer SETTLE_BITS = 16
+) (
+    input  wire        clk,
+    input  wire        reset,           // power-on reset only
+
+    // sd_card.v
+    input  wire [7:0]  image_mounted,
+    input  wire [63:0] image_size,
+    output wire [7:0]  sd_rstart,
+    output wire [31:0] sd_rsector,
+    input  wire        sd_rbusy,
+    input  wire        sd_rdone,
+    input  wire        sd_outen,
+    input  wire [8:0]  sd_outaddr,
+    input  wire [7:0]  sd_outbyte,
+
+    // the machine
+    input  wire        machine_reset,
+    input  wire        tape_start,      // pulse: LOAD wants the tape
+    input  wire        chroma,          // CHROMA81 fitted
+    output wire        tape_present,
+    output reg         tape_new,        // pulse: a tape file was mounted
+    output reg         tape_done,       // pulse: all of it has been delivered
+    output wire        file_wr,
+    output reg  [1:0]  file_target,
+    output wire [15:0] file_addr,
+    output wire [7:0]  file_data,
+    output wire        rom_busy,        // hold the machine in reset
+    output wire        busy
+);
+    localparam [1:0] TG_TAPE = 2'd0, TG_COL = 2'd1, TG_CHR = 2'd2, TG_ROM = 2'd3;
+    // largest files taken: a tape must fit between 4000h and FFFFh
+    localparam [31:0] MAX_TAPE = 32'd49143, MAX_COL = 32'd65536,
+                      MAX_CHR  = 32'd65536, MAX_ROM = 32'd16384;
+
+    reg [16:0] size [0:3];
+    reg [3:0]  present;
+
+    wire [31:0] new_size = image_size[31:0];
+    wire        huge = image_size[63:32] != 32'd0;
+
+    function fits(input [1:0] slot, input [31:0] n);
+        case (slot)
+            2'd0: fits = n != 0 && n <= MAX_TAPE;
+            2'd1: fits = n != 0 && n <= MAX_COL;
+            2'd2: fits = n != 0 && n <= MAX_CHR;
+            default: fits = n != 0 && n <= MAX_ROM;
+        endcase
+    endfunction
+
+    assign tape_present = present[0];
+
+    // -----------------------------------------------------------------
+    localparam [1:0] IDLE = 2'd0, START = 2'd1, RUN = 2'd2;
+    reg [1:0] state;
+    reg [1:0] slot;             // the file being read
+    reg       rom_pending;
+    reg       tape_pending;     // a tape load is wanted or running
+    reg       col_wanted, chr_wanted;
+    reg       go;               // pulse into the loader
+
+    wire        loading, loaded, loader_valid, loader_start;
+    wire [31:0] loader_size;
+    wire        loader_rstart;
+    wire [7:0]  loader_data;
+
+    assign busy = state != IDLE;
+    assign rom_busy = rom_pending || (state != IDLE && slot == 2'd3);
+
+    companion_rom_loader #(
+        .MAX_BYTES(32'd131072), .SETTLE_BITS(SETTLE_BITS), .TAIL_CLOCKS(8'd8)
+    ) loader (
+        .clk(clk), .reset(reset),
+        .mounted(go), .image_size({47'd0, size[slot]}),
+        .sd_rstart(loader_rstart), .sd_rsector(sd_rsector),
+        .sd_rbusy(sd_rbusy), .sd_rdone(sd_rdone), .sd_outen(sd_outen),
+        .sd_outaddr(sd_outaddr), .sd_outbyte(sd_outbyte), .sd_active(),
+        .loading(loading), .loaded(loaded), .start(loader_start),
+        .size(loader_size), .rejected(),
+        .data(loader_data), .valid(loader_valid), .ready(1'b1)
+    );
+
+    assign sd_rstart = (state == RUN && loader_rstart) ? (8'd1 << slot) : 8'd0;
+
+    // the byte's place in the file
+    reg [16:0] offset;
+    always @(posedge clk) begin
+        if (reset || go || loader_start) offset <= 17'd0;
+        else if (loader_valid) offset <= offset + 17'd1;
+    end
+    // every clock with `valid` takes one byte, since ready is always high
+    assign file_wr = state == RUN && loader_valid && !offset[16];
+    assign file_addr = offset[15:0];
+    assign file_data = loader_data;
+
+    integer i;
+    always @(posedge clk) begin
+        if (reset) begin
+            state <= IDLE;
+            slot <= 2'd0;
+            present <= 4'd0;
+            for (i = 0; i < 4; i = i + 1) size[i] <= 17'd0;
+            rom_pending <= 1'b0;
+            tape_pending <= 1'b0;
+            col_wanted <= 1'b0;
+            chr_wanted <= 1'b0;
+            go <= 1'b0;
+            tape_new <= 1'b0;
+            tape_done <= 1'b0;
+            file_target <= TG_TAPE;
+        end else begin
+            go <= 1'b0;
+            tape_new <= 1'b0;
+            tape_done <= 1'b0;
+
+            if (tape_start) begin
+                tape_pending <= 1'b1;
+                col_wanted <= present[1] && chroma;
+                chr_wanted <= present[2];
+            end
+
+            case (state)
+                IDLE:
+                    if (rom_pending) begin
+                        rom_pending <= 1'b0;
+                        slot <= 2'd3;
+                        file_target <= TG_ROM;
+                        state <= START;
+                    end else if (tape_pending && !tape_start) begin
+                        if (col_wanted && present[1]) begin
+                            slot <= 2'd1;
+                            file_target <= TG_COL;
+                            state <= START;
+                        end else if (chr_wanted && present[2]) begin
+                            slot <= 2'd2;
+                            file_target <= TG_CHR;
+                            state <= START;
+                        end else if (present[0]) begin
+                            slot <= 2'd0;
+                            file_target <= TG_TAPE;
+                            state <= START;
+                        end
+                    end
+                START: begin
+                    go <= 1'b1;
+                    state <= RUN;
+                end
+                RUN:
+                    // `loading` rises the clock after `go`
+                    if (!go && !loading && loaded) begin
+                        state <= IDLE;
+                        case (slot)
+                            2'd0: begin tape_pending <= 1'b0; tape_done <= 1'b1; end
+                            2'd1: col_wanted <= 1'b0;
+                            2'd2: chr_wanted <= 1'b0;
+                            default: ;
+                        endcase
+                    end
+                default: state <= IDLE;
+            endcase
+
+            // a reset machine has given up its tape load
+            if (machine_reset && !tape_start) begin
+                tape_pending <= 1'b0;
+                if (state != IDLE && slot != 2'd3) begin
+                    state <= IDLE;
+                    go <= 1'b0;
+                end
+            end
+
+            // mounts and ejects (these win over everything above)
+            for (i = 0; i < 4; i = i + 1)
+                if (image_mounted[i]) begin
+                    if (!huge && fits(i[1:0], new_size)) begin
+                        present[i] <= 1'b1;
+                        size[i] <= new_size[16:0];
+                    end else begin
+                        present[i] <= 1'b0;
+                        size[i] <= 17'd0;
+                    end
+                    // the file being read changed under us: start again
+                    if (state != IDLE && slot == i[1:0]) begin
+                        state <= IDLE;
+                        go <= 1'b0;
+                    end
+                end
+            if (image_mounted[0] && !huge && fits(2'd0, new_size)) tape_new <= 1'b1;
+            if (image_mounted[3] && !huge && fits(2'd3, new_size)) rom_pending <= 1'b1;
+        end
+    end
+endmodule
+=== new tang20k/rtl/zx_framebuffer.v 199
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The ZX81 picture on its way to the screen. The machine's frames have a
+// length of their own (the program decides it), HDMI has a fixed one, so each
+// frame is stored in SDRAM and shown from there. Three buffers: one being
+// written, one being shown, one spare, so a picture is never torn.
+//
+// A line is 328 pixels of 4 bits {i,g,r,b}: 41 words, pixel 0 in bits 3:0.
+// Word address {buffer, line, word} = 2 + 9 + 6 bits.
+//
+// The reader fetches one line into a two line buffer when the pixel side asks
+// for it, with a toggle; the asking side is in the other clock domain and
+// leaves its line number and flag unchanged until the next request.
+module zx_framebuffer (
+    input  wire        clk,             // machine and SDRAM clock
+    input  wire        reset,
+
+    // from the machine
+    input  wire        ce_pix,
+    input  wire [3:0]  irgb,
+    input  wire        hblank,
+    input  wire        vblank,
+
+    // from the pixel side (other clock)
+    input  wire        req_toggle,
+    input  wire [8:0]  req_line,
+    input  wire        req_new_frame,
+
+    // line buffer write
+    output reg         line_we,
+    output reg  [6:0]  line_waddr,      // {line parity, word}
+    output reg  [31:0] line_wdata,
+
+    // sdram32.v
+    output wire        mem_req,
+    output wire        mem_we,
+    output wire [18:0] mem_addr,
+    output wire [31:0] mem_wdata,
+    input  wire        mem_ack,
+    input  wire [31:0] mem_rdata,
+    input  wire        mem_rvalid,
+    input  wire        mem_ready,
+
+    output reg         frame_done,      // one clock: a picture has been stored
+    output reg  [9:0]  frame_lines,     // its number of lines
+    output reg         overrun          // sticky: a word was lost
+);
+    localparam [8:0] WIDTH = 9'd328;
+    localparam [9:0] MAX_LINES = 10'd320;
+    localparam [9:0] MIN_LINES = 10'd100;
+
+    reg [2:0] toggle_sync;
+    always @(posedge clk) toggle_sync <= {toggle_sync[1:0], req_toggle};
+    wire request = toggle_sync[2] != toggle_sync[1];
+    reg  have_frame;
+    // the pixel side starts a new picture: show the newest one
+    wire take_new = request && req_new_frame && have_frame;
+    reg  last_we;                 // what was on offer when the memory looked
+
+    // ------------------------------------------------------------ writer
+    reg [8:0]  x;
+    reg [9:0]  y;
+    reg        hb_old, vb_old;
+    reg [27:0] shift;
+    reg        wr_pending;
+    reg [16:0] wr_addr;
+    reg [31:0] wr_data;
+
+    reg [1:0]  wbuf, last_buf, disp_buf;
+    reg [9:0]  height [0:2];
+
+    function [1:0] spare(input [1:0] a, input [1:0] b);
+        spare = (a != 2'd0 && b != 2'd0) ? 2'd0 :
+                (a != 2'd1 && b != 2'd1) ? 2'd1 : 2'd2;
+    endfunction
+
+    wire visible = !hblank && !vblank && x < WIDTH && y < MAX_LINES;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            x <= 9'd0;
+            y <= 10'd0;
+            hb_old <= 1'b1;
+            vb_old <= 1'b1;
+            wr_pending <= 1'b0;
+            wbuf <= 2'd1;
+            last_buf <= 2'd0;
+            have_frame <= 1'b0;
+            frame_done <= 1'b0;
+            frame_lines <= 10'd0;
+            overrun <= 1'b0;
+            shift <= 28'd0;
+            wr_addr <= 17'd0;
+            wr_data <= 32'd0;
+        end else begin
+            frame_done <= 1'b0;
+            if (mem_ack && last_we) wr_pending <= 1'b0;
+
+            if (ce_pix) begin
+                hb_old <= hblank;
+                vb_old <= vblank;
+
+                if (hblank) x <= 9'd0;
+                else if (!(&x)) x <= x + 9'd1;
+
+                if (visible) begin
+                    shift <= {irgb, shift[27:4]};
+                    if (x[2:0] == 3'd7) begin
+                        if (wr_pending && !(mem_ack && last_we)) overrun <= 1'b1;
+                        wr_pending <= mem_ready;
+                        wr_addr <= {wbuf, y[8:0], x[8:3]};
+                        wr_data <= {irgb, shift};
+                    end
+                end
+
+                // a line ends
+                if (hblank && !hb_old && !vblank && !(&y)) y <= y + 10'd1;
+
+                // a picture ends
+                if (vblank && !vb_old) begin
+                    if (y >= MIN_LINES) begin
+                        height[wbuf] <= y > MAX_LINES ? MAX_LINES : y;
+                        frame_lines <= y > MAX_LINES ? MAX_LINES : y;
+                        frame_done <= 1'b1;
+                        last_buf <= wbuf;
+                        have_frame <= 1'b1;
+                        wbuf <= spare(wbuf, take_new ? last_buf : disp_buf);
+                    end
+                end
+                if (vblank) y <= 10'd0;
+            end
+        end
+    end
+
+    // ------------------------------------------------------------ reader
+    localparam [1:0] R_IDLE = 2'd0, R_ASK = 2'd1, R_WAIT = 2'd2, R_BLANK = 2'd3;
+    reg [1:0] rstate;
+    reg [8:0] rline;
+    reg [5:0] rword;
+    reg       disp_valid;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            rstate <= R_IDLE;
+            disp_buf <= 2'd0;
+            disp_valid <= 1'b0;
+            line_we <= 1'b0;
+            line_waddr <= 7'd0;
+            line_wdata <= 32'd0;
+            rline <= 9'd0;
+            rword <= 6'd0;
+        end else begin
+            line_we <= 1'b0;
+            if (take_new) begin
+                disp_buf <= last_buf;
+                disp_valid <= 1'b1;
+            end
+
+            if (request) begin
+                rline <= req_line;
+                rword <= 6'd0;
+                // decided one clock later, when disp_buf is settled
+                rstate <= R_BLANK;
+            end else case (rstate)
+                R_BLANK:
+                    if (rword == 6'd0 && disp_valid &&
+                        {1'b0, rline} < height[disp_buf])
+                        rstate <= R_ASK;
+                    else begin                    // nothing there: black
+                        line_we <= 1'b1;
+                        line_waddr <= {rline[0], rword};
+                        line_wdata <= 32'd0;
+                        rword <= rword + 6'd1;
+                        if (rword == 6'd40) rstate <= R_IDLE;
+                    end
+                R_ASK:
+                    if (mem_ack && !last_we) rstate <= R_WAIT;
+                R_WAIT:
+                    if (mem_rvalid) begin
+                        line_we <= 1'b1;
+                        line_waddr <= {rline[0], rword};
+                        line_wdata <= mem_rdata;
+                        rword <= rword + 6'd1;
+                        rstate <= rword == 6'd40 ? R_IDLE : R_ASK;
+                    end
+                default: ;
+            endcase
+        end
+    end
+
+    // ------------------------------------------------------------ one port
+    // writes first: they cannot wait long, a line fetch can
+    always @(posedge clk) last_we <= mem_we;
+
+    assign mem_we = wr_pending;
+    assign mem_req = (wr_pending && !(mem_ack && last_we)) ||
+                     (rstate == R_ASK && !wr_pending && !(mem_ack && !last_we));
+    assign mem_addr = {2'b00, wr_pending ? wr_addr : {disp_buf, rline, rword}};
+    assign mem_wdata = wr_data;
+endmodule
+=== new tang20k/rtl/zx_keyboard.v 270
+// SPDX-License-Identifier: GPL-2.0-or-later
+// USB keyboard (HID usage codes from the FPGA Companion) to the ZX81's key
+// matrix. Written for this project; the MiSTer keyboard.sv is not used (it is
+// a PS/2 module under a non-commercial licence). Only the ghosting equation
+// follows its idea.
+//
+// The ZX81 matrix, row = address line A8..A15, column = data bit D0..D4:
+//
+//   row  D0       D1  D2  D3  D4
+//    0   SHIFT    Z   X   C   V
+//    1   A        S   D   F   G
+//    2   Q        W   E   R   T
+//    3   1        2   3   4   5
+//    4   0        9   8   7   6
+//    5   P        O   I   U   Y
+//    6   NEWLINE  L   K   J   H
+//    7   SPACE    .   M   N   B
+//
+// Letters, digits, space, full stop, Enter and Shift are the keys in their
+// places, so every shifted ZX81 key is typed as on the real machine (Shift+P
+// is the quote mark). Keys the ZX81 does not have are typed as the symbol or
+// function they carry on a PC keyboard, by pressing the ZX81 combination:
+//
+//   ,  <        shift+.    shift+N
+//   .  >        .          shift+M
+//   /  ?        shift+V    shift+C
+//   ;  :        shift+X    shift+Z
+//   -           shift+J    (minus)
+//   =  +        shift+L    shift+K
+//   '  "  @     shift+P    (double quote)
+//   [  ]        shift+I    shift+O     ( and )
+//   \  #        shift+B    (times)
+//   non-US \    shift+H    (power, **)
+//   `           shift+SPACE (pound)
+//   Backspace, Delete        shift+0   RUBOUT
+//   cursor keys              shift+5 6 7 8
+//   Home                     shift+1   EDIT
+//   Tab                      shift+9   GRAPHICS
+//   Alt                      shift+NEWLINE  FUNCTION
+//   Escape                   SPACE     BREAK
+//   Ctrl                     SHIFT
+//   keypad                   digits, + - * / . and Enter
+//
+// F1 switches the QS character board, Alt+F11 resets (as the MiSTer core).
+module zx_keyboard (
+    input  wire       clk,
+    input  wire       reset,        // power-on reset, not the machine's
+
+    input  wire       key_strobe,
+    input  wire [7:0] key_code,     // HID usage; modifiers are 68h..6Fh
+    input  wire       key_down,
+
+    input  wire [39:0] extra,       // keys pressed by the automatic LOAD,
+    input  wire        extra_only,  // which owns the keyboard while set
+
+    input  wire       ghosting,
+    input  wire [15:0] addr,
+    output wire [4:0] key_data,     // active low
+
+    output reg        f1_pulse,
+    output reg        reset_combo   // Alt+F11 held
+);
+    // held keys, by code 00h..6Fh, and the Shift state when each was pressed
+    reg [111:0] held;
+    reg [111:0] shifted;
+
+    wire shift_now = held[8'h69] | held[8'h6D] | held[8'h68] | held[8'h6C];
+    wire alt_now = held[8'h6A] | held[8'h6E];
+
+    wire known = key_code < 8'h70;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            held <= 112'd0;
+            shifted <= 112'd0;
+            f1_pulse <= 1'b0;
+        end else begin
+            f1_pulse <= 1'b0;
+            if (key_strobe && known) begin
+                held[key_code[6:0]] <= key_down;
+                if (key_down) begin
+                    if (!held[key_code[6:0]])
+                        shifted[key_code[6:0]] <=
+                            held[8'h69] | held[8'h6D];     // Shift only
+                    if (key_code == 8'h3A && !held[8'h3A]) f1_pulse <= 1'b1;
+                end
+            end
+        end
+    end
+
+    always @(posedge clk) reset_combo <= !reset && alt_now && held[8'h44];
+
+    // -----------------------------------------------------------------
+    // The matrix is rebuilt after every key event, one code per clock (2 us).
+    localparam [1:0] AS_IS = 2'd0,    // leaves Shift alone
+                     NEEDS = 2'd1,    // presses Shift
+                     BARS  = 2'd2;    // releases Shift
+
+    function [5:0] pos(input [2:0] row, input [2:0] col);
+        pos = {row, col};
+    endfunction
+
+    reg [6:0] scan;
+    reg       m_valid;
+    reg [5:0] m_key;
+    reg [1:0] m_shift;
+    wire      sv = shifted[scan];
+
+    always @* begin
+        m_valid = 1'b1;
+        m_shift = AS_IS;
+        m_key = 6'd0;
+        case (scan)
+            // letters
+            7'h04: m_key = pos(1,0);   // A
+            7'h05: m_key = pos(7,4);   // B
+            7'h06: m_key = pos(0,3);   // C
+            7'h07: m_key = pos(1,2);   // D
+            7'h08: m_key = pos(2,2);   // E
+            7'h09: m_key = pos(1,3);   // F
+            7'h0A: m_key = pos(1,4);   // G
+            7'h0B: m_key = pos(6,4);   // H
+            7'h0C: m_key = pos(5,2);   // I
+            7'h0D: m_key = pos(6,3);   // J
+            7'h0E: m_key = pos(6,2);   // K
+            7'h0F: m_key = pos(6,1);   // L
+            7'h10: m_key = pos(7,2);   // M
+            7'h11: m_key = pos(7,3);   // N
+            7'h12: m_key = pos(5,1);   // O
+            7'h13: m_key = pos(5,0);   // P
+            7'h14: m_key = pos(2,0);   // Q
+            7'h15: m_key = pos(2,3);   // R
+            7'h16: m_key = pos(1,1);   // S
+            7'h17: m_key = pos(2,4);   // T
+            7'h18: m_key = pos(5,3);   // U
+            7'h19: m_key = pos(0,4);   // V
+            7'h1A: m_key = pos(2,1);   // W
+            7'h1B: m_key = pos(0,2);   // X
+            7'h1C: m_key = pos(5,4);   // Y
+            7'h1D: m_key = pos(0,1);   // Z
+            // digits, top row and keypad
+            7'h1E, 7'h59: m_key = pos(3,0);
+            7'h1F, 7'h5A: m_key = pos(3,1);
+            7'h20, 7'h5B: m_key = pos(3,2);
+            7'h21, 7'h5C: m_key = pos(3,3);
+            7'h22, 7'h5D: m_key = pos(3,4);
+            7'h23, 7'h5E: m_key = pos(4,4);
+            7'h24, 7'h5F: m_key = pos(4,3);
+            7'h25, 7'h60: m_key = pos(4,2);
+            7'h26, 7'h61: m_key = pos(4,1);
+            7'h27, 7'h62: m_key = pos(4,0);
+            7'h28, 7'h58: m_key = pos(6,0);                          // NEWLINE
+            7'h29: m_key = pos(7,0);                                 // Esc: BREAK
+            7'h2C: m_key = pos(7,0);                                 // SPACE
+            7'h2A, 7'h4C: begin m_key = pos(4,0); m_shift = NEEDS; end // RUBOUT
+            7'h2B: begin m_key = pos(4,1); m_shift = NEEDS; end      // GRAPHICS
+            7'h4A: begin m_key = pos(3,0); m_shift = NEEDS; end      // EDIT
+            7'h50: begin m_key = pos(3,4); m_shift = NEEDS; end      // left
+            7'h51: begin m_key = pos(4,4); m_shift = NEEDS; end      // down
+            7'h52: begin m_key = pos(4,3); m_shift = NEEDS; end      // up
+            7'h4F: begin m_key = pos(4,2); m_shift = NEEDS; end      // right
+            7'h6A, 7'h6E: begin m_key = pos(6,0); m_shift = NEEDS; end // FUNCTION
+            // punctuation
+            7'h36: begin                                             // , <
+                m_key = sv ? pos(7,3) : pos(7,1); m_shift = NEEDS;
+            end
+            7'h37: begin                                             // . >
+                m_key = sv ? pos(7,2) : pos(7,1); m_shift = sv ? NEEDS : AS_IS;
+            end
+            7'h63: begin m_key = pos(7,1); m_shift = BARS; end       // keypad .
+            7'h38: begin                                             // / ?
+                m_key = sv ? pos(0,3) : pos(0,4); m_shift = NEEDS;
+            end
+            7'h33: begin                                             // ; :
+                m_key = sv ? pos(0,1) : pos(0,2); m_shift = NEEDS;
+            end
+            7'h2D, 7'h56: begin m_key = pos(6,3); m_shift = NEEDS; end // -
+            7'h2E: begin                                             // = +
+                m_key = sv ? pos(6,2) : pos(6,1); m_shift = NEEDS;
+            end
+            7'h57: begin m_key = pos(6,2); m_shift = NEEDS; end      // keypad +
+            7'h54: begin m_key = pos(0,4); m_shift = NEEDS; end      // keypad /
+            7'h55: begin m_key = pos(7,4); m_shift = NEEDS; end      // keypad *
+            7'h34: begin m_key = pos(5,0); m_shift = NEEDS; end      // quote
+            7'h2F: begin m_key = pos(5,2); m_shift = NEEDS; end      // (
+            7'h30: begin m_key = pos(5,1); m_shift = NEEDS; end      // )
+            7'h31, 7'h32: begin m_key = pos(7,4); m_shift = NEEDS; end // *
+            7'h64: begin m_key = pos(6,4); m_shift = NEEDS; end      // **
+            7'h35: begin m_key = pos(7,0); m_shift = NEEDS; end      // pound
+            default: m_valid = 1'b0;
+        endcase
+    end
+
+    reg [39:0] build;
+    reg        force_shift, bar_shift;
+    reg [39:0] matrix;          // active high, bit = row*5 + column
+
+    wire [5:0] bit_index = {3'd0, m_key[5:3]} * 6'd5 + {3'd0, m_key[2:0]};
+    reg  [39:0] one_hot;
+    always @* begin
+        one_hot = 40'd0;
+        if (m_valid && held[scan]) one_hot[bit_index] = 1'b1;
+    end
+
+    reg again;      // an event has arrived that the present pass may have missed
+    reg busy_scan;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            scan <= 7'd0;
+            build <= 40'd0;
+            force_shift <= 1'b0;
+            bar_shift <= 1'b0;
+            matrix <= 40'd0;
+            again <= 1'b0;
+            busy_scan <= 1'b0;
+        end else if (key_strobe) begin
+            again <= 1'b1;
+        end else if (!busy_scan) begin
+            if (again) begin
+                again <= 1'b0;
+                busy_scan <= 1'b1;
+            end
+        end else if (scan == 7'd111) begin
+            busy_scan <= 1'b0;
+            matrix <= {build[39:1], force_shift | (shift_now & ~bar_shift)};
+            scan <= 7'd0;
+            build <= 40'd0;
+            force_shift <= 1'b0;
+            bar_shift <= 1'b0;
+        end else begin
+            scan <= scan + 7'd1;
+            build <= build | one_hot;
+            if (m_valid && held[scan]) begin
+                if (m_shift == NEEDS) force_shift <= 1'b1;
+                if (m_shift == BARS) bar_shift <= 1'b1;
+            end
+        end
+    end
+
+    // -----------------------------------------------------------------
+    wire [39:0] pressed = extra_only ? extra : matrix | extra;
+
+    wire [4:0] row [0:7];
+    genvar i;
+    generate
+        for (i = 0; i < 8; i = i + 1) begin : rows
+            assign row[i] = pressed[i*5 +: 5];
+        end
+    endgenerate
+
+    // Ghosting: two rows with a pressed key in the same column are connected,
+    // and each then shows the other's keys as well.
+    wire [4:0] seen [0:7];
+    generate
+        for (i = 0; i < 8; i = i + 1) begin : ghost
+            assign seen[i] = row[i] | (ghosting ?
+                (({5{|(row[i] & row[0])}} & row[0]) | ({5{|(row[i] & row[1])}} & row[1]) |
+                 ({5{|(row[i] & row[2])}} & row[2]) | ({5{|(row[i] & row[3])}} & row[3]) |
+                 ({5{|(row[i] & row[4])}} & row[4]) | ({5{|(row[i] & row[5])}} & row[5]) |
+                 ({5{|(row[i] & row[6])}} & row[6]) | ({5{|(row[i] & row[7])}} & row[7]))
+                : 5'd0);
+        end
+    endgenerate
+
+    assign key_data = ~(({5{~addr[8]}}  & seen[0]) | ({5{~addr[9]}}  & seen[1]) |
+                        ({5{~addr[10]}} & seen[2]) | ({5{~addr[11]}} & seen[3]) |
+                        ({5{~addr[12]}} & seen[4]) | ({5{~addr[13]}} & seen[5]) |
+                        ({5{~addr[14]}} & seen[6]) | ({5{~addr[15]}} & seen[7]));
+endmodule
+=== new tang20k/rtl/zx_memory.v 108
+// SPDX-License-Identifier: GPL-2.0-or-later
+// All memory of the machine, as block RAM. Every read takes one clock, like
+// the altsyncram based dpram.v of the MiSTer core.
+//
+//   2000-3FFF  8K "low RAM"                     4 blocks
+//   4000-7FFF  main 16K                         8 blocks
+//   8000-BFFF  data 16K (32K and 48K packs)     8 blocks
+//   C000-FFFF  top 16K (48K pack) or the        8 blocks, second read port
+//              CHROMA81 colour RAM
+//   ROM        8K ZX81 + 4K ZX80                6 blocks
+//   QS CHRS    1K character board               1 block
+module zx_memory #(
+    parameter ROM_FILE = "gen/zx8x.hex"
+) (
+    input  wire        clk,
+
+    input  wire [15:0] ram_addr,
+    input  wire        ram_we,
+    input  wire [7:0]  ram_d,
+    output reg  [7:0]  ram_q,
+
+    input  wire [13:0] col_addr,
+    output reg  [7:0]  col_q,
+
+    input  wire [13:0] rom_addr,
+    output reg  [7:0]  rom_q,
+    input  wire        rom_we,
+    input  wire [13:0] rom_waddr,
+    input  wire [7:0]  rom_d,
+
+    input  wire [9:0]  qs_addr,
+    output reg  [7:0]  qs_q,
+    input  wire        qs_we,
+    input  wire [9:0]  qs_waddr,
+    input  wire [7:0]  qs_d
+);
+    reg [7:0] ram_low  [0:8191];
+    reg [7:0] ram_main [0:16383];
+    reg [7:0] ram_data [0:16383];
+    reg [7:0] ram_top  [0:16383];
+
+    wire sel_low  = ram_addr[15:13] == 3'b001;
+    wire sel_main = ram_addr[15:14] == 2'b01;
+    wire sel_data = ram_addr[15:14] == 2'b10;
+    wire sel_top  = ram_addr[15:14] == 2'b11;
+
+    reg [7:0] q_low, q_main, q_data, q_top;
+    reg [2:0] sel_q;
+
+    always @(posedge clk) begin
+        if (ram_we && sel_low) ram_low[ram_addr[12:0]] <= ram_d;
+        else q_low <= ram_low[ram_addr[12:0]];
+    end
+    always @(posedge clk) begin
+        if (ram_we && sel_main) ram_main[ram_addr[13:0]] <= ram_d;
+        else q_main <= ram_main[ram_addr[13:0]];
+    end
+    always @(posedge clk) begin
+        if (ram_we && sel_data) ram_data[ram_addr[13:0]] <= ram_d;
+        else q_data <= ram_data[ram_addr[13:0]];
+    end
+    // true dual port: the processor on one side, the colour fetch on the other
+    always @(posedge clk) begin
+        if (ram_we && sel_top) ram_top[ram_addr[13:0]] <= ram_d;
+        else q_top <= ram_top[ram_addr[13:0]];
+    end
+    always @(posedge clk) col_q <= ram_top[col_addr];
+
+    always @(posedge clk) sel_q <= ram_addr[15:13];
+
+    always @* begin
+        casez (sel_q)
+            3'b001: ram_q = q_low;
+            3'b01?: ram_q = q_main;
+            3'b10?: ram_q = q_data;
+            3'b11?: ram_q = q_top;
+            default: ram_q = 8'hFF;
+        endcase
+    end
+
+    // ROM: 0000-1FFF ZX81, 2000-2FFF ZX80
+    reg [7:0] rom [0:12287];
+    initial $readmemh(ROM_FILE, rom);
+    always @(posedge clk) begin
+        if (rom_we) rom[rom_waddr] <= rom_d;
+        rom_q <= rom[rom_addr];
+    end
+
+    reg [7:0] qs_ram [0:1023];
+    always @(posedge clk) begin
+        if (qs_we) qs_ram[qs_waddr] <= qs_d;
+        qs_q <= qs_ram[qs_addr];
+    end
+
+`ifdef SIMULATION
+    // memory starts as the block RAM does: all zero
+    integer i;
+    initial begin
+        for (i = 0; i < 8192; i = i + 1) ram_low[i] = 8'h00;
+        for (i = 0; i < 16384; i = i + 1) begin
+            ram_main[i] = 8'h00;
+            ram_data[i] = 8'h00;
+            ram_top[i] = 8'h00;
+        end
+        for (i = 0; i < 1024; i = i + 1) qs_ram[i] = 8'h00;
+    end
+`endif
+endmodule
+=== new tang20k/rtl/zx_osd.v 91
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The Companion's on screen display (SPI target 2): a 128 x 64 one bit picture
+// in the layout of u8g2, drawn four screen pixels to a dot over the picture.
+// Written for this project after the command set of MiSTeryNano's osd_u8g2.v:
+// here the bytes arrive on the machine's clock and the picture is read on the
+// pixel clock, and the place on the screen is given rather than measured.
+//
+//   command 1  byte: bit 0 shows or hides the display
+//   command 2  tile number (8 byte steps), then data bytes
+module zx_osd (
+    input  wire        clk,             // SPI side
+    input  wire        reset,
+    input  wire        data_in_strobe,
+    input  wire        data_in_start,
+    input  wire [7:0]  data_in,
+    output reg         enabled,
+
+    input  wire        pclk,
+    input  wire [10:0] x,               // position of the pixel being prepared
+    input  wire [9:0]  y,
+    input  wire [10:0] left,            // top left corner of the 512 x 256 text
+    input  wire [9:0]  top,
+    // two pclk after x, y
+    input  wire [23:0] rgb_in,
+    output reg  [23:0] rgb_out
+);
+    reg [7:0] buffer [0:1023];
+
+    reg [7:0] command;
+    reg       first;
+    reg [9:0] addr;
+    wire      we = data_in_strobe && !data_in_start && command == 8'd2 && !first;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            enabled <= 1'b0;
+            command <= 8'hff;
+            first <= 1'b0;
+            addr <= 10'd0;
+        end else if (data_in_strobe) begin
+            if (data_in_start) begin
+                command <= data_in;
+                first <= 1'b1;
+                addr <= 10'd0;
+            end else begin
+                first <= 1'b0;
+                if (command == 8'd1 && first) enabled <= data_in[0];
+                if (command == 8'd2) begin
+                    if (first) addr <= {data_in[6:0], 3'b000};
+                    else addr <= addr + 10'd1;
+                end
+            end
+        end
+    end
+    always @(posedge clk) if (we) buffer[addr] <= data_in;
+
+    // ------------------------------------------------------------ video side
+    reg [1:0] en_sync;
+    always @(posedge pclk) en_sync <= {en_sync[0], enabled};
+
+    // a border of 8 pixels round the text, and a shadow below and right
+    wire [10:0] dx = x - left;
+    wire [9:0]  dy = y - top;
+    wire in_text = x >= left && x < left + 11'd512 && y >= top && y < top + 10'd256;
+    wire in_box = x + 11'd8 >= left && x < left + 11'd520 &&
+                  y + 10'd8 >= top && y < top + 10'd264;
+    wire in_shadow = x + 11'd0 >= left + 11'd8 && x < left + 11'd536 &&
+                     y >= top + 10'd8 && y < top + 10'd280;
+
+    reg [7:0] data;
+    always @(posedge pclk) data <= buffer[{dy[7:5], dx[8:2]}];
+
+    reg       text_d, box_d, shadow_d;
+    reg [2:0] bit_d;
+    always @(posedge pclk) begin
+        text_d <= in_text;
+        box_d <= in_box;
+        shadow_d <= in_shadow;
+        bit_d <= dy[4:2];
+    end
+
+    wire       dot = text_d && data[bit_d];
+    wire [7:0] r = rgb_in[23:16], g = rgb_in[15:8], b = rgb_in[7:0];
+    always @(posedge pclk) begin
+        if (!en_sync[1]) rgb_out <= rgb_in;
+        else if (dot) rgb_out <= 24'hFFFFFF;
+        else if (box_d) rgb_out <= {3'b000, r[7:3], 3'b010, g[7:3], 3'b000, b[7:3]};
+        else if (shadow_d) rgb_out <= {1'b0, r[7:1], 1'b0, g[7:1], 1'b0, b[7:1]};
+        else rgb_out <= rgb_in;
+    end
+endmodule
+=== new tang20k/rtl/zx_soc.v 291
+// SPDX-License-Identifier: GPL-3.0-only
+// The whole core except the PLLs, the HDMI transmitter and the output
+// buffers, which zx81_top.v adds. Everything here is simulated.
+//
+// clk is the machine's 52 MHz clock; it also serves the Companion, the SD
+// card and the SDRAM. pclk is the 74.25 MHz pixel clock.
+module zx_soc #(
+    parameter integer CLK_HZ       = 52000000,
+    parameter         ROM_FILE     = "gen/zx8x.hex",
+    parameter         CONFIG_FILE  = "gen/config.hex",
+    parameter [2:0]   SD_CLK_DIV   = 3'd1,       // 13 MHz card clock
+    parameter integer SETTLE_BITS  = 16,
+    parameter integer SDRAM_INIT_US = 200,
+    // the automatic LOAD (milliseconds)
+    parameter integer AL_RESET_MS   = 40,
+    parameter integer AL_SETTLE_MS  = 250,
+    parameter integer AL_TIMEOUT_MS = 8000,
+    parameter integer AL_PRESS_MS   = 120,
+    parameter integer AL_GAP_MS     = 120,
+    parameter integer CHANGE_RESET  = 1000000,
+    parameter [4:0]   CE_STEP       = 5'd1,      // see zx_machine.sv
+    parameter         SIM_SD        = 0
+) (
+    input  wire        clk,
+    input  wire        reset,          // power on / PLL lock
+
+    // FPGA Companion
+    input  wire        spi_csn,
+    input  wire        spi_sck,
+    input  wire        spi_mosi,
+    output wire        spi_miso,
+    output wire        spi_irqn,
+
+    // SD card
+    output wire        sd_clk,
+    inout  wire        sd_cmd,
+    inout  wire [3:0]  sd_dat,
+
+    // SDRAM
+    output wire        sdram_clk,
+    output wire        sdram_cke,
+    output wire        sdram_cs_n,
+    output wire        sdram_ras_n,
+    output wire        sdram_cas_n,
+    output wire        sdram_wen_n,
+    output wire [10:0] sdram_addr,
+    output wire [1:0]  sdram_ba,
+    output wire [3:0]  sdram_dqm,
+    inout  wire [31:0] sdram_dq,
+
+    // video, pixel clock domain
+    input  wire        pclk,
+    input  wire [10:0] cx,
+    input  wire [9:0]  cy,
+    input  wire [10:0] frame_width,
+    input  wire [9:0]  frame_height,
+    output wire [23:0] rgb,
+    output wire        hdmi_50hz,
+
+    // sound, held steady around each rising edge of clk_audio
+    input  wire        clk_audio,
+    output reg  [15:0] audio_left,
+    output reg  [15:0] audio_right,
+
+    output wire [5:0]  leds
+);
+    // ---------------------------------------------------------- Companion
+    wire       mcu_sys_strobe, mcu_hid_strobe, mcu_osd_strobe, mcu_sdc_strobe;
+    wire       mcu_start;
+    wire [7:0] mcu_data, sys_data, hid_data, sdc_data;
+
+    mcu_spi mcu (
+        .clk(clk), .reset(reset),
+        .spi_io_ss(spi_csn), .spi_io_clk(spi_sck),
+        .spi_io_din(spi_mosi), .spi_io_dout(spi_miso),
+        .mcu_sys_strobe(mcu_sys_strobe), .mcu_hid_strobe(mcu_hid_strobe),
+        .mcu_osd_strobe(mcu_osd_strobe), .mcu_sdc_strobe(mcu_sdc_strobe),
+        .mcu_start(mcu_start), .mcu_dout(mcu_data),
+        .mcu_sys_din(sys_data), .mcu_hid_din(hid_data),
+        .mcu_osd_din(8'h00), .mcu_sdc_din(sdc_data)
+    );
+
+    wire       sdc_int;
+    wire [7:0] int_ack;
+    wire [1:0] mcu_leds;
+    wire       config_read, menu_button;
+
+    wire [1:0] cfg_reset, cfg_screen, cfg_speed, cfg_mem, cfg_chr128, cfg_joystick;
+    wire       cfg_zx80, cfg_ntsc, cfg_hdmi50, cfg_inverse, cfg_border;
+    wire       cfg_lowram, cfg_qs_off, cfg_chroma, cfg_ghosting, cfg_autoload;
+    wire       cfg_mono, reload_tape;
+
+    sysctrl_zx81 #(.CONFIG_FILE(CONFIG_FILE)) sysctrl (
+        .clk(clk), .reset(reset),
+        .data_in_strobe(mcu_sys_strobe), .data_in_start(mcu_start),
+        .data_in(mcu_data), .data_out(sys_data),
+        .int_out_n(spi_irqn),
+        .int_in({4'b0000, sdc_int, 3'b000}), .int_ack(int_ack),
+        .buttons({menu_button, 1'b0}),
+        .leds(mcu_leds), .config_read(config_read),
+        .cfg_reset(cfg_reset), .cfg_zx80(cfg_zx80), .cfg_ntsc(cfg_ntsc),
+        .cfg_hdmi50(cfg_hdmi50), .cfg_screen(cfg_screen),
+        .cfg_inverse(cfg_inverse), .cfg_border(cfg_border),
+        .cfg_speed(cfg_speed), .cfg_mem(cfg_mem), .cfg_lowram(cfg_lowram),
+        .cfg_chr128(cfg_chr128), .cfg_qs_off(cfg_qs_off),
+        .cfg_chroma(cfg_chroma), .cfg_joystick(cfg_joystick),
+        .cfg_ghosting(cfg_ghosting), .cfg_autoload(cfg_autoload),
+        .cfg_mono(cfg_mono), .reload_tape(reload_tape)
+    );
+    assign hdmi_50hz = cfg_hdmi50;
+
+    wire       key_strobe, key_down;
+    wire [7:0] key_code;
+    wire [4:0] joy;
+
+    hid_zx81 hid (
+        .clk(clk), .reset(reset),
+        .data_in_strobe(mcu_hid_strobe), .data_in_start(mcu_start),
+        .data_in(mcu_data), .data_out(hid_data),
+        .key_strobe(key_strobe), .key_code(key_code), .key_down(key_down),
+        .joy(joy), .menu_button(menu_button)
+    );
+
+    // ---------------------------------------------------------- SD card
+    wire [7:0]  image_mounted;
+    wire [63:0] image_size;
+    wire [7:0]  sd_rstart;
+    wire [31:0] sd_rsector;
+    wire        sd_rbusy, sd_rdone, sd_outen;
+    wire [8:0]  sd_outaddr;
+    wire [7:0]  sd_outbyte;
+
+    sd_card #(.CLK_DIV(SD_CLK_DIV), .SIMULATE(SIM_SD)) card (
+        .rstn(!reset), .clk(clk),
+        .sdclk(sd_clk), .sdcmd(sd_cmd), .sddat(sd_dat),
+        .data_strobe(mcu_sdc_strobe), .data_start(mcu_start),
+        .data_in(mcu_data), .data_out(sdc_data),
+        .irq(sdc_int), .iack(int_ack[3]),
+        .image_size(image_size), .image_mounted(image_mounted),
+        .rstart(sd_rstart), .wstart(8'd0), .rsector(sd_rsector),
+        .rsrc(), .rbusy(sd_rbusy), .rdone(sd_rdone),
+        .inbyte(8'd0), .outen(sd_outen), .outaddr(sd_outaddr),
+        .outbyte(sd_outbyte)
+    );
+
+    // ---------------------------------------------------------- files
+    wire        machine_reset, tape_start, tape_done, tape_present, tape_new;
+    wire        file_wr, rom_busy, files_busy, tapeloader;
+    wire [1:0]  file_target;
+    wire [15:0] file_addr;
+    wire [7:0]  file_data;
+
+    zx_files #(.SETTLE_BITS(SETTLE_BITS)) files (
+        .clk(clk), .reset(reset),
+        .image_mounted(image_mounted), .image_size(image_size),
+        .sd_rstart(sd_rstart), .sd_rsector(sd_rsector),
+        .sd_rbusy(sd_rbusy), .sd_rdone(sd_rdone), .sd_outen(sd_outen),
+        .sd_outaddr(sd_outaddr), .sd_outbyte(sd_outbyte),
+        .machine_reset(machine_reset), .tape_start(tape_start),
+        .chroma(cfg_chroma), .tape_present(tape_present),
+        .tape_new(tape_new), .tape_done(tape_done),
+        .file_wr(file_wr), .file_target(file_target),
+        .file_addr(file_addr), .file_data(file_data),
+        .rom_busy(rom_busy), .busy(files_busy)
+    );
+
+    // ---------------------------------------------------------- keyboard
+    wire [15:0] cpu_addr;
+    wire [4:0]  key_data;
+    wire        f1_pulse, reset_combo, typing;
+    wire [39:0] auto_keys;
+
+    zx_keyboard keyboard (
+        .clk(clk), .reset(reset),
+        .key_strobe(key_strobe), .key_code(key_code), .key_down(key_down),
+        .extra(auto_keys), .extra_only(typing),
+        .ghosting(cfg_ghosting), .addr(cpu_addr), .key_data(key_data),
+        .f1_pulse(f1_pulse), .reset_combo(reset_combo)
+    );
+
+    // ---------------------------------------------------------- automatic LOAD
+    wire user_reset = cfg_reset != 2'd0 || reset_combo;
+    wire auto_reset, auto_active, m1_fetch, is_zx81;
+
+    zx_autoload #(
+        .CLK_HZ(CLK_HZ), .RESET_MS(AL_RESET_MS), .SETTLE_MS(AL_SETTLE_MS),
+        .TIMEOUT_MS(AL_TIMEOUT_MS), .PRESS_MS(AL_PRESS_MS), .GAP_MS(AL_GAP_MS)
+    ) autoload (
+        .clk(clk), .reset(reset),
+        .enable(cfg_autoload), .tape_new(tape_new),
+        .tape_present(tape_present), .reload(reload_tape),
+        .user_reset(user_reset), .busy_reset(machine_reset),
+        .m1_fetch(m1_fetch), .addr(cpu_addr), .zx81(is_zx81),
+        .reset_req(auto_reset), .keys(auto_keys), .typing(typing),
+        .active(auto_active)
+    );
+
+    // ---------------------------------------------------------- the machine
+    wire       ce_pix, hblank, vblank;
+    wire [3:0] video_irgb;
+    wire [9:0] psg_l, psg_r;
+
+    zx_machine #(.ROM_FILE(ROM_FILE), .CHANGE_RESET(CHANGE_RESET),
+                 .CE_STEP(CE_STEP)) machine (
+        .clk_sys(clk),
+        .reset_in(reset | user_reset | auto_reset | rom_busy),
+        .cfg_zx80(cfg_zx80), .cfg_mem(cfg_mem), .cfg_lowram(cfg_lowram),
+        .cfg_chr128(cfg_chr128), .cfg_qs_off(cfg_qs_off),
+        .cfg_chroma(cfg_chroma), .cfg_ntsc(cfg_ntsc),
+        .cfg_inverse(cfg_inverse), .cfg_black_border(cfg_border),
+        .cfg_slow_speed(cfg_speed), .cfg_joystick(cfg_joystick),
+        .joy(joy), .qs_toggle(f1_pulse),
+        .cpu_addr(cpu_addr), .key_data(key_data),
+        .tape_present(tape_present), .tape_start(tape_start),
+        .tapeloader(tapeloader), .tape_done(tape_done),
+        .file_wr(file_wr), .file_target(file_target),
+        .file_addr(file_addr), .file_data(file_data),
+        .ce_pix(ce_pix), .video_irgb(video_irgb),
+        .hblank(hblank), .vblank(vblank),
+        .audio_l(psg_l), .audio_r(psg_r),
+        .m1_fetch(m1_fetch), .machine_reset(machine_reset), .is_zx81(is_zx81)
+    );
+
+    // ---------------------------------------------------------- picture
+    wire        req_toggle, req_new_frame, line_we;
+    wire [8:0]  req_line;
+    wire [6:0]  line_waddr;
+    wire [31:0] line_wdata;
+    wire        mem_req, mem_we, mem_ack, mem_rvalid, mem_ready;
+    wire [18:0] mem_addr;
+    wire [31:0] mem_wdata, mem_rdata;
+    wire        frame_done, overrun, osd_enabled;
+    wire [9:0]  frame_lines;
+
+    zx_framebuffer framebuffer (
+        .clk(clk), .reset(reset),
+        .ce_pix(ce_pix), .irgb(video_irgb), .hblank(hblank), .vblank(vblank),
+        .req_toggle(req_toggle), .req_line(req_line),
+        .req_new_frame(req_new_frame),
+        .line_we(line_we), .line_waddr(line_waddr), .line_wdata(line_wdata),
+        .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),
+        .mem_wdata(mem_wdata), .mem_ack(mem_ack), .mem_rdata(mem_rdata),
+        .mem_rvalid(mem_rvalid), .mem_ready(mem_ready),
+        .frame_done(frame_done), .frame_lines(frame_lines), .overrun(overrun)
+    );
+
+    sdram32 #(.CLK_HZ(CLK_HZ), .INIT_US(SDRAM_INIT_US)) sdram (
+        .clk(clk), .reset(reset),
+        .sd_clk(sdram_clk), .sd_cke(sdram_cke), .sd_cs_n(sdram_cs_n),
+        .sd_ras_n(sdram_ras_n), .sd_cas_n(sdram_cas_n),
+        .sd_wen_n(sdram_wen_n), .sd_addr(sdram_addr), .sd_ba(sdram_ba),
+        .sd_dqm(sdram_dqm), .sd_dq(sdram_dq),
+        .req(mem_req), .we(mem_we), .addr(mem_addr), .wdata(mem_wdata),
+        .ack(mem_ack), .rdata(mem_rdata), .rvalid(mem_rvalid),
+        .ready(mem_ready)
+    );
+
+    zx_video_out video_out (
+        .pclk(pclk), .cx(cx), .cy(cy),
+        .frame_width(frame_width), .frame_height(frame_height),
+        .screen(cfg_screen), .ntsc(cfg_ntsc),
+        .req_toggle(req_toggle), .req_line(req_line),
+        .req_new_frame(req_new_frame),
+        .clk(clk), .line_we(line_we), .line_waddr(line_waddr),
+        .line_wdata(line_wdata),
+        .reset(reset), .osd_strobe(mcu_osd_strobe), .mcu_start(mcu_start),
+        .mcu_data(mcu_data), .osd_enabled(osd_enabled),
+        .rgb(rgb)
+    );
+
+    // ---------------------------------------------------------- sound
+    // The AY's outputs are unsigned; half scale keeps them in the positive
+    // half of a signed sample. Changed on the falling edge of the audio clock.
+    reg [2:0] aclk_sync;
+    wire [10:0] mono = {1'b0, psg_l} + {1'b0, psg_r};
+    always @(posedge clk) begin
+        aclk_sync <= {aclk_sync[1:0], clk_audio};
+        if (aclk_sync[2] && !aclk_sync[1]) begin
+            audio_left  <= cfg_mono ? {1'b0, mono, 4'b0000} : {1'b0, psg_l, 5'b00000};
+            audio_right <= cfg_mono ? {1'b0, mono, 4'b0000} : {1'b0, psg_r, 5'b00000};
+        end
+    end
+
+    // ---------------------------------------------------------- LEDs
+    reg [25:0] beat = 26'd0;
+    always @(posedge clk) beat <= beat + 26'd1;
+    // 0 heartbeat, 1 config read by the Companion, 2 tape being read,
+    // 3 machine in reset, 4 automatic LOAD, 5 picture word lost
+    assign leds = {overrun, auto_active, machine_reset,
+                   files_busy | tapeloader, config_read, beat[25]};
+endmodule
+=== new tang20k/rtl/zx_video_out.v 164
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The pixel side: places the stored ZX81 picture in a 1280x720 frame, asks
+// zx_framebuffer.v for each line one line ahead, and draws the Companion's
+// overlay on top.
+//
+// cx, cy and the frame size come from the HDMI transmitter; the colour put on
+// `rgb` while cx = k is the pixel at k - 1.
+//
+//   screen 0  3x: 984 x 720, 240 lines of the picture, centred
+//   screen 1  2x: 656 x 576, 288 lines, centred
+//   screen 2  2x for a screen that shows only the top left 1024 x 600
+module zx_video_out #(
+    // picture line shown at the top of the window (see sim/README: measured)
+    parameter signed [10:0] TOP3_PAL  = 11'sd28,
+    parameter signed [10:0] TOP3_NTSC = 11'sd4,
+    parameter signed [10:0] TOP2_PAL  = 11'sd4,
+    parameter signed [10:0] TOP2_NTSC = -11'sd20
+) (
+    input  wire        pclk,
+    input  wire [10:0] cx,
+    input  wire [9:0]  cy,
+    input  wire [10:0] frame_width,
+    input  wire [9:0]  frame_height,
+    input  wire [1:0]  screen,          // quasi static, any clock
+    input  wire        ntsc,
+
+    // line request to zx_framebuffer.v
+    output reg         req_toggle,
+    output reg  [8:0]  req_line,
+    output reg         req_new_frame,
+    // line buffer write, on clk
+    input  wire        clk,
+    input  wire        line_we,
+    input  wire [6:0]  line_waddr,
+    input  wire [31:0] line_wdata,
+
+    // overlay bytes, on clk
+    input  wire        reset,
+    input  wire        osd_strobe,
+    input  wire        mcu_start,
+    input  wire [7:0]  mcu_data,
+    output wire        osd_enabled,
+
+    output wire [23:0] rgb
+);
+    reg [1:0] screen_s0, screen_s;
+    reg       ntsc_s0, ntsc_s;
+    always @(posedge pclk) begin
+        screen_s0 <= screen;  screen_s <= screen_s0;
+        ntsc_s0 <= ntsc;      ntsc_s <= ntsc_s0;
+    end
+
+    wire       triple = screen_s == 2'd0;
+    wire       compact = screen_s == 2'd2;
+    wire [1:0] scale_m1 = triple ? 2'd2 : 2'd1;
+    wire [10:0] x0 = triple ? 11'd148 : compact ? 11'd184 : 11'd312;
+    wire [9:0]  y0 = triple ? 10'd0 : compact ? 10'd12 : 10'd72;
+    wire [9:0]  rows = triple ? 10'd720 : 10'd576;
+    wire signed [10:0] top = triple ? (ntsc_s ? TOP3_NTSC : TOP3_PAL)
+                                    : (ntsc_s ? TOP2_NTSC : TOP2_PAL);
+
+    // ------------------------------------------------------------ lines
+    // At the start of each screen line the picture line of the following one is
+    // worked out; if it is a new one it is fetched during this line.
+    wire        line_start = cx == 11'd0;
+    wire [9:0]  next_cy = (cy >= frame_height - 10'd1) ? 10'd0 : cy + 10'd1;
+    reg         n_in;               // the following line is in the window
+    reg [1:0]   n_sub;
+    reg signed [10:0] n_line;
+    reg         c_in;               // this line
+    reg signed [10:0] c_line;
+
+    wire first_row = next_cy == y0;
+    wire past_end = next_cy == y0 + rows || next_cy == 10'd0;
+
+    function black_line(input signed [10:0] l);
+        black_line = l < 0 || l > 11'sd319;
+    endfunction
+
+    reg stepped;
+    always @(posedge pclk) begin
+        stepped <= line_start;
+        if (line_start) begin
+            c_in <= n_in;
+            c_line <= n_line;
+            if (first_row) begin
+                n_in <= 1'b1;
+                n_sub <= 2'd0;
+                n_line <= top;
+            end else if (past_end) begin
+                n_in <= 1'b0;
+            end else if (n_in) begin
+                if (n_sub == scale_m1) begin
+                    n_sub <= 2'd0;
+                    n_line <= n_line + 11'sd1;
+                end else
+                    n_sub <= n_sub + 2'd1;
+            end
+        end
+        if (stepped && n_in && n_sub == 2'd0) begin
+            req_toggle <= !req_toggle;
+            // lines above the picture ask for one that gives black
+            req_line <= black_line(n_line) ? {8'hFF, n_line[0]} : n_line[8:0];
+            req_new_frame <= n_line == top;
+        end
+    end
+
+    // ------------------------------------------------------------ pixels
+    // px, sub and inw describe the position cx + 1
+    reg [8:0] px;
+    reg [1:0] hsub;
+    reg       inw;
+    always @(posedge pclk) begin
+        if (cx + 11'd2 == x0) begin
+            inw <= 1'b1;
+            px <= 9'd0;
+            hsub <= 2'd0;
+        end else if (inw) begin
+            if (hsub == scale_m1) begin
+                hsub <= 2'd0;
+                if (px == 9'd327) inw <= 1'b0;
+                else px <= px + 9'd1;
+            end else
+                hsub <= hsub + 2'd1;
+        end
+    end
+
+    reg [31:0] lbuf [0:127];
+    reg [31:0] lq;
+    always @(posedge clk) if (line_we) lbuf[line_waddr] <= line_wdata;
+    always @(posedge pclk) lq <= lbuf[{c_line[0], px[8:3]}];
+
+    reg       show_d;
+    reg [2:0] nib_d;
+    always @(posedge pclk) begin
+        show_d <= inw && c_in && !black_line(c_line) && cy < y0 + rows && cy >= y0;
+        nib_d <= px[2:0];
+    end
+
+    wire [3:0] irgb = show_d ? lq[{nib_d, 2'b00} +: 4] : 4'd0;
+    function [7:0] level(input on, input bright);
+        level = on ? (bright ? 8'hFF : 8'h88) : 8'h00;
+    endfunction
+    // the machine's colour is {bright, green, red, blue} (ZX81.sv: {i,g,r,b})
+    wire [23:0] picture = {level(irgb[1], irgb[3]), level(irgb[2], irgb[3]),
+                           level(irgb[0], irgb[3])};
+
+    // ------------------------------------------------------------ overlay
+    zx_osd osd (
+        .clk(clk), .reset(reset),
+        .data_in_strobe(osd_strobe), .data_in_start(mcu_start), .data_in(mcu_data),
+        .enabled(osd_enabled),
+        .pclk(pclk),
+        .x(cx + 11'd1), .y(cy),
+        .left(compact ? 11'd256 : 11'd384), .top(compact ? 10'd172 : 10'd232),
+        .rgb_in(picture), .rgb_out(rgb)
+    );
+`ifdef SIMULATION
+    initial begin
+        req_toggle = 0; n_in = 0; c_in = 0; inw = 0; stepped = 0;
+        n_line = 0; c_line = 0; px = 0; hsub = 0; n_sub = 0;
+    end
+`endif
+endmodule
+=== new tang20k/setup.sh 27
+#!/bin/sh
+# Fetches MiSTer-devel/ZX81_MiSTer at the pinned commit into
+# upstream/ZX81_MiSTer (sources only, not the DE10 releases). Nothing in it is
+# changed; tools/prepare.py makes the changed copies in gen/. Safe to run again.
+set -e
+cd "$(dirname "$0")"
+URL=https://github.com/MiSTer-devel/ZX81_MiSTer.git
+COMMIT=9b24af6d924f9032ddd4a7dee9cd52ba97d41bd2      # "Release 20260603."
+DIR=upstream/ZX81_MiSTer
+
+if [ ! -d "$DIR/.git" ]; then
+    mkdir -p upstream
+    git init -q "$DIR"
+    git -C "$DIR" remote add origin "$URL"
+fi
+git -C "$DIR" config core.sparseCheckout true
+printf '/rtl/\n/ZX81.sv\n/README.md\n' > "$DIR/.git/info/sparse-checkout"
+if [ "$(git -C "$DIR" rev-parse -q --verify HEAD 2>/dev/null)" != "$COMMIT" ]; then
+    git -C "$DIR" fetch -q --depth 1 --filter=blob:none origin "$COMMIT"
+    git -C "$DIR" checkout -q --detach "$COMMIT"
+fi
+test "$(git -C "$DIR" rev-parse HEAD)" = "$COMMIT"
+if [ -n "$(git -C "$DIR" status --porcelain)" ]; then
+    echo "$DIR has local changes; it should be as fetched" >&2
+    exit 1
+fi
+echo "upstream at $COMMIT"
+=== new tang20k/software/LICENCE.txt 13
+The programs in disk/ (Welcome, Keyboard test, Meteors, Sound test, User
+graphics) were written for this port. Their sources are in zx81/software/ and
+they are made with zx81/tools/mkp.py. They are given to the public domain
+(CC0 1.0): copy, change and pass them on freely.
+
+disk/!ZX81 BASIC.core is a one line note that makes the loader start the
+machine with nothing loaded.
+
+boot.core contains the ZX81 and ZX80 ROMs as supplied by the upstream project
+MiSTer-devel/ZX81_MiSTer (rtl/zx8x.mif). They are copyright of their owners
+(Sinclair Research / Nine Tiles, rights later with Amstrad); neither upstream
+nor this port holds a licence for them beyond that long standing tolerance of
+their use in emulators. Check before passing boot.core on.
+=== new tang20k/software/keyboard.bas 12
+# What the keyboard sends: every key's character and code.
+10 CLS
+20 PRINT "KEYBOARD TEST"
+30 PRINT "SPACE ENDS"
+40 PRINT AT 6,0;"KEY:"
+50 PRINT AT 8,0;"CODE:"
+60 LET K$=INKEY$
+70 IF K$="" THEN GOTO 60
+80 IF K$=" " THEN STOP
+90 PRINT AT 6,6;K$;"   "
+100 PRINT AT 8,6;CODE K$;"   "
+110 GOTO 60
+=== new tang20k/software/meteors.bas 22
+# A small game: steer with 5 and 8, or a pad with Joystick set to Cursor.
+10 REM METEORS
+20 LET X=15
+30 LET S=0
+40 CLS
+50 PRINT AT 0,X;"V"
+60 PRINT AT 11,4;"METEORS. 5 LEFT, 8 RIGHT"
+70 PRINT AT 21,INT (RND*32);"*"
+80 SCROLL
+90 LET K$=INKEY$
+100 IF K$="5" AND X>0 THEN LET X=X-1
+110 IF K$="8" AND X<31 THEN LET X=X+1
+120 PRINT AT 0,X;
+130 IF PEEK (PEEK 16398+256*PEEK 16399)=23 THEN GOTO 200
+140 PRINT "V"
+150 LET S=S+1
+160 GOTO 70
+200 PRINT AT 0,X;"X"
+210 PRINT AT 10,8;"SCORE ";S
+220 PRINT AT 12,8;"PRESS N"
+230 IF INKEY$<>"N" THEN GOTO 230
+240 RUN
+=== new tang20k/software/sound.bas 12
+# A chord on the AY chip, as a ZON X-81 would play it. The REM holds the
+# machine code (at 16514) that writes a register table to ports CFh and 0Fh,
+# and (at 16551) code that turns the sound off again.
+1 REMHEX 2192407EFEFFC8D3CF237ED30F2318F30738080F090F0A0F00E7010002B70300049A0500FF3E07D3CF3E3FD30FC9
+10 CLS
+20 PRINT "SOUND TEST (ZON X-81)"
+30 RAND USR 16514
+40 PRINT "A CHORD IS PLAYING."
+50 PRINT "PRESS A KEY TO STOP IT."
+60 IF INKEY$="" THEN GOTO 60
+70 RAND USR 16551
+80 PRINT "SILENT."
+=== new tang20k/software/udg.bas 25
+# Redefined characters in the 8K of RAM at 2000h: needs "Low RAM: 8KB".
+1 REMHEX 3E20ED47C93E1EED47C9
+10 PRINT "USER GRAPHICS TEST"
+20 PRINT "NEEDS LOW RAM: 8KB"
+30 PRINT "COPYING THE CHARACTERS..."
+40 FOR I=0 TO 511
+50 POKE 8192+I,PEEK (7680+I)
+60 NEXT I
+70 POKE 8496,60
+80 POKE 8497,66
+90 POKE 8498,165
+100 POKE 8499,129
+110 POKE 8500,165
+120 POKE 8501,153
+130 POKE 8502,66
+140 POKE 8503,60
+150 RAND USR 16514
+160 CLS
+170 PRINT "EVERY A IS NOW A FACE:"
+180 PRINT
+190 PRINT "AAAAAAAAAAAAAAAA"
+200 PRINT
+210 PRINT "PRESS A KEY TO PUT IT BACK."
+220 IF INKEY$="" THEN GOTO 220
+230 RAND USR 16519
+=== new tang20k/software/welcome.bas 11
+# Loaded by the tests: it must start by itself.
+10 CLS
+20 PRINT "ZX81 ON THE TANG NANO 20K"
+30 PRINT
+40 PRINT "THIS PROGRAM LOADED ITSELF."
+50 PRINT "RAM FREE (BYTES): ";
+60 PRINT PEEK 16386+256*PEEK 16387-PEEK 16412-256*PEEK 16413
+70 PRINT
+80 PRINT "PRESS A KEY TO LIST IT."
+90 IF INKEY$="" THEN GOTO 90
+100 LIST
+=== new tang20k/tools/check_bitstream.py 46
+#!/usr/bin/env python3
+"""Fails unless the bitstream really contains the ZX81 ROM and the menu: Gowin
+only warns when a memory file is missing. After
+loader/tools/check_bitstream.py, but this design also has block RAMs that are
+initialised by synthesis (the T80's microcode table, constant tables in the
+HDMI transmitter), so instead of counting all bits it looks for the contents.
+
+    check_bitstream.py zx81.bin gen/zx8x.bin config.xml
+
+The ROM is spread over several block RAMs in an arrangement of Gowin's own, so
+the check is on the number of set bits: block RAM must hold at least those of
+the ROM and the menu text, and each block RAM frame set is compared in full
+with the set bits of the ROM plus the XML plus whatever else is initialised
+(reported)."""
+import re
+import sys
+
+stream = open(sys.argv[1], "rb").read()
+rom = open(sys.argv[2], "rb").read()
+xml = open(sys.argv[3], "rb").read()
+
+
+def bits(data):
+    return sum(bin(byte).count("1") for byte in data)
+
+
+# After the 577 KB of logic frames come the block RAM frames, 430 bytes each:
+# six 0xff, the data, a two byte checksum. Find the first, then step through.
+SYNC, FRAME = b"\xff" * 6, 430
+try:
+    start = next(m.start() for m in re.finditer(SYNC, stream)
+                 if m.start() > 577000 and
+                 stream[m.start() + FRAME:m.start() + FRAME + 6] == SYNC)
+except StopIteration:
+    sys.exit("no block RAM data in the bitstream at all")
+found = sum(bits(stream[at + 6:at + FRAME - 2])
+            for at in range(start, len(stream) - FRAME, FRAME)
+            if stream[at:at + 6] == SYNC and
+            stream[at + FRAME:at + FRAME + 6] == SYNC)
+wanted = bits(rom) + bits(xml)
+print("block RAM holds %d set bits; ROM %d + menu %d = %d; other tables %d"
+      % (found, bits(rom), bits(xml), wanted, found - wanted))
+# the other initialised tables are small (the T80's 16 Kbit table and less)
+if not wanted <= found <= wanted + 12000:
+    sys.exit("the ROM or the menu is missing from the bitstream")
+print("ROM and menu are in the bitstream")
+=== new tang20k/tools/check_timing.py 35
+#!/usr/bin/env python3
+"""Prints Gowin's clock speeds and fails if any timing path is violated, or if
+a clock the constraints name is missing from the report (after
+loader/tools/check_timing.py). check_timing.py impl/pnr/zx81_tr_content.html"""
+import html
+import re
+import sys
+
+page = open(sys.argv[1], errors="replace").read()
+rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", cell))).strip()
+         for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
+
+violations = {}
+speeds = {}
+for cells in rows:
+    # clock speeds: number, clock name, constraint, actual, levels, entity
+    if len(cells) == 6 and cells[2].endswith("(MHz)") and cells[3].endswith("(MHz)"):
+        need = float(cells[2].split("(")[0])
+        got = float(cells[3].split("(")[0])
+        speeds[cells[1]] = (need, got)
+        print("%s: needs %s, reaches %s" % (cells[1], cells[2], cells[3]))
+    for kind in ("Setup", "Hold"):
+        if cells and cells[0] == "Numbers of %s Violated Endpoints" % kind:
+            violations[kind.lower()] = int(cells[1])
+if len(violations) != 2:
+    sys.exit("timing report not understood")
+for clock in ("clk_sys", "clk_pixel"):
+    if clock not in speeds:
+        sys.exit("no result for %s: is the constraint still attached?" % clock)
+slow = [c for c, (need, got) in speeds.items() if got < need]
+print(", ".join("%d %s violations" % (n, k) for k, n in violations.items()))
+if slow:
+    print("too slow: " + ", ".join(slow))
+sys.exit(1 if slow or any(violations.values()) else 0)
+=== new tang20k/tools/gowin_slot.sh 30
+#!/bin/sh
+# Runs a command while holding one of the three Gowin build slots that the
+# processes on this machine share. Usage: gowin_slot.sh <slot directory> cmd...
+# With an empty slot directory (""), runs the command at once.
+base="$1"; shift
+[ -n "$base" ] || exec "$@"
+got=""
+trap '[ -n "$got" ] && rmdir "$got" 2>/dev/null' EXIT
+trap 'exit 130' INT TERM
+while :; do
+    for n in 1 2 3; do
+        if mkdir "$base/gowin-slot-$n" 2>/dev/null; then got="$base/gowin-slot-$n"; break; fi
+    done
+    [ -n "$got" ] && break
+    # a slot older than an hour with no gw_sh anywhere is a leftover
+    if ! pgrep -f 'bin/gw_sh' >/dev/null 2>&1; then
+        find "$base" -maxdepth 1 -name 'gowin-slot-?' -mmin +60 -exec rmdir {} \; 2>/dev/null
+    fi
+    sleep 2
+done
+free_kb=$(df -k . | awk 'NR==2{print $4}')
+while [ "$free_kb" -lt 819200 ]; do
+    echo "less than 800 MB free, waiting" >&2; sleep 30
+    free_kb=$(df -k . | awk 'NR==2{print $4}')
+done
+echo "got $got at $(date -u +%H:%M:%S)" >&2
+"$@"
+status=$?
+echo "released $got at $(date -u +%H:%M:%S)" >&2
+exit $status
+=== new tang20k/tools/make_config.py 52
+#!/usr/bin/env python3
+"""config.xml -> gen/config.hex (4096 bytes, zero padded) for sysctrl_zx81.v.
+
+Also checks that every <list>/<toggle> default equals the reset value the core
+gives that variable, so the core behaves the same before the Companion sets it.
+"""
+import pathlib
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+root = pathlib.Path(__file__).resolve().parent.parent
+data = (root / "config.xml").read_bytes()
+# the Pico takes plain XML if it starts with '<' and is 100..8191 bytes
+if not data.startswith(b"<") or not 100 <= len(data) < 4096:
+    sys.exit("config.xml must start with '<' and be 100..4095 bytes, is %d" % len(data))
+if any(b > 127 or b == 0 for b in data):
+    sys.exit("config.xml must be plain ASCII")
+tree = ET.fromstring(data)
+if tree.get("name") != "ZX81":
+    sys.exit("config name must be ZX81")
+
+rtl = (root / "rtl" / "sysctrl_zx81.v").read_text()
+names = dict(re.findall(r'"(\w)": (\w+) <=', rtl))
+reset = rtl[rtl.index("if (reset) begin"):rtl.index("end else begin")]
+values = {n: int(v) for n, v in re.findall(r"(\w+) <= \d'[bd](\d+);", reset)}
+seen = []
+for e in tree.iter():
+    if e.tag in ("list", "toggle"):
+        i = e.get("id")
+        if i not in names:
+            sys.exit("config.xml sets '%s', which the core does not know" % i)
+        want = int(e.get("default"))
+        if values[names[i]] != want:
+            sys.exit("'%s': default %d in config.xml, %d in the core"
+                     % (i, want, values[names[i]]))
+        seen.append(i)
+if len(seen) != len(set(seen)):
+    sys.exit("a variable appears twice in config.xml")
+slots = sorted(int(e.get("index")) for e in tree.iter("fileselector"))
+if slots != [0, 1, 2, 3]:
+    sys.exit("file selectors must use slots 0..3, found %s" % slots)
+actions = {a.get("name") for a in tree.iter("action") if a.get("name")}
+for e in tree.iter():
+    a = e.get("action")
+    if a and a not in actions:
+        sys.exit("unknown action %s" % a)
+
+out = root / "gen" / "config.hex"
+out.parent.mkdir(exist_ok=True)
+out.write_text("".join("%02x\n" % b for b in data.ljust(4096, b"\0")))
+print("%s: %d bytes of XML, %d settings" % (out.name, len(data), len(seen)))
+=== new tang20k/tools/make_deploy.sh 25
+#!/bin/sh
+# deploy/ZX81/: what goes into the server's cores/ folder.
+set -e
+cd "$(dirname "$0")/.."
+OUT=deploy/ZX81
+rm -rf deploy
+mkdir -p "$OUT/disk"
+cp out/zx81.bin "$OUT/boot.core"
+chmod 644 "$OUT/boot.core"
+# the loader's "start with nothing in the drives" entry, listed first
+printf 'starts the ZX81 with no tape: the BASIC prompt\n' > "$OUT/disk/!ZX81 BASIC.core"
+python3 - <<'EOF'
+import pathlib, sys
+sys.path.insert(0, "tools")
+import mkp
+names = {"welcome": "Welcome", "keyboard": "Keyboard test", "meteors": "Meteors",
+         "sound": "Sound test (ZON X-81)", "udg": "User graphics (Low RAM 8KB)"}
+for source, name in names.items():
+    data = mkp.p_file(pathlib.Path("software", source + ".bas").read_text())
+    pathlib.Path("deploy/ZX81/disk", name + ".p").write_bytes(data)
+EOF
+cp software/LICENCE.txt "$OUT/LICENCE.txt"
+(cd deploy && find . -type f ! -name SHA256SUMS | sort | tr '\n' '\0' |
+    xargs -0 shasum -a 256 > SHA256SUMS)
+echo "deploy/ZX81 made"
+=== new tang20k/tools/make_testfiles.py 23
+#!/usr/bin/env python3
+"""The files the simulations mount, into sim/out/: .p files made from
+software/*.bas, a colour file, a character file, a changed ROM and a .o file."""
+import pathlib
+import sys
+
+root = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root / "tools"))
+import mkp  # noqa: E402
+
+out = root / "sim" / "out"
+out.mkdir(parents=True, exist_ok=True)
+for name in ("welcome", "sound"):
+    (out / (name + ".p")).write_bytes(
+        mkp.p_file((root / "software" / (name + ".bas")).read_text()))
+# CHROMA81 .col: 1024 bytes of character colours, then the mode/border byte
+(out / "test.col").write_bytes(bytes((i * 7 + 3) & 0xFF for i in range(1024)) + b"\x05")
+(out / "test.chr").write_bytes(bytes((i * 11 + 5) & 0xFF for i in range(1024)))
+rom = bytearray((root / "gen" / "zx8x.bin").read_bytes())
+rom[0x1E00 + 0x3F * 8 + 3] ^= 0x42          # one row of the letter Z
+(out / "alt.rom").write_bytes(bytes(rom))
+(out / "test.o").write_bytes(bytes((i * 13 + 1) & 0xFF for i in range(700)))
+print("sim/out: test files written")
+=== new tang20k/tools/mkp.py 171
+#!/usr/bin/env python3
+"""Makes ZX81 .p files from BASIC text, for the tests and for deploy/disk.
+
+    mkp.py program.bas out.p
+
+A .p file is the memory a SAVE writes: everything from 4009h (VERSN) up to the
+byte before E_LINE: the system variables, the program, the display file and the
+variables. The program starts by itself when loaded.
+
+Source: one line per BASIC line, "10 PRINT AT 1,2;"HI"". Keywords are written
+in capitals as on the machine. `{ab}` puts the bytes in hex (graphics), and a
+line "REM <hex bytes>" with REMHEX is raw machine code.
+"""
+import math
+import sys
+
+CHARS = {' ': 0x00, '"': 0x0B, '£': 0x0C, '$': 0x0D, ':': 0x0E, '?': 0x0F,
+         '(': 0x10, ')': 0x11, '>': 0x12, '<': 0x13, '=': 0x14, '+': 0x15,
+         '-': 0x16, '*': 0x17, '/': 0x18, ';': 0x19, ',': 0x1A, '.': 0x1B}
+CHARS.update({str(d): 0x1C + d for d in range(10)})
+CHARS.update({chr(65 + i): 0x26 + i for i in range(26)})
+
+TOKENS = {
+    'RND': 0x40, 'INKEY$': 0x41, 'PI': 0x42,
+    'AT': 0xC1, 'TAB': 0xC2, 'CODE': 0xC4, 'VAL': 0xC5, 'LEN': 0xC6,
+    'SIN': 0xC7, 'COS': 0xC8, 'TAN': 0xC9, 'INT': 0xCF, 'SQR': 0xD0,
+    'SGN': 0xD1, 'ABS': 0xD2, 'PEEK': 0xD3, 'USR': 0xD4, 'STR$': 0xD5,
+    'CHR$': 0xD6, 'NOT': 0xD7, '**': 0xD8, 'OR': 0xD9, 'AND': 0xDA,
+    '<=': 0xDB, '>=': 0xDC, '<>': 0xDD, 'THEN': 0xDE, 'TO': 0xDF,
+    'STEP': 0xE0, 'LPRINT': 0xE1, 'LLIST': 0xE2, 'STOP': 0xE3, 'SLOW': 0xE4,
+    'FAST': 0xE5, 'NEW': 0xE6, 'SCROLL': 0xE7, 'CONT': 0xE8, 'DIM': 0xE9,
+    'REM': 0xEA, 'FOR': 0xEB, 'GOTO': 0xEC, 'GOSUB': 0xED, 'INPUT': 0xEE,
+    'LOAD': 0xEF, 'LIST': 0xF0, 'LET': 0xF1, 'PAUSE': 0xF2, 'NEXT': 0xF3,
+    'POKE': 0xF4, 'PRINT': 0xF5, 'PLOT': 0xF6, 'RUN': 0xF7, 'SAVE': 0xF8,
+    'RAND': 0xF9, 'IF': 0xFA, 'CLS': 0xFB, 'UNPLOT': 0xFC, 'CLEAR': 0xFD,
+    'RETURN': 0xFE, 'COPY': 0xFF,
+}
+ORDER = sorted(TOKENS, key=len, reverse=True)
+
+
+def zxfloat(x):
+    """The 5 byte form that follows every number in a program line."""
+    if x == 0:
+        return bytes(5)
+    m, e = math.frexp(abs(x))           # 0.5 <= m < 1
+    mant = int(round(m * (1 << 32)))
+    if mant == 1 << 32:
+        mant >>= 1
+        e += 1
+    b = bytearray(mant.to_bytes(4, 'big'))
+    b[0] &= 0x7F
+    if x < 0:
+        b[0] |= 0x80
+    return bytes([128 + e]) + bytes(b)
+
+
+def tokenise(text):
+    out = bytearray()
+    i = 0
+    quoted = False
+    rem = False
+    name = False                       # inside a variable name
+    while i < len(text):
+        c = text[i]
+        if c == '{':
+            j = text.index('}', i)
+            out += bytes.fromhex(text[i + 1:j])
+            i = j + 1
+            continue
+        if c == '"':
+            quoted = not quoted
+            out.append(CHARS['"'])
+            i += 1
+            name = False
+            continue
+        if not quoted and not rem:
+            for t in ORDER:
+                if text.startswith(t, i):
+                    out.append(TOKENS[t])
+                    i += len(t)
+                    rem = t == 'REM'
+                    name = False
+                    break
+            else:
+                if c == ' ':
+                    i += 1
+                    continue
+                if (c.isdigit() or c == '.') and not name:
+                    j = i
+                    while j < len(text) and (text[j].isdigit() or text[j] == '.'):
+                        j += 1
+                    digits = text[i:j]
+                    out += bytes(CHARS[d] for d in digits)
+                    out.append(0x7E)
+                    out += zxfloat(float(digits))
+                    i = j
+                    continue
+                out.append(CHARS[c])
+                name = c.isalpha() or (name and c.isdigit())
+                i += 1
+            continue
+        out.append(CHARS[c])
+        i += 1
+    return bytes(out)
+
+
+def program(source):
+    prog = bytearray()
+    last = 0
+    for raw in source.splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        number, _, body = line.partition(' ')
+        n = int(number)
+        if not last < n < 10000:
+            sys.exit("line numbers must rise: %s" % raw)
+        last = n
+        if body.startswith('REMHEX '):
+            code = bytes([TOKENS['REM']]) + bytes.fromhex(body[7:]) + b'\x76'
+        else:
+            code = tokenise(body) + b'\x76'
+        prog += n.to_bytes(2, 'big') + len(code).to_bytes(2, 'little') + code
+    return bytes(prog)
+
+
+def p_file(source, autorun=True, collapsed=False, variables=b''):
+    """collapsed: the 25 byte display file of a machine with less than 3.25K."""
+    prog = program(source)
+    d_file = 0x407D + len(prog)
+    display = b'\x76' + ((b'' if collapsed else bytes(32)) + b'\x76') * 24
+    v_addr = d_file + len(display)
+    variables += b'\x80'
+    e_line = v_addr + len(variables)
+
+    sv = bytearray(0x407D - 0x4009)
+
+    def word(addr, value):
+        sv[addr - 0x4009:addr - 0x4009 + 2] = value.to_bytes(2, 'little')
+
+    def byte(addr, value):
+        sv[addr - 0x4009] = value
+
+    word(0x400A, 0)                       # E_PPC
+    word(0x400C, d_file)
+    word(0x400E, d_file + 1)              # DF_CC
+    word(0x4010, v_addr)                  # VARS
+    word(0x4014, e_line)
+    word(0x4016, e_line + 4)              # CH_ADD
+    word(0x401A, e_line + 5)              # STKBOT
+    word(0x401C, e_line + 5)              # STKEND
+    word(0x401F, 0x405D)                  # MEM
+    byte(0x4022, 2)                       # DF_SZ
+    word(0x4025, 0xFFFF)                  # LAST_K
+    byte(0x4027, 0xFF)                    # DB_ST
+    byte(0x4028, 55)                      # MARGIN
+    word(0x4029, 0x407D if autorun else d_file)   # NXTLIN
+    word(0x4030, 0x0C8D)                  # T_ADDR
+    byte(0x4038, 0xBC)                    # PR_CC
+    word(0x4039, 0x1821)                  # S_POSN
+    byte(0x403B, 0x40)                    # CDFLAG
+    sv[0x403C - 0x4009 + 32] = 0x76       # PRBUFF
+    return bytes(sv) + prog + display + variables
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    data = p_file(open(sys.argv[1], encoding='utf-8').read())
+    open(sys.argv[2], 'wb').write(data)
+    print("%s: %d bytes" % (sys.argv[2], len(data)))
+=== new tang20k/tools/netlist_fast.py 194
+#!/usr/bin/env python3
+"""Rewrites Gowin's simulation netlist (.vo, one module instance per LUT and
+flip-flop) as plain assigns and always blocks, which Icarus runs several times
+faster. The primitives' behaviour is taken from Gowin's simlib/gw2a/prim_sim.v;
+sim/tb_netlist.v runs both side by side to check the result.
+
+    netlist_fast.py t80.vo out.v new_module_name
+"""
+import collections
+import re
+import sys
+
+PRIM = re.compile(r'^(LUT[1-4]|ALU|DFF[A-Z]*|MUX2_LUT[5-8]|RAM16S4|RAM16SDP4|'
+                  r'IBUF|OBUF|INV|GND|VCC|GSR|pROM)\s+(\\\S+\s|\w+)\s*\($')
+
+ALU_S = {0: '({0}) ^ ({1})', 1: '({0}) ^ ~({1})',
+         2: '({2}) ? ({0}) ^ ({1}) : ({0}) ^ ~({1})', 3: '({0}) ^ ~({1})',
+         4: '({0}) ^ ~({1})', 5: '~({0}) ^ ({1})', 6: '({0})', 7: '~({0})',
+         8: '({2}) ? ({0}) : ~({0})', 9: '({0}) & ({1})'}
+ALU_C = {0: '({0})', 1: '({0})', 2: '({0})', 3: "1'b1", 4: '({0})',
+         5: '({1})', 6: "1'b0", 7: "1'b1", 8: '({0})', 9: '({0}) & ({1})'}
+
+
+def main(src, dst, name):
+    lines = open(src, encoding='latin-1').read().splitlines()
+    head, instances, params = [], [], collections.defaultdict(dict)
+    i = 0
+    seen_instance = False
+    while i < len(lines):
+        line = lines[i]
+        m = PRIM.match(line.rstrip())
+        if m:
+            seen_instance = True
+            kind, inst = m.group(1), m.group(2).strip()
+            ports = {}
+            i += 1
+            body = []
+            while True:
+                body.append(lines[i].strip())
+                if lines[i].rstrip().endswith(');'):
+                    break
+                i += 1
+            text = ' '.join(body)[:-2].strip()
+            for pm in re.finditer(r'\.(\w+)\(((?:[^()]|\([^()]*\))*)\)', text):
+                ports[pm.group(1)] = pm.group(2).strip() + ' '
+            instances.append((kind, inst, ports))
+        elif line.startswith('defparam'):
+            d = re.match(r'defparam\s+(\\\S+|\w+)\s*\.(\w+)\s*=\s*(.*?);', line)
+            if not d:
+                sys.exit('defparam not understood: ' + line)
+            params[d.group(1).strip()][d.group(2)] = d.group(3).strip()
+        elif line.startswith('endmodule'):
+            break
+        elif not seen_instance:
+            head.append(line)
+        elif line.strip():
+            sys.exit('line not understood: ' + line)
+        i += 1
+
+    out = []
+    for line in head:
+        if line.startswith('`timescale'):
+            continue
+        out.append(re.sub(r'^module\s+\w+', 'module ' + name, line))
+    clocked = collections.defaultdict(list)     # clock -> statements
+    grouped = collections.defaultdict(list)     # (clock, reset, ce)
+    asynchronous = collections.defaultdict(list)
+    n = 0
+    counts = collections.Counter()
+    for kind, inst, p in instances:
+        n += 1
+        counts[kind] += 1
+        par = params.get(inst, {})
+        if kind.startswith('LUT'):
+            width = int(kind[3])
+            init = par.get('INIT', "%d'h0" % (1 << width))
+            index = ', '.join(p['I%d' % k] for k in range(width - 1, -1, -1))
+            out.append('localparam [%d:0] L%d = %s;' % ((1 << width) - 1, n, init))
+            out.append('assign %s= L%d[{%s}];' % (p['F'], n, index))
+        elif kind == 'ALU':
+            mode = int(par.get('ALU_MODE', '0'))
+            a = (p['I0'], p['I1'], p.get('I3', "1'b0 "))
+            out.append('wire S%d = %s;' % (n, ALU_S[mode].format(*a)))
+            out.append('assign %s= S%d ^ (%s);' % (p['SUM'], n, p['CIN']))
+            if 'COUT' in p:
+                out.append('assign %s= S%d ? (%s) : (%s);'
+                           % (p['COUT'], n, p['CIN'], ALU_C[mode].format(*a)))
+        elif kind.startswith('MUX2'):
+            out.append('assign %s= (%s) ? (%s) : (%s);'
+                       % (p['O'], p['S0'], p['I1'], p['I0']))
+        elif kind in ('IBUF', 'OBUF'):
+            out.append('assign %s= %s;' % (p['O'], p['I']))
+        elif kind == 'INV':
+            out.append('assign %s= ~(%s);' % (p['O'], p['I']))
+        elif kind == 'GND':
+            out.append("assign %s= 1'b0;" % p['G'])
+        elif kind == 'VCC':
+            out.append("assign %s= 1'b1;" % p['V'])
+        elif kind == 'GSR':
+            pass
+        elif kind.startswith('RAM16'):
+            for b in range(4):
+                out.append('reg [15:0] M%d_%d = %s;'
+                           % (n, b, par.get('INIT_%d' % b, "16'h0000")))
+            read = p['AD'] if kind == 'RAM16S4' else p['RAD']
+            write = p['AD'] if kind == 'RAM16S4' else p['WAD']
+            out.append('wire [3:0] A%d = %s;' % (n, read))
+            out.append('wire [3:0] W%d = %s;' % (n, write))
+            out.append('wire [3:0] I%d = %s;' % (n, p['DI']))
+            out.append('assign %s= {M%d_3[A%d], M%d_2[A%d], M%d_1[A%d], M%d_0[A%d]};'
+                       % (p['DO'], n, n, n, n, n, n, n, n))
+            stmt = 'if (%s) begin %s end' % (
+                p['WRE'], ' '.join('M%d_%d[W%d] <= I%d[%d];' % (n, b, n, n, b)
+                                   for b in range(4)))
+            clocked[p['CLK']].append(stmt)
+        elif kind == 'pROM':
+            width = int(par['BIT_WIDTH'])
+            if par.get('READ_MODE', "1'b0") != "1'b0" or par.get('RESET_MODE') != '"SYNC"' or width not in (8, 16, 32):
+                sys.exit('pROM mode not handled')
+            whole = 0
+            for k in range(64):
+                v = par.get('INIT_RAM_%02X' % k)
+                if v:
+                    whole |= int(v.split("'h")[1].replace('_', ''), 16) << (256 * k)
+            depth = 16384 // width
+            low = {8: 3, 16: 4, 32: 5}[width]
+            out.append('reg [31:0] PR%d [0:%d];' % (n, depth - 1))
+            out.append('initial begin')
+            out += ["  PR%d[%d] = 32'h%x;" % (n, w, (whole >> (w * width)) & ((1 << width) - 1))
+                    for w in range(depth)]
+            out.append('end')
+            out.append('reg [31:0] Q%d = 32\'d0;' % n)
+            out.append('wire [13:0] PA%d = %s;' % (n, p['AD']))
+            out.append('assign %s= Q%d;' % (p['DO'], n))
+            clocked[p['CLK']].append(
+                "if (%s) Q%d <= 32'd0; else if (%s) Q%d <= PR%d[PA%d[13:%d]];"
+                % (p['RESET'], n, p['CE'], n, n, n, low))
+        elif kind.startswith('DFF'):
+            ones = kind in ('DFFS', 'DFFSE', 'DFFP', 'DFFPE')
+            init = par.get('INIT', "1'b1" if ones else "1'b0")
+            out.append('reg Q%d = %s;' % (n, init))
+            out.append('assign %s= Q%d;' % (p['Q'], n))
+            load = 'Q%d <= %s;' % (n, p['D'])
+            ce = p.get('CE')
+            if kind in ('DFF', 'DFFE'):
+                grouped[(p['CLK'], None, ce)].append((None, load))
+            elif kind in ('DFFR', 'DFFRE', 'DFFS', 'DFFSE'):
+                pin, value = ('SET', 1) if ones else ('RESET', 0)
+                grouped[(p['CLK'], p[pin], ce)].append(
+                    ("Q%d <= 1'b%d;" % (n, value), load))
+            elif kind in ('DFFC', 'DFFCE', 'DFFP', 'DFFPE'):
+                pin, value = ('PRESET', 1) if ones else ('CLEAR', 0)
+                asynchronous[(p['CLK'], p[pin], ce)].append(
+                    ("Q%d <= 1'b%d;" % (n, value), load))
+            else:
+                sys.exit('flip-flop not handled: ' + kind)
+        else:
+            sys.exit('primitive not handled: ' + kind)
+
+    def body(items, reset, ce):
+        loads = ' '.join(load for _, load in items)
+        if ce is not None:
+            loads = 'if (%s) begin %s end' % (ce, loads)
+        if reset is not None:
+            loads = 'if (%s) begin %s end else begin %s end' % (
+                reset, ' '.join(r for r, _ in items), loads)
+        return loads
+
+    for (clk, reset, ce), items in grouped.items():
+        clocked[clk].append(body(items, reset, ce))
+    for clk, stmts in clocked.items():
+        out.append('always @(posedge %s) begin' % clk)
+        out += ['  ' + s for s in stmts]
+        out.append('end')
+    controls = {}
+    for (clk, asyn, ce), items in asynchronous.items():
+        if asyn not in controls:
+            controls[asyn] = 'R%d' % (len(controls) + 1)
+            out.append('wire %s = %s;' % (controls[asyn], asyn))
+        r = controls[asyn]
+        out.append('always @(posedge %s or posedge %s)' % (clk, r))
+        out.append('  ' + body(items, r, ce))
+    print('%d groups of flip-flops' % (len(grouped) + len(asynchronous)))
+    out.append('endmodule')
+    open(dst, 'w').write('// generated by tools/netlist_fast.py from Gowin\'s '
+                         'netlist of the T80; do not edit\n`timescale 1ns/1ps\n'
+                         + '\n'.join(out) + '\n')
+    print('%s: %s' % (dst, ', '.join('%d %s' % (v, k) for k, v in sorted(counts.items()))))
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    main(*sys.argv[1:])
+=== new tang20k/tools/ppm2png.py 20
+#!/usr/bin/env python3
+"""in.ppm out.png, for looking at simulated pictures."""
+import struct
+import sys
+import zlib
+
+data = open(sys.argv[1], "rb").read().split(b"\n", 3)
+width, height = map(int, data[1].split())
+pixels = data[3]
+raw = b"".join(b"\0" + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
+
+
+def chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+open(sys.argv[2], "wb").write(
+    b"\x89PNG\r\n\x1a\n"
+    + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+=== new tang20k/tools/prepare.py 149
+#!/usr/bin/env python3
+"""Makes gen/ from the upstream sources: the files that need a change.
+
+  gen/t80/*.vhd   upstream T80, with the "entity" keyword and one operand
+                  width that Gowin's VHDL front end insists on, and its
+                  decoder kept out of block RAM
+  gen/ym2149.sv   upstream sound chip, two array literals rewritten so that
+                  Icarus Verilog accepts them too (same file for both)
+  gen/zx8x.hex    the ROM image of rtl/zx8x.mif (8K ZX81, 4K ZX80)
+
+Each change is also written to patches/ as a diff against upstream. Upstream
+is never edited. Fails if the upstream text is not what is expected.
+"""
+import difflib
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(__file__).resolve().parent.parent
+up = root / "upstream" / "ZX81_MiSTer"
+gen = root / "gen"
+patches = root / "patches"
+
+
+def write_patch(name, pairs):
+    out = []
+    for label, old, new in pairs:
+        out += difflib.unified_diff(old.splitlines(True), new.splitlines(True),
+                                    "a/" + label, "b/" + label)
+    (patches / name).write_text("".join(out), newline="")
+
+
+def t80():
+    (gen / "t80").mkdir(parents=True, exist_ok=True)
+    pairs, changed = [], 0
+    for f in ("T80", "T80pa", "T80_ALU", "T80_MCode", "T80_Reg"):
+        old = (up / "rtl/T80" / (f + ".vhd")).read_bytes().decode("latin-1")
+        new, n = re.subn(r"(?m)^(\s*\w+\s*:\s*)work\.(T80)", r"\1entity work.\2", old)
+        changed += n
+        if f == "T80":
+            # block I/O flags: Quartus accepts the unequal operands, VHDL does
+            # not; the meaning is "the low three bits"
+            new, m = re.subn(r'ioq and x"7"', 'ioq and "000000111"', new)
+            if m != 1:
+                sys.exit("T80.vhd: expected one 'ioq and x\"7\"', found %d" % m)
+        if f in ("T80", "T80_MCode"):
+            # Left to itself, Gowin puts part of the instruction decoder into a
+            # block RAM clocked on every cycle; its slow output missed timing.
+            # As logic it is faster and one block RAM is freed.
+            new, m = re.subn(r"(?m)^(end %s;)" % f,
+                             '\tattribute syn_romstyle : string;\r\n'
+                             '\tattribute syn_romstyle of %s : entity is "logic";\r\n'
+                             % f + r"\1", new)
+            if m != 1:
+                sys.exit(f + ".vhd: end of the entity not found")
+        (gen / "t80" / (f + ".vhd")).write_bytes(new.encode("latin-1"))
+        pairs.append(("rtl/T80/%s.vhd" % f, old, new))
+    if changed != 4:
+        sys.exit("T80: expected 4 instantiations to change, found %d" % changed)
+    write_patch("t80-gowin.patch", pairs)
+
+
+def ym2149():
+    old = (up / "rtl/ym2149.sv").read_bytes().decode("latin-1").replace("\r\n", "\n")
+    new, n1 = re.subn(r"ymreg\s*<= '\{default:0\};",
+                      "for (int i = 0; i < 16; i = i + 1) ymreg[i] <= 8'd0;", old)
+    m = re.search(r"wire \[7:0\] volTable\[64\] = '\{(.*?)\};", new, re.S)
+    if n1 != 1 or not m:
+        sys.exit("ym2149.sv is not the expected text")
+    values = re.findall(r"8'h([0-9a-fA-F]{2})", m.group(1))
+    if len(values) != 64:
+        sys.exit("ym2149.sv: volume table has %d entries" % len(values))
+    table = ["function [7:0] volTable(input [5:0] i);", "\tcase (i)"]
+    table += ["\t\t6'd%d: volTable = 8'h%s;" % (i, v) for i, v in enumerate(values)]
+    table += ["\tendcase", "endfunction"]
+    new = new[:m.start()] + "\n".join(table) + new[m.end():]
+    new, n2 = re.subn(r"volTable\[([ABC])\]", r"volTable(\1)", new)
+    if n2 != 3:
+        sys.exit("ym2149.sv: expected 3 uses of the volume table")
+    # declarations before their first use
+    for decl, before in (("reg [7:0] addr;\n", "assign ACTIVE"),
+                         ("reg [7:0] ymreg[16];\n", "assign ACTIVE"),
+                         ("reg [7:0] dout;\n", "assign DO = dout;")):
+        if new.count(decl) != 1 or new.count(before) != 1:
+            sys.exit("ym2149.sv: cannot move " + decl.strip())
+        new = new.replace(decl, "")
+        new = new.replace(before, decl + before)
+    # Registers that upstream leaves to power up as zero would stay unknown in
+    # a simulation. Those declared inside blocks move to the module, and a
+    # block for simulation only zeroes them all; synthesis is not affected.
+    local = ["reg [3:0]  cnt_div;", "reg        noise_div;", "reg [16:0] poly17;",
+             "reg [4:0]  noise_gen_cnt;", "reg [11:0] tone_gen_cnt[1:3];",
+             "reg [15:0] env_gen_cnt;", "reg env_hold;", "reg env_inc;"]
+    for decl in local:
+        new, k = re.subn(r"(?m)^[ \t]+" + re.escape(decl) + r"\n", "", new)
+        if k != 1:
+            sys.exit("ym2149.sv: declaration not found: " + decl)
+    mark = "assign ACTIVE"
+    new = new.replace(mark, "\n".join(local) + "\n" + mark)
+    zeros = ["ena_div", "ena_div_noise", "cnt_div", "noise_div", "noise_gen_op",
+             "poly17", "noise_gen_cnt", "tone_gen_op", "tone_gen_cnt[1]",
+             "tone_gen_cnt[2]", "tone_gen_cnt[3]", "env_ena", "env_gen_cnt",
+             "env_vol", "env_hold", "env_inc", "A", "B", "C"]
+    block = ("`ifdef SIMULATION\ninitial begin\n" +
+             "".join("\t%s = 0;\n" % z for z in zeros) + "end\n`endif\nendmodule")
+    if new.count("endmodule") != 1:
+        sys.exit("ym2149.sv: expected one module")
+    new = new.replace("endmodule", block)
+    (gen / "ym2149.sv").write_text(new)
+    write_patch("ym2149-icarus.patch", [("rtl/ym2149.sv", old, new)])
+
+
+def rom():
+    text = (up / "rtl/zx8x.mif").read_text()
+    data = {}
+    body = text[text.index("BEGIN") + 5:text.rindex("END")]
+    for line in body.split(";"):
+        line = line.strip()
+        if not line:
+            continue
+        addr, values = line.split(":")
+        a = int(addr.strip().strip("[]").split("..")[0], 16)
+        if ".." in addr:
+            lo, hi = addr.strip().strip("[]").split("..")
+            for x in range(int(lo, 16), int(hi, 16) + 1):
+                data[x] = int(values.split()[0], 16)
+            continue
+        for i, v in enumerate(values.split()):
+            data[a + i] = int(v, 16)
+    if sorted(data) != list(range(12288)):
+        sys.exit("zx8x.mif: expected exactly 12288 bytes, got %d" % len(data))
+    (gen / "zx8x.hex").write_text("".join("%02x\n" % data[i] for i in range(12288)))
+    (gen / "zx8x.bin").write_bytes(bytes(data[i] for i in range(12288)))
+
+
+def machine_diff():
+    """rtl/zx_machine.sv against the file it is derived from, for review."""
+    old = (up / "ZX81.sv").read_bytes().decode("latin-1").replace("\r\n", "\n")
+    new = (root / "rtl" / "zx_machine.sv").read_text()
+    write_patch("zx_machine.diff", [("ZX81.sv", old, new)])
+
+
+gen.mkdir(exist_ok=True)
+patches.mkdir(exist_ok=True)
+t80()
+ym2149()
+rom()
+machine_diff()
+print("gen/ prepared")
+=== new tang20k/tools/t80_netlist.tcl 20
+# Turns the upstream T80 (VHDL) into Gowin's Verilog simulation netlist, so
+# that Icarus can run the very processor that is built. Run from build/t80:
+#   gw_sh ../../tools/t80_netlist.tcl
+set root ../..
+set_device GW2AR-LV18QN88C8/I7 -name GW2AR-18C
+add_file $root/gen/t80/T80_ALU.vhd
+add_file $root/gen/t80/T80_MCode.vhd
+add_file $root/gen/t80/T80_Reg.vhd
+add_file $root/gen/t80/T80.vhd
+add_file $root/gen/t80/T80pa.vhd
+add_file $root/sim/t80_wrap.v
+set_option -synthesis_tool gowinsynthesis
+set_option -output_base_name t80
+set_option -vhdl_std vhd2008
+set_option -verilog_std sysv2017
+set_option -top_module t80_wrap
+set_option -use_sspi_as_gpio 1
+set_option -use_mspi_as_gpio 1
+set_option -gen_verilog_sim_netlist 1
+run all
+=== new tang20k/tools/timing_paths.py 22
+#!/usr/bin/env python3
+"""Lists violated timing paths of a Gowin report, grouped:
+timing_paths.py impl/pnr/sms_tr_content.html [count]"""
+import collections
+import html
+import re
+import sys
+
+page = open(sys.argv[1], errors="replace").read()
+rows = [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", c))).strip()
+         for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)]
+        for r in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S)]
+bad = [r for r in rows if len(r) >= 8 and r[0].isdigit()
+       and re.match(r"^-\d+\.\d+$", r[1])]
+show = int(sys.argv[2]) if len(sys.argv) > 2 else 30
+for r in bad[:show]:
+    print(f"{r[1]} {r[2]} -> {r[3]}  delay {r[-1]}")
+groups = collections.Counter(
+    ("/".join(r[2].split("/")[:4]), "/".join(r[3].split("/")[:4])) for r in bad)
+print(len(bad), "listed violated paths")
+for key, n in groups.most_common():
+    print(n, key)
+=== new tang20k/vendor/porting/companion_rom_loader.v 174
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Loads one cartridge or ROM file that the FPGA Companion has mounted as a
+// drive, and delivers it as a byte stream with flow control. For a core with no
+// menu processor of its own (see porting notes, section 2).
+//
+// Connect to one slot of NanoMig's sd_card.v (rstart[n], image_mounted[n]).
+// The file is read one 512 byte sector at a time into a block RAM and handed on
+// from there, so the consumer may take as long as it likes per byte. Works with
+// contiguous files (the card is read directly) and with fragmented ones (the
+// Companion translates every sector).
+//
+// Written for this project; simulated by porting/sim/run.sh, NOT yet run on a
+// board.
+module companion_rom_loader #(
+    parameter [31:0]  MAX_BYTES   = 32'd4194304,  // larger files are refused
+    // clocks to wait after a mount before the first request, as 2^SETTLE_BITS.
+    // The Companion sends "inserted" and then, separately, the start sector of a
+    // contiguous file; asking in between would take the slow path needlessly.
+    parameter integer SETTLE_BITS = 16,
+    // clocks `loading` stays high after the last byte was taken, so that the
+    // consumer's last memory write can finish in load mode (1..255)
+    parameter [7:0]   TAIL_CLOCKS = 8'd16
+) (
+    input  wire        clk,            // the clock of sd_card.v
+    input  wire        reset,          // configuration or PLL reset only, never
+                                       // the console's reset
+
+    // sd_card.v, one slot
+    input  wire        mounted,        // image_mounted[slot]
+    input  wire [63:0] image_size,     // sd_card's image_size
+    output wire        sd_rstart,      // rstart[slot]
+    output reg  [31:0] sd_rsector,     // rsector
+    input  wire        sd_rbusy,
+    input  wire        sd_rdone,
+    input  wire        sd_outen,
+    input  wire [8:0]  sd_outaddr,
+    input  wire [7:0]  sd_outbyte,
+    output wire        sd_active,      // owns the card interface (for a second user)
+
+    // the core
+    output reg         loading,        // a file is on its way; falls only when
+                                       // the whole file has been delivered
+    output reg         loaded,         // the last file arrived completely
+    output reg         start,          // one clock: reset your write pointer
+    output reg  [31:0] size,           // bytes of the file, valid from `start`
+    output reg         rejected,       // the last file was larger than MAX_BYTES
+    output wire [7:0]  data,
+    output reg         valid,          // `data` is the next byte of the file
+    input  wire        ready           // taken when valid and ready
+);
+    localparam [2:0] IDLE = 3'd0, SETTLE = 3'd1, REQUEST = 3'd2, TRANSFER = 3'd3,
+                     FETCH = 3'd4, SEND = 3'd5, TAIL = 3'd6;
+
+    reg [2:0]             state;
+    reg                   dirty;   // an abandoned request may still complete: the
+                                   // next completion must be thrown away
+    reg [SETTLE_BITS-1:0] wait_cnt;
+    reg [31:0]            left;    // bytes still to deliver
+    reg [8:0]             index;   // position in the sector buffer
+    reg [7:0]             tail_cnt;
+
+    assign sd_rstart = state == REQUEST;
+    assign sd_active = state == REQUEST || state == TRANSFER || dirty;
+
+    // the sector buffer, one block RAM
+    reg [7:0] sector_buf [0:511];
+    reg [7:0] buf_q;
+    wire      buf_we = sd_outen && (state == REQUEST || state == TRANSFER) && !dirty;
+    always @(posedge clk) begin
+        if (buf_we) sector_buf[sd_outaddr] <= sd_outbyte;
+        buf_q <= sector_buf[index];
+    end
+    assign data = buf_q;
+
+    wire size_zero = image_size == 64'd0;
+    wire size_big  = image_size > {32'd0, MAX_BYTES};
+
+    always @(posedge clk) begin
+        if (reset) begin
+            state <= IDLE;
+            dirty <= 1'b0;
+            loading <= 1'b0;
+            loaded <= 1'b0;
+            start <= 1'b0;
+            rejected <= 1'b0;
+            size <= 32'd0;
+            left <= 32'd0;
+            valid <= 1'b0;
+            index <= 9'd0;
+            sd_rsector <= 32'd0;
+            wait_cnt <= {SETTLE_BITS{1'b0}};
+            tail_cnt <= 8'd0;
+        end else begin
+            start <= 1'b0;
+
+            if (mounted) begin
+                // Whatever was going on is over. A request already made may
+                // have been accepted by sd_card and will then still complete.
+                if (state == REQUEST || state == TRANSFER) dirty <= 1'b1;
+                valid <= 1'b0;
+                index <= 9'd0;
+                sd_rsector <= 32'd0;
+                wait_cnt <= {SETTLE_BITS{1'b0}};
+                if (!size_zero && !size_big) begin
+                    state <= SETTLE;
+                    size <= image_size[31:0];
+                    left <= image_size[31:0];
+                    loading <= 1'b1;
+                    loaded <= 1'b0;
+                    rejected <= 1'b0;
+                    start <= 1'b1;
+                end else begin
+                    // Ejected (size 0) or too large. A finished game keeps
+                    // running. A load that was cut short leaves `loading` high,
+                    // so half a game is never started; the next file restarts.
+                    state <= state == TAIL ? TAIL : IDLE;
+                    if (size_big) rejected <= 1'b1;
+                end
+            end else case (state)
+                SETTLE: begin
+                    wait_cnt <= wait_cnt + 1'b1;
+                    if (&wait_cnt) state <= REQUEST;
+                end
+                // Hold the request until the card starts on it. There is no
+                // time limit: the Companion may be busy for a long time.
+                // (sd_rdone here can only be the end of an abandoned transfer
+                // that was already running: stay and keep asking)
+                REQUEST:
+                    if (sd_rdone) dirty <= 1'b0;
+                    else if (sd_rbusy) state <= TRANSFER;
+                TRANSFER:
+                    if (sd_rdone) begin
+                        if (dirty) begin
+                            dirty <= 1'b0;
+                            state <= REQUEST;          // now the one wanted
+                        end else begin
+                            index <= 9'd0;
+                            state <= FETCH;
+                        end
+                    end
+                FETCH: begin                           // block RAM read
+                    valid <= 1'b1;
+                    state <= SEND;
+                end
+                SEND:
+                    if (ready) begin
+                        valid <= 1'b0;
+                        left <= left - 32'd1;
+                        if (left == 32'd1) begin
+                            tail_cnt <= 8'd1;
+                            state <= TAIL;
+                        end else if (index == 9'd511) begin
+                            index <= 9'd0;
+                            sd_rsector <= sd_rsector + 32'd1;
+                            state <= REQUEST;
+                        end else begin
+                            index <= index + 9'd1;
+                            state <= FETCH;
+                        end
+                    end
+                TAIL: begin
+                    tail_cnt <= tail_cnt + 8'd1;
+                    if (tail_cnt >= TAIL_CLOCKS) begin
+                        loading <= 1'b0;
+                        loaded <= 1'b1;
+                        state <= IDLE;
+                    end
+                end
+                default: ;
+            endcase
+        end
+    end
+endmodule
+=== new tang20k/zx81.cst 55
+// Tang Nano 20K pins, as in loader/loader.cst (verified on this board).
+
+IO_LOC "clk" 4;
+IO_PORT "clk" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// companion (Pico) SPI: MiSTle M0S pins 0..4
+IO_LOC "spi_miso" 42;
+IO_PORT "spi_miso" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_mosi" 41;
+IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_csn" 56;
+IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_sck" 54;
+IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_irqn" 51;
+IO_PORT "spi_irqn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+
+IO_LOC "sd_clk" 83;
+IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_cmd" 82;
+IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[0]" 84;
+IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[1]" 85;
+IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[2]" 80;
+IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[3]" 81;
+IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC "leds_n[0]" 15;
+IO_LOC "leds_n[1]" 16;
+IO_LOC "leds_n[2]" 17;
+IO_LOC "leds_n[3]" 18;
+IO_LOC "leds_n[4]" 19;
+IO_LOC "leds_n[5]" 20;
+IO_PORT "leds_n[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "leds_n[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+
+// HDMI
+IO_LOC "tmds_clk_p" 33,34;
+IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[0]" 35,36;
+IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[1]" 37,38;
+IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[2]" 39,40;
+IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
+
+// The SDRAM needs no constraints: it is inside the package and Gowin connects
+// the ports by their names.
+=== new tang20k/zx81.sdc 13
+// 27 MHz crystal and the three clocks made from it
+create_clock -name clk_osc -period 37.037 -waveform {0 18.518} [get_ports {clk}]
+create_clock -name clk_x5 -period 2.694 -waveform {0 1.347} [get_nets {clk_x5}]
+create_clock -name clk_pixel -period 13.468 -waveform {0 6.734} [get_nets {clk_pixel}]
+// 27 MHz * 27 / 14 = 52.07 MHz: machine, Companion, SD card, SDRAM
+create_clock -name clk_sys -period 19.204 -waveform {0 9.602} [get_nets {clk_sys}]
+// the SPI clock from the Pico (20 MHz)
+create_clock -name clk_spi -period 50 -waveform {0 25} [get_ports {spi_sck}]
+// 48 kHz, made from the pixel clock and handed to the HDMI packet logic
+create_clock -name clk_audio -period 20833.333 -waveform {0 10416.666} [get_nets {clk_audio}]
+// crossings between these are by toggles, synchronisers and values that are
+// held still while the other side looks
+set_clock_groups -asynchronous -group [get_clocks {clk_spi}] -group [get_clocks {clk_sys}] -group [get_clocks {clk_pixel clk_x5}] -group [get_clocks {clk_audio}] -group [get_clocks {clk_osc}]

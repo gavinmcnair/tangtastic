@@ -8,6 +8,16 @@ Not built here: this system uses the released core of its own project, unchanged
 
 All credit belongs to that project.
 
+## Starting point and changes
+
+Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit. This core is the origin's own release, so there is no patch.
+
+None. The core is NanoMig's own released binary, used unchanged (cores/amiga500/README.md: "Not built here"; working copy amiga500/README.md: submodule "unchanged"). There is no source patch to offer.
+
+### Known limits
+- The README states it was tested on the board by the author: works. No change was made, so there is nothing of ours to adopt.
+- Release/commit discrepancy: our development note says v0.15 build, this repository pins v0.16-beta by hash (see origin.txt).
+
 ## Getting it
 
     python3 server/make_folder.py --upstream

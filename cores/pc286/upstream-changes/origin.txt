@@ -1,0 +1,34 @@
+pc286 - origins
+
+1. Main origin (the patch is against this one)
+   Repository : https://github.com/carlosbravoa/286-on-tang-nano20k
+   Commit     : 25b778e6ec4c436db1a3fa9ebf09f5c2da0ad740  (author date 2026-11-26)
+   Licence    : GPL-3.0-or-later (LICENSE at the repository root, GNU GPL version 3 text)
+   How known  : cores/pc286/README.md "Where it comes from" gives 25b778e6ec4c; the full hash was
+                read from the pinned clone our build script (tools/fetch.sh, build.sh, prepare.py:
+                COMMITS) checks out, and the same full hash was fetched afresh and verified
+                (git rev-parse HEAD) before diffing.
+
+2. CPU origin (used WITHOUT changes, so it is not in the patch)
+   Repository : https://github.com/aitorgomez-net/SPK286
+   Commit     : f1e40898645e256c220468b4a813c0b1fd302d74
+   Licence    : MIT (LICENSE at the repository root)
+   How known  : README table, tools/fetch.sh, tools/prepare.py. prepare.py takes its rtl/ files, the
+                generated microcode files and two packages as they are; it leaves out four files of
+                the hardware task switch (spk286_task_switch_service, spk286_tss_service,
+                spk286_tss_descriptor_service, spk286_task_segment_service) and uses the origin 286
+                project's stand-in for spk286_task_switch_service (rtl/cpu_trim/). Nothing in SPK286 is edited.
+
+3. Also used, not in the patch: four SD-card/SPI modules (mcu_spi, sd_card, sd_rw, sdcmd_ctrl) from
+   MiSTle-Dev/NanoMig and sector_dpram.v from MiSTle-Dev/MiSTeryNano. They carry no licence of their
+   own, are fetched by the build and are not edited by this patch.
+
+Patch: pc286-since-25b778e6ec4c.patch
+  - Normal unified diff (GPL origin). Paths are relative to the root of origin 1; SPK286 is not touched.
+  - It is the result of applying our cores/pc286/patches/286.patch (10 origin files changed) plus our
+    own files at the paths the build uses (rtl/, tools/, board/pc286.* , build.sh, build.tcl, config.xml).
+  - Left out on purpose: integration/pico-pc286.patch (a patch to our Pico firmware, not to this project),
+    LICENSE, LICENCES.md, README.md, .gitignore (overlay files).
+  - Binary files: none.
+  - Verification: git apply --check on a clean copy of origin 1 at 25b778e6ec4c: OK; after applying,
+    all 136 text files of the target tree compare byte for byte identical (0 mismatches).
