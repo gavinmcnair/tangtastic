@@ -97,9 +97,9 @@ work around it. The cores you cannot supply ready-made are built in step 7.
     tar xzf release/tang-cores.tar.gz
     openFPGALoader -b tangnano20k -f tang-cores/loader.fs
 
-The person follows `docs/flashing-the-tang.md`. The Tang must be plugged into the computer, not into the Pico's USB connection. Tell the person
+The person follows `docs/flashing-the-tang.md`. The Tang must be plugged into the computer, not into the Pico's USB host. Tell the person
 this replaces what is in the board's flash, and let them run it. Then they move
-the Tang back to the Pico's USB connection (no JTAG wires are used or needed).
+the Tang back to the Pico's USB host, the USB-A socket wired to GPIO pins GP2 and GP3, not the Pico's micro-USB port (no JTAG wires are used or needed).
 
 ## 6. The person's files
 
@@ -187,7 +187,7 @@ End with a short note for the person:
 | Gowin build: no timing / other result | report the log's last 30 lines; do not publish the core |
 | checker: 401 or wrong password | credentials; ask the person; never print them |
 | box: "Server not reachable" | address, same network, server running (`docs/getting-started.md`, last table) |
-| a core will not load | the Tang's USB-C must be plugged into the Pico's USB connection (it powers the Tang and programs the cores; no JTAG wires), not into a computer |
+| a core will not load | the Tang's USB-C must be plugged into the Pico's USB host, the socket on GP2/GP3 (it powers the Tang and programs the cores; no JTAG wires), not into a computer |
 
 ## Where things are
 

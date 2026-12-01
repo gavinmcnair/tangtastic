@@ -9,9 +9,9 @@ From parts on the desk to a menu of games. Allow an evening.
 | Sipeed Tang Nano 20K | the FPGA board |
 | Raspberry Pi Pico 2 W | runs the system software |
 | microSD card | in the Tang's slot; FAT32 or exFAT |
-| USB-A socket (or breakout) | on the Pico; the Tang plugs into it (see below) |
+| USB-A socket (or breakout) | wired to the Pico's GPIO pins GP2 and GP3: this is the USB host the Tang plugs into (see below) |
 | USB hub | **required** if anything else is connected: joysticks, keyboards, memory cards and so on |
-| Five wires (and a ground wire if you like) | the five signals between Pico and Tang, plus the USB connection |
+| Five wires (and a ground wire if you like) | the five signals between Pico and Tang, plus the USB wiring to the socket |
 | HDMI screen, USB keyboard and/or gamepad | Bluetooth pads and keyboards also pair from the menu. Tested over Bluetooth: 8BitDo SF30, Stadia controller, Xbox 360 controller |
 | A computer on the same network | to serve the files; any computer that stays on |
 
@@ -35,7 +35,7 @@ These pins are the same as in MiSTle's wiring diagram for the Tang Nano 20K,
 (MISO is the Tang-to-Pico data line, MOSI the Pico-to-Tang one, CSN the chip
 select, SCK the clock, IRQ the interrupt). **That diagram also shows a +5V wire
 between the two boards. Do not connect it**: the Tang is powered through its USB
-cable from the Pico's USB connection (below), and a second live feed would join two
+cable from the Pico's USB host (below), and a second live feed would join two
 supplies. Connect only the five signals, and ground if you want it.
 
 **Ground:** the USB cable from the Pico already joins the two boards' grounds, so
@@ -44,7 +44,10 @@ here. MiSTle's diagram includes it, it does no harm (the two grounds are already
 the same), and it gives the fast SPI signals a short return path, so leave it in
 unless you have tested without.
 
-The USB-A socket the Tang (or a hub) plugs into:
+**The USB for the Tang comes off the Pico's GPIO pins, not off its micro-USB port.** The Pico
+makes a USB host on pins GP2 (D+) and GP3 (D-). Wire a USB-A socket (or breakout) to them, as the small
+USB-A breakout at the top right of MiSTle's diagram is (GND, D+, D-, VBUS); the
+Tang (or a hub) plugs into that socket:
 
 | USB | Pico 2 W |
 |---|---|
@@ -53,17 +56,17 @@ The USB-A socket the Tang (or a hub) plugs into:
 | GND | GND |
 | 5 V | a 5 V supply that can power the Tang (see below) |
 
-**The Tang's USB-C port plugs into this USB connection from the Pico, and it
+**The Tang's USB-C port plugs into this USB host on the Pico's GPIO pins, and it
 powers the Tang.** The Pico loads each core into the Tang over it, as USB
 programming. **No JTAG wires are needed**, and none should be connected. The
-Pico has one USB socket for this, so **a USB hub is required if you connect
+Pico has one such USB host, so **a USB hub is required if you connect
 anything else** (joysticks, keyboards, memory cards and so on): the Tang and every
 peripheral plug into the hub, and the hub plugs into the Pico. Use a hub that can
 power everything on it. The Tang must stay on the Pico's side, not on your
 computer, or no core can be loaded.
 
-The Pico's own micro-USB port is used to install the system software (and can
-power the Pico). How the 5 V of the USB-A socket is supplied depends on your
+The Pico's own micro-USB port is not used for the Tang: it is for installing the system
+software (and can power the Pico). How the 5 V of the USB-A socket is supplied depends on your
 hardware; these documents do not prescribe it. The Pico, the Tang and the hub
 must share a ground, and two supplies must not be joined on the same 5 V line.
 
@@ -102,7 +105,7 @@ your **computer**:
 
 (Gowin's Programmer does the same job. Step by step, with a try-first option and
 problems: [flashing the Tang](flashing-the-tang.md).) This replaces whatever the board held in
-its flash. Then plug the Tang back into the Pico's USB connection.
+its flash. Then plug the Tang back into the Pico's USB host (the socket on GP2/GP3).
 
 ## 5. Set up a server
 
@@ -163,4 +166,4 @@ A game is downloaded once and kept on the card.
 | "Server not reachable" | the address on the Network page; that the server is running; that both are on the same network |
 | 401 | user name or password |
 | HTTPS fails on a home server | `server_ca.pem` on the card ([server](server.md)) |
-| A core will not load | that the Tang's USB-C is plugged into the Pico's USB connection, not into a computer |
+| A core will not load | that the Tang's USB-C is plugged into the Pico's USB host (the socket on GP2/GP3), not into a computer |

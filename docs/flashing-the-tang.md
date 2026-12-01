@@ -58,7 +58,7 @@ Gowin's own Programmer does the same job if you prefer a window.
 
 ## 6. Put it back
 
-Plug the Tang's USB-C into the Pico's USB connection (see
+Plug the Tang's USB-C into the Pico's USB host, the USB-A socket on GP2/GP3 (see
 [getting started](getting-started.md), step 1), put the card in, and carry on with
 step 5 there.
 

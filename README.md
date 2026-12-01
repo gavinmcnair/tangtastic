@@ -9,8 +9,10 @@ after the first download, so the second start is quick.
 
 The wiring is small: five signal wires between the two boards, using the pins of
 [MiSTle's diagram](https://github.com/MiSTle-Dev/FPGA-Companion/blob/main/src/rp2040/pico_tn20k.png)
-but **without its +5V wire**, and the Tang's USB-C plugged into the Pico's USB socket, which powers the
-Tang and loads each machine into it. **No JTAG wires are needed**, and a separate ground wire is probably
+but **without its +5V wire**, and the Tang's USB-C plugged into the Pico's USB host, which powers the
+Tang and loads each machine into it. That USB host is made from two of the Pico's GPIO pins
+(GP2 and GP3, to a USB-A socket or breakout, as at the top right of MiSTle's diagram), **not** the
+Pico's own micro-USB port. **No JTAG wires are needed**, and a separate ground wire is probably
 unnecessary because the USB cable shares ground. Anything else you plug in (joysticks, keyboards, memory
 cards) needs a USB hub between the Pico and the Tang.
 
