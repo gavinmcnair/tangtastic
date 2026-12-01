@@ -141,7 +141,8 @@ Then set Wi-Fi and the server's address on the box.
 
 ## Screenshots
 
-Drawn in simulation from these cores and the menu, using free software only.
+Drawn in simulation from these cores and the menu, using free software only. The Commodore pictures are
+the machines' own boot screens, simulated from each core's source, without the SD card, HDMI or drive.
 
 | | |
 |---|---|
@@ -151,6 +152,10 @@ Drawn in simulation from these cores and the menu, using free software only.
 | FreeDOS | Minerva and our SuperBASIC demos |
 | ![Mega Drive](docs/images/megadrive.png) | ![NES](docs/images/nes.png) |
 | our test cartridge | our test cartridge |
+| ![Commodore 64](docs/images/c64.png) | ![Commodore 16](docs/images/c16.png) |
+| C64 boot screen (DolphinDOS KERNAL built in) | C16 boot screen (BASIC V3.5) |
+| ![VIC-20](docs/images/vic20.png) | |
+| VIC-20 boot screen (BASIC V2) | |
 
 ## What is where
 

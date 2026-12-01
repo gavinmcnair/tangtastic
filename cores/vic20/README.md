@@ -8,6 +8,10 @@ Not built here: this system uses the released core of its own project, unchanged
 
 All credit belongs to that project.
 
+![VIC-20](../../docs/images/vic20.png)
+
+The core's boot screen: CBM BASIC V2, unexpanded. Drawn in simulation of the core (processor, video chip and built-in ROMs), without the SD card, HDMI or drive. BASIC is built into the core, so no ROM file is needed.
+
 ## Starting point and changes
 
 Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit. This core is the origin's own release, so there is no patch.
