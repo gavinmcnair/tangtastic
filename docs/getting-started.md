@@ -100,7 +100,8 @@ your **computer**:
     tar xzf release/tang-cores.tar.gz
     openFPGALoader -b tangnano20k -f tang-cores/loader.fs
 
-(Gowin's Programmer does the same job.) This replaces whatever the board held in
+(Gowin's Programmer does the same job. Step by step, with a try-first option and
+problems: [flashing the Tang](flashing-the-tang.md).) This replaces whatever the board held in
 its flash. Then plug the Tang back into the Pico's USB connection.
 
 ## 5. Set up a server

@@ -124,7 +124,7 @@ For someone who has built a MiSTle machine before:
     git submodule update --init --depth 1
     system/setup-sdk.sh && system/build.sh          # or release/system.uf2
     tar xzf release/tang-cores.tar.gz
-    openFPGALoader -b tangnano20k -f tang-cores/loader.fs    # once
+    openFPGALoader -b tangnano20k -f tang-cores/loader.fs    # once, see docs/flashing-the-tang.md
     python3 server/make_folder.py --upstream
     python3 server/core_server.py 18090
 

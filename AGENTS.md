@@ -93,7 +93,7 @@ work around it. The cores you cannot supply ready-made are built in step 7.
     tar xzf release/tang-cores.tar.gz
     openFPGALoader -b tangnano20k -f tang-cores/loader.fs
 
-The Tang must be plugged into the computer, not into the Pico's USB connection. Tell the person
+The person follows `docs/flashing-the-tang.md`. The Tang must be plugged into the computer, not into the Pico's USB connection. Tell the person
 this replaces what is in the board's flash, and let them run it. Then they move
 the Tang back to the Pico's USB connection (no JTAG wires are used or needed).
 
