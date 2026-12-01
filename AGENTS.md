@@ -82,6 +82,10 @@ copy `system.uf2` onto the drive that appears. (You may tell them; you cannot do
 
 ## 4. Make the server folder
 
+A quick alternative for a first try: `python3 server/make_starter.py --folder DIR` makes a
+folder with the menu, the ready-made cores and empty (0-byte) placeholder files. Placeholders
+are not real ROMs or games: tell the person to replace them (`PLACEHOLDERS.txt`).
+
     python3 server/make_folder.py --upstream      # default folder: sdcard/
 
 This puts the menu and every ready-made core in `sdcard/`, downloaded files

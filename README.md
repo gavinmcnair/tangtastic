@@ -67,7 +67,7 @@ interchangeable with theirs.
 
 1. [Getting started](docs/getting-started.md): parts, wiring, first start
 2. [Setting up a server](docs/server.md)
-3. [Your own games, software and ROMs](docs/your-files.md)
+3. [Your own games, software and ROMs](docs/your-files.md) (or the ready-made [server starter](docs/server.md#quick-start-the-server-starter))
 4. [Building](docs/building.md)
 
 **No games and no system ROMs are included.** You bring your own.

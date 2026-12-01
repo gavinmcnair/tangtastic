@@ -1,0 +1,32 @@
+EMPTY PLACEHOLDER FILES - REPLACE THEM
+======================================
+
+Every file listed here is EMPTY (0 bytes). It only shows the name and the place a
+real file must go. This package contains no games and no system ROMs. Replace each
+file with your own copy, keeping the name exactly (for the ROMs, the part after
+"_0x" is the address it is written to), or delete the placeholder.
+
+System ROMs, which these systems need before they start. They go in the system's
+flash_layout folder. If a file is still empty the box refuses to start the system
+and says "A NEEDED FILE IS NOT ON THE CARD":
+
+  Amiga 500/flash_layout/kick13_0x400000.rom          Kickstart 1.3
+  Atari ST/flash_layout/tos104uk_0x100000.img         TOS 1.04
+  Commodore 64/flash_layout/c1541_cbm_dos_0x200000.bin  1541 drive ROM
+  Mac/flash_layout/mac_plus_rom_0x480000.bin          Macintosh Plus ROM
+  MSX/flash_layout/nextor_wondertang_0x500000.bin     Nextor disk ROM
+
+Games. One empty placeholder game sits in each system that is included, so the
+folder shows up in the menu with something in it. It does nothing if started.
+Delete it and add your own games to the same folder:
+
+  Game Boy/disk/       .gb .gbc
+  Mega Drive/disk/     .md .bin
+  NES/disk/            .nes
+  Sinclair QL/disk/    .ql .rom
+  Uzebox/disk/         .uze
+  PC 286/disk/         .hdd .vhd .img (a disk image)
+
+The other systems (Amiga, Apple II, Atari ST and so on) have no core here: run
+"python3 server/make_folder.py --upstream" from the repository, or build the core,
+to add them. See docs/your-files.md for every system's folder name and file types.

@@ -4,7 +4,36 @@ The box fetches everything from a web server that you run: the menu, the cores,
 your games, and any ROMs your cores need. What goes into the folder is described
 in [your files](your-files.md).
 
-You need [Caddy](https://caddyserver.com) 2.8 or later and Python 3.
+## Quick start: the server starter
+
+The fastest way to see the menu is the **server starter**, `tangtastic-server-starter.tar.gz`
+on the [releases page](https://github.com/gavinmcnair/tangtastic/releases) (or make it
+with `python3 server/make_starter.py --tar starter.tar.gz`). It is a ready server folder:
+
+- the menu and the six cores that may be shipped ready-made (Game Boy, Mega Drive, NES,
+  PC 286, Sinclair QL, Uzebox);
+- **empty (0-byte) placeholder files** where your own games and system ROMs go. They are
+  not real files: replace each with your own copy under the same name, or delete it.
+  `PLACEHOLDERS.txt` in the folder lists them all. A system ROM that is still empty
+  stops that system with "A NEEDED FILE IS NOT ON THE CARD".
+
+Unpack it and start a server inside the folder. The simplest, with only Python 3:
+
+    tar xzf tangtastic-server-starter.tar.gz
+    cd tangtastic-server
+    python3 -m http.server 18090
+
+or the project's own server, which also sends compressed copies and notices files you
+add while it runs (needs Caddy; run from a clone of this repository):
+
+    python3 server/core_server.py 18090 --directory /path/to/tangtastic-server
+
+Plain `python3 -m http.server` passes `server/check_server.py` apart from one harmless
+line: it answers a write attempt with 501 where the checker expects 405.
+Add the other systems with `python3 server/make_folder.py --upstream --folder /path/to/tangtastic-server`.
+The rest of this guide is the longer set-up.
+
+For the longer set-up you need [Caddy](https://caddyserver.com) 2.8 or later and Python 3.
 
 ## How it works
 
