@@ -67,10 +67,14 @@ interchangeable with theirs.
 ## Start here
 
 1. [Getting started](docs/getting-started.md): parts, wiring, first start
-2. [Setting up a server](docs/server.md)
-3. [Your own games, software and ROMs](docs/your-files.md) (or the ready-made [server starter](docs/server.md#quick-start-the-server-starter))
-4. [Settings files](docs/config-files.md): `config.ini`, `server.ini`, per-machine `.ini` and the menu hotkey
-5. [Building](docs/building.md)
+2. [Flashing the menu into the Tang](docs/flashing-the-tang.md): once, with openFPGALoader
+3. [Setting up a server](docs/server.md)
+4. [Your own games, software and ROMs](docs/your-files.md) (or the ready-made [server starter](docs/server.md#quick-start-the-server-starter)), including where each system ROM goes in the flash
+5. [Settings files](docs/config-files.md): `config.ini`, `server.ini`, per-machine `.ini` and the menu hotkey
+6. [Building](docs/building.md)
+7. [Licences](docs/licences.md)
+
+**Ready-made downloads** are on the [releases page](https://github.com/gavinmcnair/tangtastic/releases): the Pico system software (`.uf2`), the Tang menu (`.fs`) and a server starter folder with empty placeholder ROMs.
 
 **No games and no system ROMs are included.** You bring your own.
 
@@ -126,7 +130,7 @@ For someone who has built a MiSTle machine before:
     git submodule update --init --depth 1
     system/setup-sdk.sh && system/build.sh          # or release/system.uf2
     tar xzf release/tang-cores.tar.gz
-    openFPGALoader -b tangnano20k -f tang-cores/loader.fs    # once, see docs/flashing-the-tang.md
+    openFPGALoader -b tangnano20k -f tang-cores/loader.fs    # once
     python3 server/make_folder.py --upstream
     python3 server/core_server.py 18090
 
