@@ -91,11 +91,39 @@ Experimental cores, not yet tried on hardware, are built the same way:
 
 ## ROMs in the board's flash
 
-Some cores read a ROM from the Tang's flash. Put the file in the system's
-`flash_layout/` folder with exactly the name above: the part `_0x......` is the
-address it is written to. When you start a game, the menu compares what the
-flash holds. If it differs it **asks**, and writes only if you hold fire or
-Enter for two seconds. A gamepad or keyboard must be connected to answer.
+Some cores read a ROM from the Tang's flash. **You never write these yourself, and
+you need no computer or flashing tool for them: the box does it.** Put the file in
+the system's `flash_layout/` folder on your server (or on the card) with exactly the
+name above: the part `_0x......` is the address it is written to. The box downloads
+what it needs, checks it, and writes every required ROM of that system into the
+flash on its own, so one start of the system sets them all up. When you start a game, the menu compares what the
+flash holds. If a file is missing or differs it **asks first**, and writes only if you hold fire or
+Enter for two seconds (a gamepad or keyboard must be connected to answer). It leaves
+flash that already matches alone, so the question comes only the first time and after
+you change a file.
+
+## Where each ROM goes in the flash
+
+The number in each file name is the flash address it is written to. They were chosen
+so that **no two overlap**, and the menu (below `0x100000`) is never touched. Only
+the range `0x100000` to `0x7FFFFF` is written, in 64 KB blocks, and no one file may be
+larger than 4 MB.
+
+| System | From | To | Size used here | File name |
+|---|---|---|---|---|
+| Atari ST | `0x100000` | `0x12FFFF` | 192 KB | `tos104uk_0x100000` |
+| Commodore 64 | `0x200000` | `0x20FFFF` | 64 KB | `c1541_cbm_dos_0x200000` |
+| Amstrad CPC | `0x2C0000` | `0x2DFFFF` | 128 KB | `cpc_boot_0x2C0000` |
+| Amiga 500 | `0x400000` | `0x47FFFF` | 512 KB | `kick13_0x400000` |
+| Mac | `0x480000` | `0x49FFFF` | 128 KB | `mac_plus_rom_0x480000` |
+| MSX | `0x500000` | `0x51FFFF` | 128 KB | `nextor_wondertang_0x500000` |
+| BBC Micro | `0x600000` | `0x63FFFF` | 256 KB | `beeb_mmfs_0x600000` |
+
+Sizes are those of the files the cores here were tried with. The Amiga's file fills
+its space exactly up to the Mac's start address, so it must not grow; the others have
+room. To add a system of your own, pick a start address on a 64 KB boundary in a range
+that no row above uses (for example `0x680000` to `0x7FFFFF`), and name its file the
+same way. Check first that no core of yours keeps its own data there.
 
 ## Saves
 

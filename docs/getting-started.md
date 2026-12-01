@@ -138,7 +138,10 @@ Both can also be written on the card beforehand, from your computer:
 Without any setting the box asks `http://tang.local:18090/`, so a computer named
 `tang` running `server/core_server.py` needs no address typed.
 
-The passwords on the card are readable by anyone who has the card.
+The passwords on the card are readable by anyone who has the card. Every file the
+box reads (fixed network address, time server, a pad button for the menu, a
+machine's default disks and its menu hotkey) is listed in
+[settings files](config-files.md).
 
 ## Using it
 

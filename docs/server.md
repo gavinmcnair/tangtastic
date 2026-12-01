@@ -14,7 +14,8 @@ with `python3 server/make_starter.py --tar starter.tar.gz`). It is a ready serve
   PC 286, Sinclair QL, Uzebox);
 - **empty (0-byte) placeholder files** where your own games and system ROMs go. They are
   not real files: replace each with your own copy under the same name, or delete it.
-  `PLACEHOLDERS.txt` in the folder lists them all. A system ROM that is still empty
+  `PLACEHOLDERS.txt` in the folder lists them all. The box writes the real ones
+  into the Tang's flash itself, once you replace them. A system ROM that is still empty
   stops that system with "A NEEDED FILE IS NOT ON THE CARD".
 
 Unpack it and start a server inside the folder. The simplest, with only Python 3:

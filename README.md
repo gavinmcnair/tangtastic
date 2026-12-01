@@ -52,6 +52,7 @@ It also means a new machine only has to speak the same protocol to join: see
   games insert both disks; folders become categories.
 - **System ROMs in flash**: machines that need a ROM (Kickstart, TOS, the Mac ROM and so on) have it
   written to the board's flash once, after the menu asks you.
+- **System ROMs flashed for you**: put the ROM files a system needs in its `flash_layout/` folder on your server and the box writes them into the Tang's flash itself, after asking you to confirm. No flashing tool is needed for them.
 - **Optional enhanced audio** on the machines that support it: the BBC Micro and ZX Spectrum have a Sound
   setting (Original, Clean, Wide, Hollow, Echo, Bass), and the Master System, Game Gear and Mega Drive can
   switch their FM sound (and, on the Mega Drive, PSG sound) on or off. All are in the machine's F12 menu.
@@ -68,7 +69,8 @@ interchangeable with theirs.
 1. [Getting started](docs/getting-started.md): parts, wiring, first start
 2. [Setting up a server](docs/server.md)
 3. [Your own games, software and ROMs](docs/your-files.md) (or the ready-made [server starter](docs/server.md#quick-start-the-server-starter))
-4. [Building](docs/building.md)
+4. [Settings files](docs/config-files.md): `config.ini`, `server.ini`, per-machine `.ini` and the menu hotkey
+5. [Building](docs/building.md)
 
 **No games and no system ROMs are included.** You bring your own.
 

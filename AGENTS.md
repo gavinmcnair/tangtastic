@@ -196,6 +196,7 @@ End with a short note for the person:
 | `cores/<name>/README.md` | origin project, licence, build steps, what is proven on hardware |
 | `docs/getting-started.md` | wiring, flashing, first start |
 | `docs/server.md` | server setup, HTTPS, passwords |
+| `docs/config-files.md` | `config.ini`, `server.ini`, per-machine `.ini`, the hotkey and other settings |
 | `docs/your-files.md` | folder layout, rules, system table |
 | `docs/building.md` | tools and build options |
 | `docs/licences.md` | which cores may be passed on in built form |
