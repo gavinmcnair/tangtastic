@@ -1,0 +1,85 @@
+--- a/pce_sdram_bank2_client.v
++++ b/pce_sdram_bank2_client.v
+@@ -12,9 +12,9 @@
+ // clock group. b2_req and b2_ack are toggles; the ack comes back through
+ // a 3-flop synchroniser.
+ //
+-// Address: ram_addr[20:2] is the word address inside the client's own bank.
+-// ROM starts at 0 and work RAM's base sets only bit 21, so the bank-local
+-// address is just that slice.
++// Address: ram_addr[21:2]. Bits 20:2 are the word address inside a bank and
++// bit 21 picks the second ROM bank (changed for the 2.5 MB HuCard: upstream
++// used ram_addr[20:2] only, so a ROM above 2 MB wrapped onto its own start).
+ //
+ // Writes: DQM is active low. A byte write enables one lane from ram_addr[1:0]
+ // with the byte copied to all four; a word write enables two lanes. Reads
+@@ -34,7 +34,7 @@
+     parameter ENABLE_CACHE = 0,
+     // Cache lines when ENABLE_CACHE=1: 1, 2 or 4.
+     parameter CACHE_LINES  = 1,
+-    // 1 = also return the burst's second word on ram_dout_w2 (ROM's 8-byte lines).
++    // 1 = also return the pair's second word on ram_dout_w2 (ROM's 8-byte lines).
+     parameter WIDE_LINE = 0
+ ) (
+     input  wire        clk,  // clk_sys
+@@ -53,7 +53,7 @@
+     output reg         ram_busy,
+ 
+     // Engine side: one pce_sdram_bank2 client port, toggle handshake.
+-    output reg  [18:0] b2_addr,
++    output reg  [19:0] b2_addr,
+     output reg  [31:0] b2_din,
+     input  wire [31:0] b2_dout,
+     input  wire [31:0] b2_dout2,  // WIDE_LINE only
+@@ -84,7 +84,7 @@
+                                                    2'b00;
+ 
+ reg        cache_valid [0:3];
+-reg [18:0] cache_tag   [0:3];
++reg [19:0] cache_tag   [0:3];
+ reg [31:0] cache_data  [0:3];
+ reg [1:0]  fill_idx;  // line to fill or invalidate
+ integer    li;
+@@ -104,7 +104,7 @@
+ always @(posedge clk or negedge rstn) begin
+     if (!rstn) begin
+         state      <= A_IDLE;
+-        b2_addr    <= 19'd0;
++        b2_addr    <= 20'd0;
+         b2_din     <= 32'd0;
+         b2_dqm     <= 4'hF;
+         b2_req     <= 1'b0;
+@@ -127,7 +127,7 @@
+                 // Cache hit: no SDRAM access.
+                 if (ENABLE_CACHE && !ram_write &&
+                     cache_valid[ram_addr[3:2] & IDX_MASK] &&
+-                    cache_tag[ram_addr[3:2] & IDX_MASK] == ram_addr[20:2]) begin
++                    cache_tag[ram_addr[3:2] & IDX_MASK] == ram_addr[21:2]) begin
+                     ram_dout_w <= cache_data[ram_addr[3:2] & IDX_MASK];
+                     ram_dout   <= (ram_addr[1:0] == 2'd0) ? cache_data[ram_addr[3:2] & IDX_MASK][7:0]   :
+                                   (ram_addr[1:0] == 2'd1) ? cache_data[ram_addr[3:2] & IDX_MASK][15:8]  :
+@@ -135,13 +135,13 @@
+                                                              cache_data[ram_addr[3:2] & IDX_MASK][31:24];
+                     state      <= A_DONE;
+                 end else begin
+-                    b2_addr  <= ram_addr[20:2];
++                    b2_addr  <= ram_addr[21:2];
+                     b2_we    <= ram_write;
+                     fill_idx <= ram_addr[3:2] & IDX_MASK;
+                     if (ram_write) begin
+                         // A write drops the cached copy of its word.
+                         if (cache_valid[ram_addr[3:2] & IDX_MASK] &&
+-                            cache_tag[ram_addr[3:2] & IDX_MASK] == ram_addr[20:2])
++                            cache_tag[ram_addr[3:2] & IDX_MASK] == ram_addr[21:2])
+                             cache_valid[ram_addr[3:2] & IDX_MASK] <= 1'b0;
+                         if (ram_wword) begin
+                             b2_dqm <= ram_addr[1] ? 4'b0011 : 4'b1100;
+@@ -171,7 +171,7 @@
+         A_SETTLE:
+             if (settle_cnt >= SETTLE) begin
+                 ram_dout_w <= b2_dout;
+-                if (WIDE_LINE) ram_dout_w2 <= b2_dout2;  // the second word lands 1 clk_ram after the first
++                if (WIDE_LINE) ram_dout_w2 <= b2_dout2;  // the second word lands 2 clk_ram after the first
+                 ram_dout   <= (byte_sel == 2'd0) ? b2_dout[7:0]   :
+                               (byte_sel == 2'd1) ? b2_dout[15:8]  :
+                               (byte_sel == 2'd2) ? b2_dout[23:16] :

@@ -1,0 +1,227 @@
+--- a/dkong_obj.v
++++ b/dkong_obj.v
+@@ -56,6 +56,10 @@
+ 	input flip_screen
+ 	);
+ 
++// declared above its first use (Gowin and use before declaration)
++wire   [7:0]W_OBJ_DO_7C,W_OBJ_DO_7D,W_OBJ_DO_7E,W_OBJ_DO_7F;
++wire   [7:0]W_6H_Q;
++
+ //---- Debug ---------
+ //--------------------
+ 
+@@ -80,6 +84,13 @@
+ 
+ reg    [3:0]W_5F2_Q;
+ always@(negedge CLK_24M) W_5F2_Q <= W_5F2_QB;
++// The board clocks parts from 5F2's outputs and from other logic. Here every
++// such part is clocked by CLK_24M and takes its edge as an enable, on the same
++// (falling) edge that makes the signal rise, so it takes the values from just
++// before that edge. (Gowin cannot time derived clocks, and the line list's
++// data are due before the edge that moves its address.)
++wire W_5F2_RISE0 = !W_5F2_Q[0] && W_5F2_QB[0];
++wire W_5F2_RISE2 = !W_5F2_Q[2] && W_5F2_QB[2];
+ 
+ //----------  FLIP ----------------------------------------------------
+ wire   W_FLIP_1  = ~I_FLIPn ^ flip_screen;            // INV
+@@ -120,7 +131,8 @@
+ 
+ reg    [7:0]W_5L_Q;
+ reg    CLK_4L;
+-always@(negedge CLK_24M) CLK_4L = ~(I_H_CNT[0]&(~I_H_CNT[1]));
++wire   CLK_4L_D = ~(I_H_CNT[0]&(~I_H_CNT[1]));
++always@(negedge CLK_24M) CLK_4L <= CLK_4L_D;
+ 
+ wire   W_6L = ~(W_5L_Q[6]|W_5L_Q[7]);
+ wire   W_3P = ~(I_H_CNT[2]&I_H_CNT[3]&I_H_CNT[4]&I_H_CNT[5]&I_H_CNT[6]&I_H_CNT[7]&I_H_CNT[8] & W_6L);
+@@ -129,19 +141,19 @@
+ 
+ reg    W_4L_Q;
+ wire   RST_4L = ~I_H_CNT[9];
+-always@(posedge CLK_4L or negedge RST_4L)
++always@(negedge CLK_24M or negedge RST_4L)
+ begin
+-   if(RST_4L == 0) W_4L_Q <= 1'b0;
+-   else            W_4L_Q <= ~(W_7H&W_3P);
++   if(RST_4L == 0)                  W_4L_Q <= 1'b0;
++   else if(!CLK_4L && CLK_4L_D)     W_4L_Q <= ~(W_7H&W_3P);
+ end
+ 
+ wire   CLK_5L = ~(CLK_12M&(~I_H_CNT[9])&W_4L_Q&W_6L);
+ 
+ wire   W_5L_RST = ~I_H_CNT[9];
+-always@(posedge CLK_5L or negedge W_5L_RST)
++always@(posedge CLK_24M or negedge W_5L_RST)
+ begin
+    if(W_5L_RST == 1'b0) W_5L_Q <= 0;
+-   else                 W_5L_Q <= W_5L_Q + 1'b1;
++   else if(!CLK_5L)     W_5L_Q <= W_5L_Q + 1'b1;   // CLK_12M is about to fall
+ end
+ 
+ //------  PARTS 6M  ----------------------------------------------
+@@ -168,10 +180,10 @@
+ wire   [7:0]W_8H_D = W_78J_Q[7:0];
+ 
+ reg    [7:0]W_8H_Q;
+-always@(posedge W_5F2_Q[0]) W_8H_Q <= W_8H_D;
++always@(negedge CLK_24M) if (W_5F2_RISE0) W_8H_Q <= W_8H_D;
+ 
+ reg    [7:0]W_6J_Q;
+-always@(posedge W_5F2_Q[2]) W_6J_Q <= W_HD[7:0];
++always@(negedge CLK_24M) if (W_5F2_RISE2) W_6J_Q <= W_HD[7:0];
+ 
+ wire   [7:0]W_6K_D = !I_PESTPLCE ? 
+ 	{W_6J_Q[7],I_CMPBLKn,~I_H_CNT[9],~(I_H_CNT[9]|W_FLIP_2),W_6J_Q[3:0]} :
+@@ -188,13 +200,15 @@
+ 
+ wire   W_8N_Q;
+ 
+-logic_74xx109 U_8N(
+-	.CLK(W_5F2_Q[0]),
+-	.RST(I_H_CNT[9]),
+-	.I_J(~W_RAM_7M_DOBn[0]),
+-	.I_K(1'b1),
+-	.O_Q(W_8N_Q)
+-	);
++// 74109 at 8N, J = match flag inverted, K = 1: sets on 5F2's first output when
++// the flag is clear, else holds; held clear while H[9] is low
++reg    W_8N_R;
++assign W_8N_Q = W_8N_R;
++always@(negedge CLK_24M or negedge I_H_CNT[9])
++begin
++   if(I_H_CNT[9] == 1'b0)   W_8N_R <= 1'b0;
++   else if(W_5F2_RISE0 && !W_RAM_7M_DOBn[0]) W_8N_R <= 1'b1;
++end
+ 
+ wire   W_6F = ~(W_8H_Q[4]&W_8H_Q[5]&W_8H_Q[6]&W_8H_Q[7]);
+ wire   W_5J = W_8N_Q|W_6F;
+@@ -212,7 +226,6 @@
+       W_6H_Q <= W_6H_Q;
+ end
+ */
+-wire    [7:0]W_6H_Q;
+ reg    [7:0]W_6H_Q_reg;
+ wire   W_6H_G = ~W_5F2_Q[1];
+ assign W_6H_Q = W_6H_G ? W_HD[7:0] : W_6H_Q_reg;
+@@ -266,8 +279,9 @@
+ 
+ //------  PARTS 3E & 4E  -----------------------------------------
+ reg    CLK_3E;
++wire   CLK_3E_D = ~(~(I_H_CNT[0]&W_6K_Q[5])& CLK_12M);
+ always@(negedge CLK_24M)
+-   CLK_3E <= ~(~(I_H_CNT[0]&W_6K_Q[5])& CLK_12M);
++   CLK_3E <= CLK_3E_D;
+ //wire CLK_3E = ~(~(I_H_CNT[0]&W_6K_Q[5])& CLK_12M);
+ 
+ wire   [7:0]W_3E_LD_DI = W_78K_Q[7:0];
+@@ -275,7 +289,8 @@
+ wire   W_3E_RST = W_5F1_Q[3]|W_6K_Q[5];
+ wire   W_3E_LD  = W_5F1_Q[1];
+ reg    [7:0]W_3E_Q;
+-always@(posedge CLK_3E)
++always@(negedge CLK_24M)
++if(!CLK_3E && CLK_3E_D)
+ begin
+    if(W_3E_LD == 1'b0) 
+       W_3E_Q <= W_3E_LD_DI;
+@@ -294,23 +309,31 @@
+ 
+ wire   [7:0]W_RAM_2EH_AB = W_3E_Q[7:0]^{8{W_6K_Q[4]}};
+ 
+-ram_2EH7M U_2EH_7M(
+-// 256_6
+-.I_CLKA(CLK_24M),
+-.I_ADDRA(W_RAM_2EH_AB),
+-.I_DA(W_RAM_2EH_DI),
+-.I_CEA(1'b1),
+-.I_WEA(~CLK_3E),
+-.O_DA(W_RAM_2EH_DO),
+-// 64_9
+-.I_CLKB(~CLK_24M),
+-.I_ADDRB(W_RAM_7M_AB),
+-.I_DB(W_RAM_7M_DIB),
+-.I_CEB(1'b1),
+-.I_WEB(~CLK_5L),
+-.O_DB(W_RAM_7M_DOB)
++// the line buffer (2E, 2H) and the list of the sprites on the line (7M), each
++// showing its new data while it writes, as the original's RAM does
++reg    [5:0]line_ram[0:255];
++reg    [5:0]line_q;
++assign W_RAM_2EH_DO = line_q;
++always@(posedge CLK_24M)
++begin
++   if(~CLK_3E) begin
++      line_ram[W_RAM_2EH_AB] <= W_RAM_2EH_DI;
++      line_q <= W_RAM_2EH_DI;
++   end else
++      line_q <= line_ram[W_RAM_2EH_AB];
++end
+ 
+-);
++reg    [8:0]list_ram[0:63];
++reg    [8:0]list_q;
++assign W_RAM_7M_DOB = list_q;
++always@(negedge CLK_24M)
++begin
++   if(~CLK_5L) begin
++      list_ram[W_RAM_7M_AB] <= W_RAM_7M_DIB;
++      list_q <= W_RAM_7M_DIB;
++   end else
++      list_q <= list_ram[W_RAM_7M_AB];
++end
+ 
+ //------  PARTS 3K  ----------------------------------------------
+ always@(posedge CLK_24M)
+@@ -325,7 +348,6 @@
+ 	{W_6J_Q[6],W_6H_Q[6:0],W_8H_Q[3:0]^{{4{W_6H_Q[7]}}}} :
+ 	{W_6J_Q[7:0],W_8H_Q[3:0]^{4{W_6H_Q[6]}}};
+ 
+-wire   [7:0]W_OBJ_DO_7C,W_OBJ_DO_7D,W_OBJ_DO_7E,W_OBJ_DO_7F;
+ 
+ /*
+ obj1 obj1 (
+@@ -335,6 +357,10 @@
+ 	);
+ */
+ dpram #(12,8) obj1 (
++	.enable_a(1'b1),
++	.wren_a(1'b0),
++	.data_a(8'd0),
++	.enable_b(1'b1),
+ 	.clock_a(CLK_24M),
+ 	.address_a(W_ROM_OBJ_AB),
+ 	.q_a(W_OBJ_DO_7C),
+@@ -352,6 +378,10 @@
+ 	);
+ */
+ dpram #(12,8) obj2 (
++	.enable_a(1'b1),
++	.wren_a(1'b0),
++	.data_a(8'd0),
++	.enable_b(1'b1),
+ 	.clock_a(CLK_24M),
+ 	.address_a(W_ROM_OBJ_AB),
+ 	.q_a(W_OBJ_DO_7D),
+@@ -369,6 +399,10 @@
+ 	);
+ */
+ dpram #(12,8) obj3 (
++	.enable_a(1'b1),
++	.wren_a(1'b0),
++	.data_a(8'd0),
++	.enable_b(1'b1),
+ 	.clock_a(CLK_24M),
+ 	.address_a(W_ROM_OBJ_AB),
+ 	.q_a(W_OBJ_DO_7E),
+@@ -386,6 +420,10 @@
+ 	);
+ */
+ dpram #(12,8) obj4 (
++	.enable_a(1'b1),
++	.wren_a(1'b0),
++	.data_a(8'd0),
++	.enable_b(1'b1),
+ 	.clock_a(CLK_24M),
+ 	.address_a(W_ROM_OBJ_AB),
+ 	.q_a(W_OBJ_DO_7F),

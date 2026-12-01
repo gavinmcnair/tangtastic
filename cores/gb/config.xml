@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Game Boy / Game Boy Color core: menu shown by the FPGA Companion -->
+<config name="GameBoy" version="0">
+  <actions>
+    <action name="init">
+      <load file="gameboy.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="gameboy.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="save_ram">
+      <set id="W" value="1"/>
+      <delay ms="10"/>
+      <set id="W" value="0"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="Game Boy">
+    <fileselector label="Cartridge" ext="gb;gbc" index="0" action="hide"/>
+    <fileselector label="Save file" ext="sav" index="1" action="hide"/>
+    <button label="Save game now" action="save_ram"/>
+    <menu label="Video">
+      <list label="Screen:" id="Z" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x768" value="1"/>
+        <listentry label="1024x600" value="2"/>
+        <listentry label="800x480" value="3"/>
+      </list>
+      <list label="Colours:" id="P" default="0">
+        <listentry label="Grey" value="0"/>
+        <listentry label="Green" value="1"/>
+        <listentry label="Pocket" value="2"/>
+        <listentry label="Light" value="3"/>
+        <listentry label="Amber" value="4"/>
+      </list>
+      <list label="GBC LCD:" id="C" default="0">
+        <listentry label="Corrected" value="0"/>
+        <listentry label="Raw" value="1"/>
+      </list>
+      <list label="Filter:" id="D" default="0">
+        <listentry label="Sharp" value="0"/>
+        <listentry label="Grid" value="1"/>
+        <listentry label="Lines" value="2"/>
+      </list>
+    </menu>
+    <menu label="System">
+      <list label="Model:" id="M" default="0">
+        <listentry label="Auto" value="0"/>
+        <listentry label="GB" value="1"/>
+        <listentry label="GBC" value="2"/>
+      </list>
+      <list label="Boot logo:" id="F" default="0">
+        <listentry label="Full" value="0"/>
+        <listentry label="Fast" value="1"/>
+      </list>
+      <list label="Autosave:" id="A" default="1">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="Menu pauses:" id="U" default="1">
+        <listentry label="No" value="0"/>
+        <listentry label="Yes" value="1"/>
+      </list>
+      <list label="A/B:" id="B" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Swapped" value="1"/>
+      </list>
+      <list label="Pad menu:" id="O" default="1">
+        <listentry label="Off" value="0"/>
+        <listentry label="Hold Se+St" value="1"/>
+      </list>
+      <list label="Volume:" id="V" default="4">
+        <listentry label="Mute" value="0"/>
+        <listentry label="25%" value="1"/>
+        <listentry label="50%" value="2"/>
+        <listentry label="75%" value="3"/>
+        <listentry label="100%" value="4"/>
+      </list>
+    </menu>
+    <button label="Save settings" action="save"/>
+    <button label="Reset game" action="reset_hide"/>
+  </menu>
+</config>

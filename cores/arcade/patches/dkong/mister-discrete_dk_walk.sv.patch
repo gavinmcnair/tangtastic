@@ -1,0 +1,11 @@
+--- a/mister-discrete/dk_walk.sv
++++ b/mister-discrete/dk_walk.sv
+@@ -18,7 +18,7 @@
+ );
+     wire signed[15:0] square_osc_out;
+     wire signed[15:0] v_control;
+-    wire signed[15:0] mixer_input[1:0];
++    wire [15:0] mixer_input[1:0];   // the type of the mixer's port
+ 
+     wire signed[15:0] walk_en_5volts;
+     wire signed[15:0] walk_en_5volts_filtered;

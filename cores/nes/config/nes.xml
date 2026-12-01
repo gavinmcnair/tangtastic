@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config name="NES" version="0">
+  <actions>
+    <action name="init">
+      <load file="nes.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="nes.ini"/>
+    </action>
+    <action name="reset_hide">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+      <hide/>
+    </action>
+    <action name="savram">
+      <set id="W" value="1"/>
+      <delay ms="10"/>
+      <set id="W" value="0"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+  <menu label="NES">
+    <fileselector label="Cartridge:" ext="nes" index="0" action="hide"/>
+    <fileselector label="Save file:" ext="sav" index="1"/>
+    <button label="Reset" action="reset_hide"/>
+    <button label="Write save now" action="savram"/>
+    <menu label="Settings">
+      <list label="Screen:" id="Z" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x768" value="1"/>
+        <listentry label="1024x600" value="2"/>
+        <listentry label="800x480" value="3"/>
+      </list>
+      <list label="Region:" id="N" default="0">
+        <listentry label="NTSC" value="0"/>
+        <listentry label="PAL" value="1"/>
+      </list>
+      <list label="A/B:" id="B" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Swapped" value="1"/>
+      </list>
+      <list label="X/Y turbo:" id="U" default="1">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="Sel+Start:" id="M" default="1">
+        <listentry label="Game" value="0"/>
+        <listentry label="Menu" value="1"/>
+      </list>
+      <list label="Autosave:" id="A" default="1">
+        <listentry label="Off" value="0"/>
+        <listentry label="Menu" value="1"/>
+      </list>
+      <list label="Volume:" id="V" default="3">
+        <listentry label="Off" value="0"/>
+        <listentry label="25%" value="1"/>
+        <listentry label="50%" value="2"/>
+        <listentry label="100%" value="3"/>
+      </list>
+    </menu>
+    <button label="Save settings" action="save"/>
+  </menu>
+</config>

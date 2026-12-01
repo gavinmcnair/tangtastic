@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config name="BBCMicro" version="0">
+  <actions>
+    <action name="init"><load file="bbcmicro.ini"/><set id="R" value="1"/></action>
+    <action name="ready"><set id="R" value="0"/></action>
+    <action name="save"><save file="bbcmicro.ini"/></action>
+    <action name="hide"><hide/></action>
+    <action name="break"><set id="B" value="1"/><delay ms="50"/><set id="B" value="0"/><hide/></action>
+    <action name="boot"><set id="S" value="1"/><set id="S" value="0"/><hide/></action>
+    <action name="reset"><set id="R" value="1"/><delay ms="50"/><set id="R" value="0"/><hide/></action>
+    <action name="roms"><set id="P" value="1"/><set id="P" value="0"/><hide/></action>
+  </actions>
+  <menu label="BBC Micro">
+    <fileselector label="Drive 0:" index="0" ext="ssd;dsd;mmb;img;vhd" action="hide"/>
+    <fileselector label="Drive 1:" index="1" ext="ssd;dsd" action="hide"/>
+    <button label="Boot disc" action="boot"/>
+    <button label="Break (F11)" action="break"/>
+    <button label="Power cycle" action="reset"/>
+    <menu label="Machine">
+      <list label="Auto boot:" id="A" default="1">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="2nd processor:" id="C" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="65C02" value="1"/>
+      </list>
+      <list label="Disc writes:" id="O" default="0">
+        <listentry label="Allowed" value="0"/>
+        <listentry label="Protected" value="1"/>
+      </list>
+      <list label="Disc sides:" id="K" default="0">
+        <listentry label="Auto" value="0"/>
+        <listentry label="SSD" value="1"/>
+        <listentry label="DSD" value="2"/>
+      </list>
+      <button label="Reload ROMs" action="roms"/>
+    </menu>
+    <menu label="ROMs">
+      <fileselector label="ROM D:" index="2" ext="rom;bin"/>
+      <fileselector label="ROM C:" index="3" ext="rom;bin"/>
+      <fileselector label="ROM B:" index="4" ext="rom;bin"/>
+      <fileselector label="ROM A:" index="5" ext="rom;bin"/>
+      <fileselector label="ROM F (BASIC):" index="6" ext="rom;bin"/>
+      <fileselector label="OS ROM:" index="7" ext="rom;bin"/>
+    </menu>
+    <menu label="Joystick">
+      <list label="Joystick:" id="J" default="0">
+        <listentry label="Digital" value="0"/>
+        <listentry label="Analogue" value="1"/>
+        <listentry label="Keys ZX:/" value="2"/>
+      </list>
+      <list label="Swap 1 and 2:" id="W" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+    </menu>
+    <menu label="Picture and sound">
+      <list label="Sound:" id="N" default="0">
+        <listentry label="Original" value="0"/>
+        <listentry label="Clean" value="1"/>
+        <listentry label="Wide" value="2"/>
+        <listentry label="Hollow" value="3"/>
+        <listentry label="Echo" value="4"/>
+        <listentry label="Bass" value="5"/>
+      </list>
+      <list label="Shape:" id="D" default="0">
+        <listentry label="Auto" value="0"/>
+        <listentry label="4:3" value="1"/>
+        <listentry label="16:9" value="2"/>
+        <listentry label="DVI, no sound" value="3"/>
+      </list>
+      <list label="Volume:" id="V" default="3">
+        <listentry label="Mute" value="0"/>
+        <listentry label="Low" value="1"/>
+        <listentry label="Medium" value="2"/>
+        <listentry label="High" value="3"/>
+        <listentry label="Maximum" value="4"/>
+      </list>
+    </menu>
+    <button label="Save settings" action="save"/>
+  </menu>
+</config>

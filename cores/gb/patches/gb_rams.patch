@@ -1,0 +1,38 @@
+--- a/vendor/opgbc/rtl/gb_port/gb_rams.sv
++++ b/vendor/opgbc/rtl/gb_port/gb_rams.sv
+@@ -27,16 +27,20 @@
+ );
+     reg [data_width-1:0] mem [0:(1<<addr_width)-1];
+ 
++    // The same write-through behaviour, spelled out: with the three instances
++    // of this module in gb.v written the short way (q_a <= data_a beside the
++    // write), Gowin 1.9.11.03 never finishes "Running inference".
++    reg [data_width-1:0] q_mem, d_hold;
++    reg                  wrote;
+     always @(posedge clock_a) begin
+         if (clken_a) begin
+-            if (wren_a) begin
+-                mem[address_a] <= data_a;
+-                q_a <= data_a;
+-            end else begin
+-                q_a <= mem[address_a];
+-            end
++            if (wren_a) mem[address_a] <= data_a;
++            else q_mem <= mem[address_a];
++            wrote <= wren_a;
++            d_hold <= data_a;
+         end
+     end
++    always @* q_a = wrote ? d_hold : q_mem;
+ 
+     assign q_b = {data_width{1'b0}};
+ endmodule
+@@ -84,6 +88,7 @@
+     output reg  [7:0] q
+ );
+     reg [7:0] rom [0:4095];
+-    initial $readmemh("rtl/gb_port/boot_rom.hex", rom);
++    // found beside this file (Gowin looks there; the simulation runs there)
++    initial $readmemh("boot_rom.hex", rom);
+     always @(posedge clk) q <= rom[addr];
+ endmodule

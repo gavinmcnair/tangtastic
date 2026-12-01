@@ -1,0 +1,159 @@
+diff --color -ruN a/engine/jt89/jt89.v b/engine/jt89/jt89.v
+--- a/engine/jt89/jt89.v	2026-11-25 23:06:15
++++ b/engine/jt89/jt89.v	2026-11-25 23:06:15
+@@ -46,6 +46,10 @@
+ 
+ assign ready = 1'b1;
+ 
++// declared before first use (strict Verilog tools)
++reg [3:0] clk_div;
++(* direct_enable = 1 *) reg cen_16;
++
+ jt89_mixer mix(
+     .clk    ( clk   ),
+     .clk_en ( clk_en), // uses main clock enable
+@@ -66,8 +70,6 @@
+ reg [2:0] ctrl3;
+ reg [2:0] regn;
+ 
+-reg [3:0] clk_div;
+-(* direct_enable = 1 *) reg cen_16;
+ 
+ always @(negedge clk )
+     if( rst ) begin
+diff --color -ruN a/engine/system.v b/engine/system.v
+--- a/engine/system.v	2026-11-25 23:06:15
++++ b/engine/system.v	2026-11-25 23:06:15
+@@ -232,16 +232,10 @@
+    wire [7:0]         GENIE_DI;
+    
+    // Game Genie
+-   CODES #(.ADDR_WIDTH(16), .DATA_WIDTH(8)) GAMEGENIE(
+-      .clk(clk_sys), 
+-      .reset(GG_RESET), 
+-      .enable((~GG_EN)), 
+-      .addr_in(A), 
+-      .data_in(D_out), 
+-      .code(GG_CODE), 
+-      .available(GG_AVAIL), 
+-      .genie_ovr(GENIE), 
+-      .genie_data(GENIE_DO));
++   // tang-sms: Game Genie removed
++   assign GENIE = 1'b0;
++   assign GENIE_DO = 8'h00;
++   assign GG_AVAIL = 1'b0;
+    
+    assign GENIE_DI = (GENIE) ? GENIE_DO : D_out;
+    
+@@ -298,33 +292,11 @@
+       .black_column(black_column), 
+       .reset_n(RESET_n));
+    
+-   vdp #(MAX_SPPL) vdp2_inst(
+-      .clk_sys(clk_sys),
+-      .ce_vdp(ce_vdp),
+-      .ce_pix(ce_pix),
+-      .ce_sp(ce_sp),
+-      .sp64(sp64),
+-      .HL(HL),
+-      .gg(gg),
+-      .ggres(ggres),
+-      .se_bank(vdp2_se_bank),
+-      .RD_n(vdp2_RD_n),
+-      .WR_n(vdp2_WR_n),
+-      .IRQ_n(vdp2_IRQ_n),
+-      .WR_direct(vram2_WR),
+-      .A_direct(A[13:8]),
+-      .A(A[7:0]),
+-      .D_in(D_in),
+-      .D_out(vdp2_D_out),
+-      .x(x),
+-      .y(y),
+-      .color(vdp2_color),
+-      .palettemode(palettemode),
+-      .y1(vdp2_y1),
+-      .ysj_quirk(ysj_quirk),
+-      .black_column(black_column),
+-      .reset_n(RESET_n)
+-   );
++   // tang-sms: second VDP (System E arcade) removed
++   assign vdp2_D_out = 8'h00;
++   assign vdp2_IRQ_n = 1'b1;
++   assign vdp2_color = 12'h000;
++   assign vdp2_y1 = 1'b0;
+    
+    jt89 psg_inst(
+       .clk(clk_sys),
+@@ -337,16 +309,9 @@
+       .rst((~RESET_n))
+    );
+    
+-   jt89 psg2_inst(
+-      .clk(clk_sys),
+-      .clk_en(ce_cpu),
+-      .wr_n(psg2_WR_n),
+-      .din(D_in),
+-      .mux(PSG_mux),
+-      .soundL(PSG2_outL),
+-      .soundR(PSG2_outR),
+-      .rst((~RESET_n))
+-   );
++   // tang-sms: second PSG (System E arcade) removed
++   assign PSG2_outL = 11'd0;
++   assign PSG2_outR = 11'd0;
+ 
+    opll fm(
+       .xin(clk_sys),
+@@ -435,17 +400,9 @@
+    assign nvram_d = D_in;
+    assign nvram_D_out = nvram_q;
+    
+-   // 16KB Boot ROM
+-   sprom #(.widthad_a(14), .init_file("mboot.hex")) boot_rom_inst(
+-      .clock(clk_sys), .address(A[13:0]), .q(boot_rom_D_out));
++   // tang-sms: boot ROM and arcade decryption removed (no BIOS is used)
++   assign key_a = 13'd0;
+    
+-   MC8123_rom_decrypt mc8123_inst(
+-      .clk(clk_sys), .m1((~M1_n)), .a(A), .d(mc8123_D_out), .prog_d(rom_do), .key_a(key_a), .key_d(key_d));
+-   
+-   SEGASYS1_DECT2 segadect2_inst(
+-      .clk(clk_sys), .mrom_m1((~M1_n)), .mrom_ad(A[14:0]), .mrom_dt(segadect2_D_out), 
+-      .rdt(rom_do), .ROMCL(ROMCL), .ROMAD(ROMAD), .ROMDT(ROMDT), .ROMEN(ROMEN));
+-   
+    // glue logic
+    assign bal_WR_n = (IORQ_n == 1'b0 & M1_n & A[7:0] == 8'b00000110 & gg) ? WR_n : 1'b1;
+    assign vdp_WR_n = (IORQ_n == 1'b0 & M1_n & A[7:6] == 2'b10 & (A[2] == 1'b0 | systeme == 1'b0)) ? WR_n : 1'b1;
+@@ -482,10 +439,7 @@
+          bootloader_n <= 1'b1;
+    end 
+    
+-   assign irom_D_out = (bootloader_n == 1'b0 & A[15:14] == 2'b00) ? boot_rom_D_out : 
+-                       (encrypt[1:0] == 2'b10 & A[15] == 1'b0) ? segadect2_D_out : 
+-                       (encrypt[0] & A[15] == 1'b0 | encrypt[1:0] == 2'b11 & A[14] == 1'b0) ? mc8123_D_out : 
+-                       rom_do;
++   assign irom_D_out = rom_do;
+    
+    always @(posedge clk_sys) begin
+       if (RESET_n == 1'b0) begin
+diff --color -ruN a/engine/vdp_sprites.v b/engine/vdp_sprites.v
+--- a/engine/vdp_sprites.v	2026-11-25 23:06:15
++++ b/engine/vdp_sprites.v	2026-11-25 23:06:15
+@@ -105,6 +105,7 @@
+       reg [8:0]         y9;
+       reg [8:0]         d9;
+       reg [8:0]         delta;
++      integer           k;
+ 
+       if (ce_spload) begin
+          
+@@ -112,7 +113,8 @@
+                                  // and one more pixel because the test here is made sync'ed
+                                  // by ce_spload which could be very early regarding ce_vdp
+             count <= 0;
+-            enable <= '{(MAX_SPPL+1){1'b0}};
++            for (k = 0; k <= MAX_SPPL; k = k + 1)
++               enable[k] <= 1'b0;
+             state <= COMPARE;
+             index <= {6{1'b0}};
+             overflow <= 1'b0;

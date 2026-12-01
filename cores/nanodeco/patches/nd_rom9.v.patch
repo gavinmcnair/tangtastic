@@ -1,0 +1,19 @@
+--- a/nd_rom9.v	2026-11-29 15:17:38
++++ b/nd_rom9.v	2026-11-29 15:17:38
+@@ -10,7 +10,7 @@
+     output reg [8:0] q1
+ );
+     reg [8:0] mem[0:2047];
+-    initial $readmemh(FILE, mem);
++    initial $readmemb(FILE, mem);   // NanoDeco: 9 bit binary (Gowin)
+     always @(posedge clk) q0 <= mem[a0];
+     always @(posedge clk) q1 <= mem[a1];
+ endmodule
+@@ -21,6 +21,6 @@
+     output reg [8:0] q
+ );
+     reg [8:0] mem[0:2047];
+-    initial $readmemh(FILE, mem);
++    initial $readmemb(FILE, mem);   // NanoDeco: 9 bit binary (Gowin)
+     always @(posedge clk) q <= mem[a];
+ endmodule

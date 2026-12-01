@@ -1,0 +1,108 @@
+--- a/src/keyboard.sv
++++ b/src/keyboard.sv
+@@ -58,6 +58,15 @@
+ wire [6:0] code = kbd_data[6:0];   
+ 
+ // Output addressed row to ULA
++// see "PC keys" below
++reg       pc_shift = 0;          // left Shift: a PC-style shifted character
++reg       sym_held = 0;          // Right Shift or Ctrl held: SYMBOL SHIFT stays down
++reg       combo = 0;
++reg       combo_caps = 0;
++reg [6:0] combo_code = 0;
++reg [5:0] combo_at = 0;
++reg [3:0] arrows = 0;       // left, down, up, right held: each its own key, so diagonals work
++
+ assign key_data = (!addr[8]  ? keys[0] : 5'b11111)
+                  &(!addr[9]  ? keys[1] : 5'b11111)
+                  &(!addr[10] ? keys[2] : 5'b11111)
+@@ -74,6 +83,37 @@
+ reg old_reset = 0;
+ reg old_toggle = 0;
+    
++reg [3:0] arrows_n;
++always @* begin
++	arrows_n = arrows;
++	case(code)
++		7'h50: arrows_n[0] = ~release_btn;
++		7'h51: arrows_n[1] = ~release_btn;
++		7'h52: arrows_n[2] = ~release_btn;
++		7'h4f: arrows_n[3] = ~release_btn;
++		default: ;
++	endcase
++end
++
++reg       pc_hit, pc_caps;
++reg [5:0] pc_at;        // {row, bit}
++always @* begin
++	pc_hit = 1'b1; pc_caps = 1'b0; pc_at = 6'd0;
++	case(code)
++		7'h2a: begin pc_caps = 1'b1; pc_at = {3'd4,3'd0}; end       // Backspace: DELETE
++		7'h29: begin pc_caps = 1'b1; pc_at = {3'd7,3'd0}; end       // Escape: BREAK
++		7'h1f: begin pc_hit = pc_shift; pc_at = {3'd5,3'd0}; end    // Shift 2: "
++		7'h34: pc_at = pc_shift ? {3'd3,3'd1} : {3'd4,3'd3};        // ' and @
++		7'h33: pc_at = pc_shift ? {3'd0,3'd1} : {3'd5,3'd1};        // ; and :
++		7'h36: pc_at = pc_shift ? {3'd2,3'd3} : {3'd7,3'd3};        // , and <
++		7'h37: pc_at = pc_shift ? {3'd2,3'd4} : {3'd7,3'd2};        // . and >
++		7'h38: pc_at = pc_shift ? {3'd0,3'd3} : {3'd0,3'd4};        // / and ?
++		7'h2d: pc_at = pc_shift ? {3'd4,3'd0} : {3'd6,3'd3};        // - and _
++		7'h2e: pc_at = pc_shift ? {3'd6,3'd2} : {3'd6,3'd1};        // = and +
++		default: pc_hit = 1'b0;
++	endcase
++end
++
+ always @(posedge clk_sys) begin
+ 	old_reset <= reset;
+ 	old_toggle <= kbd_toggle;
+@@ -111,7 +151,7 @@
+ 	   
+ 		case(code)
+ 			7'h69 : keys[0][0] <= release_btn; // Left shift (CAPS SHIFT)
+-			7'h6d : keys[0][0] <= release_btn; // Right shift (CAPS SHIFT)
++			7'h6d : keys[7][1] <= release_btn; // Right shift (SYMBOL SHIFT; the left one is CAPS SHIFT)
+ 			7'h1d : keys[0][1] <= release_btn; // Z
+ 			7'h1b : keys[0][2] <= release_btn; // X
+ 			7'h06 : keys[0][3] <= release_btn; // C
+@@ -247,6 +287,42 @@
+ `endif
+ 			default: ;
+ 		endcase
++
++		// PC keys with no key of their own on the machine (US/UK keyboard
++		// codes). Backspace and Escape press Caps Shift with a key,
++		// punctuation presses Symbol Shift with one. One at a time; Caps
++		// Shift is lifted while Symbol Shift is used for a shifted character.
++		if(code == 7'h69) pc_shift <= ~release_btn;
++		if(code == 7'h68 || code == 7'h6d) sym_held <= ~release_btn;
++		if(!release_btn && pc_hit) begin
++			combo <= 1'b1; combo_code <= code; combo_at <= pc_at; combo_caps <= pc_caps;
++			keys[0][0] <= ~pc_caps;
++			if(!pc_caps) keys[7][1] <= 1'b0;
++			if(code == 7'h1f) keys[3][1] <= 1'b1;
++			keys[pc_at[5:3]][pc_at[2:0]] <= 1'b0;
++		end
++		if(release_btn && combo && code == combo_code) begin
++			combo <= 1'b0;
++			keys[combo_at[5:3]][combo_at[2:0]] <= 1'b1;
++			if(!combo_caps) keys[7][1] <= ~sym_held;
++			keys[0][0] <= ~pc_shift;
++		end
++
++		// Cursor keys: CAPS SHIFT with 5 (left), 6 (down), 7 (up), 8 (right),
++		// each held on its own. CAPS SHIFT stays down while any arrow, the left
++		// Shift key or a CAPS combination is held.
++		if(code == 7'h50 || code == 7'h51 || code == 7'h52 || code == 7'h4f || arrows != 4'd0) begin
++			arrows <= arrows_n;
++			case(code)
++				7'h50: keys[3][4] <= release_btn;
++				7'h51: keys[4][4] <= release_btn;
++				7'h52: keys[4][3] <= release_btn;
++				7'h4f: keys[4][2] <= release_btn;
++				default: ;
++			endcase
++			keys[0][0] <= ~(((code == 7'h69) ? ~release_btn : pc_shift)
++					| (arrows_n != 4'd0) | (combo & combo_caps));
++		end
+ 	end
+ end
+ 

@@ -1,0 +1,44 @@
+--- a/tn_vdp_v3_v9958/src/clockdiv.v
++++ b/clockdiv.v
+@@ -29,7 +29,8 @@
+ )
+ (
+     input clk_src,
+-    output clk_div
++    output clk_div,
++    output clk_fall          // msx port: high for one clk_src cycle just before clk_div falls
+ );
+ 
+ localparam int  CLK_HALF = $floor(CLK_SRC / CLK_DIV / 2.0);
+@@ -41,15 +42,20 @@
+ logic [PRECISION_BITS:0] sdiff = 0;
+ logic clk_skew = 0;
+ logic clkd;
++logic clk_out;               // msx port: the register that drives the clock leaving here
++logic fall_r;
+ 
+ always_ff@(posedge clk_src)
+ begin
++    clk_out <= clkd;
++    fall_r <= 1'b0;
+     
+     if (sdiff[PRECISION_BITS-1] == 0)
+         if (cdiv != CLK_HALF-1 && cdiv != CLK_END-1) 
+             cdiv++;
+         else begin 
+-            clkd <= ~clkd; 
++            clkd <= ~clkd;
++            fall_r <= clkd; 
+             if (cdiv == CLK_END-1) begin
+                 sdiff = sdiff + SKW_TICKS;
+                 cdiv = 0;
+@@ -61,7 +67,8 @@
+ 
+ end
+ 
+-assign clk_div = clkd;
++assign clk_div = clk_out;
++assign clk_fall = fall_r;
+ 
+ 
+ endmodule

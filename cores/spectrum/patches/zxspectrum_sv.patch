@@ -1,0 +1,217 @@
+--- a/src/zxspectrum.sv
++++ b/src/zxspectrum.sv
+@@ -321,8 +321,23 @@
+ `endif
+ `endif
+ 
+-wire [31:0] status = 32'd0;
++// Memory (status[12:10]) = 3: Standard 48K. The Companion has no menu entry for
++// it, and 0 would be "Standard 128K": the 7FFD paging port would then be live and a
++// 48K game that writes there by accident (Atic Atac's key scan does OUT (0xFD),0x7E,
++// address 0x7EFD) loses its memory at 0xC000-0xFFFF to an empty bank. 48K also
++// selects the 48K ROM at start.
++wire [31:0] status = 32'h0000_0C00;
+ 
++// declared here, above their first use: Gowin silently disconnects them otherwise
++reg  NMI;
++reg  reset;
++reg   [7:0] sdram_din;
++wire        sdram_ack;
++reg         sdram_req;
++reg         sdram_we;
++wire  [7:0] vram_dout;
++
++
+ always @(posedge clk_sys) begin
+ 	reg [9:4] old_Fn;
+ 	old_Fn <= Fn[9:4];
+@@ -361,6 +376,14 @@
+ 
+ 
+ //////////////////   MIST ARM I/O   ///////////////////
++// "Loading: Fast" (rtl/fast_load.v). Declared here, ahead of every use.
++wire [2:0]  osd_sound;   // "Sound" (rtl/sound.v)
++wire	    fl_fast, fl_tape_armed, fl_trap_valid, fl_trap_end;
++wire [7:0]  fl_trap_byte;
++wire	    fl_trap, fl_trap_pop;
++wire	    fl_rom_sel, fl_port_sel;
++wire [7:0]  fl_rom_data, fl_port_data;
++
+ wire [10:0] ps2_key;
+ wire [24:0] ps2_mouse;
+ 
+@@ -441,8 +464,8 @@
+ 	.CEN_p(ce_cpu_p),
+ 	.CEN_n(ce_cpu_n),
+ 	.WAIT_n(1),
+-	.INT_n(nINT),
+-	.NMI_n(~NMI),
++	.INT_n(nINT | fl_trap),
++	.NMI_n(~NMI | fl_trap),
+ 	.BUSRQ_n(1'b1),
+ 	.M1_n(nM1),
+ 	.MREQ_n(nMREQ),
+@@ -465,7 +488,8 @@
+ `endif   
+    
+ always_comb begin
+-	casex({nMREQ, ~nM1 | nIORQ | nRD, fdd_sel | fdd_sel2 | plus3_fdd, mf3_port, addr[7:0]==8'h1F, portBF, gs_sel, psg_enable, ulap_sel, addr[0]})
++	if(fl_port_sel) cpu_din = fl_port_data;
++	else casex({nMREQ, ~nM1 | nIORQ | nRD, fdd_sel | fdd_sel2 | plus3_fdd, mf3_port, addr[7:0]==8'h1F, portBF, gs_sel, psg_enable, ulap_sel, addr[0]})
+ 		'b0XXXXXXXXX: cpu_din = ram_dout;
+ 		'b101XXXXXXX: cpu_din = fdd_dout;
+ 		'b1001XXXXXX: cpu_din = (addr[14:13] == 2'b11 ? page_reg : page_reg_plus3);
+@@ -488,8 +512,6 @@
+ 
+ wire init_reset = !locked || s[1];
+ 
+-reg  NMI;
+-reg  reset;
+ wire osd_reset;   
+ reg  cold_reset_btn;
+ reg  warm_reset_btn;
+@@ -561,8 +583,10 @@
+ // On MiST and MiSTer rom was placed in SDRAM. Here it's in bsram and is thus
+ // mapped into the sdram output
+ wire [15:0] sdram_dout_int;
++wire [15:0] sdram_dout;
++wire [7:0]  rom_byte = fl_rom_sel ? fl_rom_data : bsrom_dout;
+ assign sdram_dout = (addr[15:14] == 2'b00)?
+-		    { bsrom_dout, bsrom_dout }:
++		    { rom_byte, rom_byte }:
+ 		    sdram_dout_int;   
+ 
+ sdram ram
+@@ -613,11 +637,6 @@
+    
+ // CPU/tape port control
+ reg  [24:0] sdram_addr;
+-wire [15:0] sdram_dout;
+-reg   [7:0] sdram_din;
+-wire        sdram_ack;
+-reg         sdram_req;
+-reg         sdram_we;
+ 
+ reg         ram_rd_old;
+ reg         ram_rd_old2; // use the delayed signal to wait for mf128_mem, plusd_mem, etc...
+@@ -935,7 +954,6 @@
+ 
+ ////////////////////   VIDEO   ///////////////////
+ wire [14:0] vram_addr;
+-wire  [7:0] vram_dout;
+ wire  [7:0] port_ff;
+ wire        ulap_sel;
+ wire  [7:0] ulap_dout;
+@@ -1010,6 +1028,25 @@
+ wire [4:0] osd_out_r /* verilator public */;
+ wire [4:0] osd_out_g /* verilator public */;
+ wire [4:0] osd_out_b /* verilator public */;
++
++fast_load fast_load (
++    .clk(clk_sys),
++    .reset(reset),
++    .fast(fl_fast),
++    .addr(addr),
++    .m1(m1),
++    .io_rd(io_rd),
++    .tape_armed(fl_tape_armed),
++    .trap_valid(fl_trap_valid),
++    .trap_end(fl_trap_end),
++    .trap_byte(fl_trap_byte),
++    .trap(fl_trap),
++    .trap_pop(fl_trap_pop),
++    .rom_sel(fl_rom_sel),
++    .rom_data(fl_rom_data),
++    .port_sel(fl_port_sel),
++    .port_data(fl_port_data)
++);
+ 
+ companion companion (
+     .clk(clk_sys), 
+@@ -1032,6 +1069,15 @@
+     .sd_dat(sd_dat),
+ 
+     .tap(tape_in),
++
++    .osd_fast_load(fl_fast),
++    .osd_sound(osd_sound),
++    .trap(fl_trap),
++    .trap_pop(fl_trap_pop),
++    .tape_armed(fl_tape_armed),
++    .trap_valid(fl_trap_valid),
++    .trap_end(fl_trap_end),
++    .trap_byte(fl_trap_byte),
+    
+     .osd_reset(osd_reset),
+     .osd_joystick_type(osd_joystick_type),
+@@ -1061,29 +1107,57 @@
+      .vreset(vreset)
+ );
+  
+-`ifndef VERILATOR
+ parameter          PIXEL_CLOCK = 28_375_200;   
+ 
+ /* -------------------- HDMI video and audio -------------------- */
+ 
+ // generate 48khz audio clock
+-reg clk_audio;
++reg clk_audio /* verilator public */;
+ reg [8:0] aclk_cnt;
++// one clock long, as clk_audio falls: the improved sound's output changes then,
++// half a sample before the HDMI side takes it
++reg audio_tick /* verilator public */;
+ always @(posedge clk_pixel) begin
++    audio_tick <= 1'b0;
+     if(aclk_cnt < PIXEL_CLOCK / 48000 / 2 -1)
+         aclk_cnt <= aclk_cnt + 9'd1;
+     else begin
+         aclk_cnt <= 9'd0;
+         clk_audio <= ~clk_audio;
++        audio_tick <= clk_audio;
+     end
+ end
++
++// F12 "Sound": 0 Original (the three bits as they are, as before), 1 Clean,
++// 2 Wide, 3 Hollow, 4 Echo, 5 Bass (rtl/sound.v, rtl/sound_fx.v; 2 to 5 stereo)
++wire [15:0] snd_clean, snd_left, snd_right;
++sound sound (
++    .clk(clk_sys),
++    .tick(audio_tick),
++    .ear(ear_out),
++    .mic(mic_out),
++    .tape(tape_in),
++    .mode(osd_sound),
++    .clean(snd_clean),
++    .left(snd_left),
++    .right(snd_right)
++);
++wire snd_stereo = osd_sound >= 3'd2 && osd_sound <= 3'd5;
++wire [15:0] snd_original = { 5'd0, ear_out, mic_out, tape_in, 8'd0 };
++wire [15:0] audio_left /* verilator public */ =
++    osd_sound == 3'd1 ? snd_clean : snd_stereo ? snd_left : snd_original;
++wire [15:0] audio_right /* verilator public */ =
++    osd_sound == 3'd1 ? snd_clean : snd_stereo ? snd_right : snd_original;
+ 
++`ifndef VERILATOR
+ wire [2:0] tmds;
+ wire tmds_clock;
+-
+-wire [15:0] audio = { 5'd0, ear_out, mic_out, tape_in, 8'd0 };
+    
+    
++wire [15:0] audio_word [1:0];       // 0 left, 1 right
++assign audio_word[0] = audio_left;
++assign audio_word[1] = audio_right;
++
+ hdmi #(
+     .AUDIO_RATE(48000), .AUDIO_BIT_WIDTH(16),
+     .VENDOR_NAME( { "MiSTle", 16'd0} ),
+@@ -1092,7 +1166,7 @@
+   .clk_pixel_x5(clk_pixel_x5),
+   .clk_pixel(clk_pixel),
+   .clk_audio(clk_audio),
+-  .audio_sample_word( { audio, audio } ),
++  .audio_sample_word( audio_word ),
+   .tmds(tmds),
+   .tmds_clock(tmds_clock),
+ 

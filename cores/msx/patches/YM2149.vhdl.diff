@@ -1,0 +1,36 @@
+--- a/PSG_YM2149/YM2149.vhdl
++++ b/YM2149.vhdl
+@@ -418,7 +418,7 @@
+     end if;
+   end process;
+ 
+-  p_envelope_shape       : process(env_reset, CLK, reg)
++  p_envelope_shape       : process(CLK)
+     variable is_bot    : boolean;
+     variable is_bot_p1 : boolean;
+     variable is_top_m1 : boolean;
+@@ -445,6 +445,7 @@
+         -- 1 1 1 0  /\/\
+         --
+         -- 1 1 1 1  /___
++    if rising_edge(CLK) then            -- msx port: synchronous load (was asynchronous)
+     if (env_reset = '1') then
+       -- load initial state
+       if (reg(13)(2) = '0') then -- attack
+@@ -456,7 +457,7 @@
+       end if;
+       env_hold <= '0';
+ 
+-    elsif rising_edge(CLK) then
++    else
+       is_bot    := (env_vol = "00000");
+       is_bot_p1 := (env_vol = "00001");
+       is_top_m1 := (env_vol = "11110");
+@@ -508,6 +509,7 @@
+           end if;
+         end if;
+       end if;
++    end if;
+     end if;
+   end process;
+ 

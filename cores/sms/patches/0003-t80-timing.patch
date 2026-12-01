@@ -1,0 +1,42 @@
+diff --color -ruN a/engine/t80/t80.v b/engine/t80/t80.v
+--- a/engine/t80/t80.v	2026-11-25 23:26:45
++++ b/engine/t80/t80.v	2026-11-25 23:26:45
+@@ -104,7 +104,7 @@
+    
+    input             DIRSet,
+    input [211:0]     DIR 		// IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
+-);
++) /* synthesis syn_romstyle = "logic" */; // tang-sms: no block ROM, so that sms.sdc covers every Z80 path
+ 
+    parameter       Mode = 0;		// 0 => Z80, 1 => Fast Z80, 2 => 8080, 3 => GB
+    parameter       IOWait = 0;	// 0 => Single cycle I/O, 1 => Std I/O cycle
+@@ -952,11 +952,13 @@
+             IntE_FF2 <= DIR[211];
+             IntE_FF1 <= DIR[210];
+          end else begin
+-            if (NMI_n == 1'b0 & OldNMI_n)
+-               NMI_s <= 1'b1;
+-            OldNMI_n = NMI_n;
+-            
+             if (CEN) begin
++               // tang-sms: the NMI edge is looked for on enabled clocks only
++               // (it was every clock), so that every register of the Z80
++               // changes on CEN and its paths may be given two clocks (sms.sdc)
++               if (NMI_n == 1'b0 & OldNMI_n)
++                  NMI_s <= 1'b1;
++               OldNMI_n = NMI_n;
+                BusReq_s <= (~BUSRQ_n);
+                Auto_Wait_t2 <= Auto_Wait_t1;
+                if (T_Res) begin
+diff --color -ruN a/engine/t80/t80_mcode.v b/engine/t80/t80_mcode.v
+--- a/engine/t80/t80_mcode.v	2026-11-25 23:26:45
++++ b/engine/t80/t80_mcode.v	2026-11-25 23:26:45
+@@ -128,7 +128,7 @@
+    output reg         NoRead,
+    output reg         Write,
+    output reg         XYbit_undoc
+-);
++) /* synthesis syn_romstyle = "logic" */; // tang-sms: no block ROM, so that sms.sdc covers every Z80 path
+ 
+    parameter       Mode = 0;
+    parameter       Flag_C = 0;

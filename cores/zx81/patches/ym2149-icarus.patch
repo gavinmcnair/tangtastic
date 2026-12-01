@@ -1,0 +1,204 @@
+--- a/rtl/ym2149.sv
++++ b/rtl/ym2149.sv
+@@ -64,18 +64,26 @@
+ 	output [7:0] IOB_out
+ );
+ 
++reg [7:0] addr;
++reg [7:0] ymreg[16];
++reg [3:0]  cnt_div;
++reg        noise_div;
++reg [16:0] poly17;
++reg [4:0]  noise_gen_cnt;
++reg [11:0] tone_gen_cnt[1:3];
++reg [15:0] env_gen_cnt;
++reg env_hold;
++reg env_inc;
+ assign ACTIVE  = ~ymreg[7][5:0];
+ assign IOA_out = ymreg[14];
+ assign IOB_out = ymreg[15];
+ 
+-reg [7:0] addr;
+-reg [7:0] ymreg[16];
+ 
+ // Write to PSG
+ reg env_reset;
+ always @(posedge CLK) begin
+ 	if(RESET) begin
+-		ymreg     <= '{default:0};
++		for (int i = 0; i < 16; i = i + 1) ymreg[i] <= 8'd0;
+ 		ymreg[7]  <= '1;
+ 		addr      <= '0;
+ 		env_reset <= 0;
+@@ -92,8 +100,8 @@
+ end
+ 
+ // Read from PSG
++reg [7:0] dout;
+ assign DO = dout;
+-reg [7:0] dout;
+ always_comb begin
+ 	dout = 8'hFF;
+ 	if(~BDIR & BC & !addr[7:4]) begin
+@@ -123,8 +131,6 @@
+ 
+ //  p_divider
+ always @(posedge CLK) begin
+-	reg [3:0]  cnt_div;
+-	reg        noise_div;
+ 
+ 	if(CE) begin
+ 		ena_div <= 0;
+@@ -146,8 +152,6 @@
+ 
+ //  p_noise_gen
+ always @(posedge CLK) begin
+-	reg [16:0] poly17;
+-	reg [4:0]  noise_gen_cnt;
+ 
+ 	if(CE) begin
+ 		if (ena_div_noise) begin
+@@ -172,7 +176,6 @@
+ //p_tone_gens
+ always @(posedge CLK) begin
+ 	integer i;
+-	reg [11:0] tone_gen_cnt[1:3];
+ 
+ 	if(CE) begin
+ 		// looks like real chips count up - we need to get the Exact behaviour ..
+@@ -200,7 +203,6 @@
+ 
+ //p_envelope_freq
+ always @(posedge CLK) begin
+-	reg [15:0] env_gen_cnt;
+ 
+ 	if(CE) begin
+ 		env_ena <= 0;
+@@ -223,8 +225,6 @@
+ wire is_top    = (env_vol == 5'b11111);
+ 
+ always @(posedge CLK) begin
+-	reg env_hold;
+-	reg env_inc;
+ 
+ 	// envelope shapes
+ 	// C AtAlH
+@@ -305,22 +305,100 @@
+ 	C <= {MODE, ~((ymreg[7][2] | tone_gen_op[3]) & (ymreg[7][5] | noise_gen_op[2])) ? 5'd0 : ymreg[10][4] ? env_vol[4:0] : {ymreg[10][3:0], ymreg[10][3]}};
+ end
+ 
+-wire [7:0] volTable[64] = '{
+-	//YM2149
+-	8'h00, 8'h01, 8'h01, 8'h02, 8'h02, 8'h03, 8'h03, 8'h04, 
+-	8'h06, 8'h07, 8'h09, 8'h0a, 8'h0c, 8'h0e, 8'h11, 8'h13, 
+-	8'h17, 8'h1b, 8'h20, 8'h25, 8'h2c, 8'h35, 8'h3e, 8'h47, 
+-	8'h54, 8'h66, 8'h77, 8'h88, 8'ha1, 8'hc0, 8'he0, 8'hff,
+-
+-	//AY8910
+-	8'h00, 8'h00, 8'h03, 8'h03, 8'h04, 8'h04, 8'h06, 8'h06, 
+-	8'h0a, 8'h0a, 8'h0f, 8'h0f, 8'h15, 8'h15, 8'h22, 8'h22, 
+-	8'h28, 8'h28, 8'h41, 8'h41, 8'h5b, 8'h5b, 8'h72, 8'h72, 
+-	8'h90, 8'h90, 8'hb5, 8'hb5, 8'hd7, 8'hd7, 8'hff, 8'hff 
+-};
+-
+-assign CHANNEL_A = volTable[A];
+-assign CHANNEL_B = volTable[B];
+-assign CHANNEL_C = volTable[C];
+-
++function [7:0] volTable(input [5:0] i);
++	case (i)
++		6'd0: volTable = 8'h00;
++		6'd1: volTable = 8'h01;
++		6'd2: volTable = 8'h01;
++		6'd3: volTable = 8'h02;
++		6'd4: volTable = 8'h02;
++		6'd5: volTable = 8'h03;
++		6'd6: volTable = 8'h03;
++		6'd7: volTable = 8'h04;
++		6'd8: volTable = 8'h06;
++		6'd9: volTable = 8'h07;
++		6'd10: volTable = 8'h09;
++		6'd11: volTable = 8'h0a;
++		6'd12: volTable = 8'h0c;
++		6'd13: volTable = 8'h0e;
++		6'd14: volTable = 8'h11;
++		6'd15: volTable = 8'h13;
++		6'd16: volTable = 8'h17;
++		6'd17: volTable = 8'h1b;
++		6'd18: volTable = 8'h20;
++		6'd19: volTable = 8'h25;
++		6'd20: volTable = 8'h2c;
++		6'd21: volTable = 8'h35;
++		6'd22: volTable = 8'h3e;
++		6'd23: volTable = 8'h47;
++		6'd24: volTable = 8'h54;
++		6'd25: volTable = 8'h66;
++		6'd26: volTable = 8'h77;
++		6'd27: volTable = 8'h88;
++		6'd28: volTable = 8'ha1;
++		6'd29: volTable = 8'hc0;
++		6'd30: volTable = 8'he0;
++		6'd31: volTable = 8'hff;
++		6'd32: volTable = 8'h00;
++		6'd33: volTable = 8'h00;
++		6'd34: volTable = 8'h03;
++		6'd35: volTable = 8'h03;
++		6'd36: volTable = 8'h04;
++		6'd37: volTable = 8'h04;
++		6'd38: volTable = 8'h06;
++		6'd39: volTable = 8'h06;
++		6'd40: volTable = 8'h0a;
++		6'd41: volTable = 8'h0a;
++		6'd42: volTable = 8'h0f;
++		6'd43: volTable = 8'h0f;
++		6'd44: volTable = 8'h15;
++		6'd45: volTable = 8'h15;
++		6'd46: volTable = 8'h22;
++		6'd47: volTable = 8'h22;
++		6'd48: volTable = 8'h28;
++		6'd49: volTable = 8'h28;
++		6'd50: volTable = 8'h41;
++		6'd51: volTable = 8'h41;
++		6'd52: volTable = 8'h5b;
++		6'd53: volTable = 8'h5b;
++		6'd54: volTable = 8'h72;
++		6'd55: volTable = 8'h72;
++		6'd56: volTable = 8'h90;
++		6'd57: volTable = 8'h90;
++		6'd58: volTable = 8'hb5;
++		6'd59: volTable = 8'hb5;
++		6'd60: volTable = 8'hd7;
++		6'd61: volTable = 8'hd7;
++		6'd62: volTable = 8'hff;
++		6'd63: volTable = 8'hff;
++	endcase
++endfunction
++
++assign CHANNEL_A = volTable(A);
++assign CHANNEL_B = volTable(B);
++assign CHANNEL_C = volTable(C);
++
++`ifdef SIMULATION
++initial begin
++	ena_div = 0;
++	ena_div_noise = 0;
++	cnt_div = 0;
++	noise_div = 0;
++	noise_gen_op = 0;
++	poly17 = 0;
++	noise_gen_cnt = 0;
++	tone_gen_op = 0;
++	tone_gen_cnt[1] = 0;
++	tone_gen_cnt[2] = 0;
++	tone_gen_cnt[3] = 0;
++	env_ena = 0;
++	env_gen_cnt = 0;
++	env_vol = 0;
++	env_hold = 0;
++	env_inc = 0;
++	A = 0;
++	B = 0;
++	C = 0;
++end
++`endif
+ endmodule

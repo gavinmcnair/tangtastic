@@ -1,0 +1,24 @@
+--- a/dkong_col_pal.v
++++ b/dkong_col_pal.v
+@@ -59,6 +59,10 @@
+ );
+ */
+ dpram #(9,8) col1 (
++	.enable_a(1'b1),
++	.wren_a(1'b0),
++	.data_a(8'd0),
++	.enable_b(1'b1),
+ 	.clock_a(CLK_24M),
+ 	.address_a(W_1EF_Q[9:2]),
+ 	.q_a(W_2F_DO),
+@@ -76,6 +80,10 @@
+ );
+ */
+ dpram #(9,8) col2 (
++	.enable_a(1'b1),
++	.wren_a(1'b0),
++	.data_a(8'd0),
++	.enable_b(1'b1),
+ 	.clock_a(CLK_24M),
+ 	.address_a(W_1EF_Q[9:2]),
+ 	.q_a(W_2E_DO),

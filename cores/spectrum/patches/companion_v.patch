@@ -1,0 +1,153 @@
+--- a/src/mistle/companion.v
++++ b/src/mistle/companion.v
+@@ -22,6 +22,17 @@
+     // tape data
+     output	 tap,
+ 
++    // "Loading: Fast" (rtl/fast_load.v)
++    output	 osd_fast_load,
++    // "Sound: Original | Clean | Rich" (rtl/sound.v)
++    output [2:0] osd_sound,
++    input	 trap,           // the ROM's block loader is being stood in for
++    input	 trap_pop,       // it has read a byte
++    output	 tape_armed,     // a block can be taken
++    output	 trap_valid,
++    output	 trap_end,
++    output reg [7:0] trap_byte,
++
+     output	 ws2812,
+ 		  
+     // OSD overlay
+@@ -141,6 +152,8 @@
+   .system_reset(osd_reset),
+   .system_joystick_type(osd_joystick_type),
+   .system_tape_autoload(osd_tape_autoload),
++  .system_fast_load(osd_fast_load),
++  .system_sound(osd_sound),
+   
+   .int_out_n(mcu_intn),
+   .int_in({ 4'b0000, sdc_int, 3'b000 }),
+@@ -227,6 +240,17 @@
+ // ------------------------------- TAP player -------------------------------
+ // --------------------------------------------------------------------------
+ 
++// "Loading: Fast": the block goes straight to memory. All of it is idle while
++// the setting is Slow; the tape itself plays as upstream plays it.
++reg	   trap_old = 1'b0;
++reg	   trap_taken = 1'b0;    // the routine has been given a block
++reg	   trap_done = 1'b0;     // the player has passed that block's last byte
++reg	   trap_ready = 1'b0;    // trap_byte is the next one
++reg	   trap_drain = 1'b0;    // the routine left early: pass over the rest
++wire	   trap_grab;            // take the block that is about to play
++wire	   trap_want;            // fetch another byte from the file
++wire	   tape_dry;             // nothing left to fetch
++
+ // The Zx Spectrum boots for about 2 seconds to the copyright message after powerup.
+ // During this time it doesn't make much sense to start tape replay.
+ 
+@@ -359,6 +383,10 @@
+       pulse_counter <= 0;
+       pulse_type <= PULSE_TYPE_NONE;
+       tap_request_next_data_byte <= 1'b0;      
++   end else if(trap_grab) begin
++      // the block goes straight to memory instead
++      pulse_type <= PULSE_TYPE_NONE;
++      tap_request_next_data_byte <= 1'b0;
+    end else begin
+       tap_request_next_data_byte <= 1'b0;
+ 
+@@ -539,7 +567,8 @@
+ 	 if(tap_fifo_data_available) begin
+ 	    // the first three bytes of the chunk header are being read immediately
+ 	    if(tap_fifo_rd_state < 3 || 
+-	       (tap_fifo_rd_state == 3 && tap_request_next_data_byte)) begin
++	       (tap_fifo_rd_state == 3 &&
++		(tap_request_next_data_byte || trap_want))) begin
+ 	       //$display("companion.v: TAP read in state %0d from fifo: $%0x", 
+ 	    	//	tap_fifo_rd_state, tap_fifo[tap_fifo_rd_ptr]);	    
+ 	       
+@@ -549,6 +578,15 @@
+ 	    end
+ 	 end
+       end
++
++      // a block taken by the routine that has no more bytes to give, or whose
++      // file ends in the middle
++      if((trap_taken || trap_drain) && tap_fifo_rd_state == 3 &&
++	 !tap_fifo_out_strobe && (tap_chunk_len == 16'd0 || tape_dry))
++	tap_fifo_rd_state <= 4;
++      if(osd_fast_load && tape_dry && !tap_fifo_out_strobe &&
++	 (tap_fifo_rd_state == 1 || tap_fifo_rd_state == 2))
++	tap_fifo_rd_state <= 0;	   // a cut-off block header
+    end
+ end
+    
+@@ -699,5 +737,68 @@
+    end // else: !if(reset)
+ end
+ 
++// ------------------- the block loader's view of the tape ---------------------
++assign tape_dry = tap_fifo_wr_state == 8'd0 && !tap_fifo_data_available;
++
++// a block can be taken if none of its data has been played yet
++assign tape_armed = trap_drain ||
++	((tap_fifo_wr_state != 8'd0 || tap_fifo_data_available ||
++	  pulse_type == PULSE_TYPE_PILOT) &&
++	 (pulse_type == PULSE_TYPE_NONE || pulse_type == PULSE_TYPE_PILOT));
++assign trap_grab = trap && !trap_taken && !trap_drain &&
++	tap_fifo_rd_state == 8'd3 && pulse_type == PULSE_TYPE_PILOT;
++assign trap_want = ((trap_taken && !trap_done && !trap_ready) ||
++		    (trap_drain && !trap_done)) && tap_chunk_len != 16'd0;
++assign trap_valid = trap_taken && trap_ready;
++assign trap_end = trap && !trap_ready &&
++	((trap_taken && (trap_done || (tape_dry && !tap_fifo_out_strobe))) ||
++	 (!trap_taken && !trap_drain && tape_dry && !tap_fifo_out_strobe &&
++	  pulse_type == PULSE_TYPE_NONE && tap_fifo_rd_state != 8'd3));
++
++always @(posedge clk) begin
++   trap_old <= trap;
++   if(reset || (image_mounted && image_size == 24'd0)) begin
++      trap_taken <= 1'b0;
++      trap_done <= 1'b0;
++      trap_ready <= 1'b0;
++      trap_drain <= 1'b0;
++   end else begin
++      if(trap_pop)
++	trap_ready <= 1'b0;
++
++      // the player's read engine has handed over a byte of the block
++      if(tap_fifo_out_strobe && tap_fifo_rd_state == 8'd3 &&
++	 (trap_taken || trap_drain)) begin
++	 if(tap_chunk_len == 16'd1) trap_done <= 1'b1;
++	 if(trap_taken) begin
++	    trap_byte <= tap_fifo_out_data;
++	    trap_ready <= 1'b1;
++	 end
++      end
++
++      // a block with nothing after its flag byte
++      if(trap_taken && tap_fifo_rd_state == 8'd3 && tap_chunk_len == 16'd0 &&
++	 !tap_fifo_out_strobe)
++	trap_done <= 1'b1;
++
++      if(trap_grab) begin
++	 trap_taken <= 1'b1;
++	 trap_done <= 1'b0;
++	 trap_ready <= 1'b1;
++	 trap_byte <= tap_chunk_pre_buffer[2];     // the flag byte
++      end
++
++      // the routine has returned
++      if(trap_old && !trap && trap_taken) begin
++	 trap_taken <= 1'b0;
++	 trap_ready <= 1'b0;
++	 trap_drain <= !trap_done && tap_fifo_rd_state == 8'd3;
++      end
++
++      if(trap_drain && (trap_done || tap_fifo_rd_state != 8'd3))
++	trap_drain <= 1'b0;
++   end
++end
++
+    
+ endmodule

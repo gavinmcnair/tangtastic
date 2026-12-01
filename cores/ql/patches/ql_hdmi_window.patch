@@ -1,0 +1,79 @@
+--- a/src/ql_hdmi_window.sv
++++ b/rtl/ql_hdmi_window.sv
+@@ -1,9 +1,13 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_hdmi_window(
+     input  wire        clk,
+     input  wire        reset,
+     input  wire [10:0] x,
+     input  wire [9:0]  y,
+     input  wire [2:0]  video_mode,
++    // 1: keep the picture inside the top left 1024x600, all that some small
++    // screens show of 1280x720
++    input  wire        small_screen,
+ 
+     output reg         visible,
+     output reg         ql_area,
+@@ -53,6 +57,17 @@
+                 ql_height = 10'd675;
+             end
+         endcase
++        if (small_screen) begin
++            ql_top = 10'd0;
++            ql_height = 10'd600;
++            if (video_mode == 3'd0 || video_mode == 3'd3) begin
++                ql_left = 11'd0;
++                ql_width = 11'd1024;
++            end else begin
++                ql_left = 11'd72;
++                ql_width = 11'd880;
++            end
++        end
+     end
+ 
+     wire [10:0] ql_right = ql_left + ql_width;
+@@ -75,6 +90,12 @@
+     wire [10:0] next_vertical_sum = {1'b0, phase_after_y} + 11'd256;
+     wire advance_next_y = next_vertical_sum >= {1'b0, ql_height};
+     wire [7:0] source_after_y = ql_y + {7'd0, advance_y};
++    wire [9:0] phase_next_y = advance_next_y ?
++                              next_vertical_sum - {1'b0, ql_height} :
++                              next_vertical_sum[9:0];
++    wire advance_third_y = ({1'b0, phase_next_y} + 11'd256) >=
++                           {1'b0, ql_height};
++    wire [7:0] source_next_y = source_after_y + {7'd0, advance_next_y};
+ 
+     always @(posedge clk) begin
+         if (reset) begin
+@@ -100,19 +121,19 @@
+                 end
+             end
+ 
+-            // Fetch source line zero during the final blanking line. For all
+-            // other lines, request a line one complete HDMI row before it is
+-            // first displayed, leaving ample time for the SDRAM burst.
+-            ql_fetch_start <= ((x == 11'd0) && (y == 10'd749)) ||
++            // Changed for this system 2026-11-29: lines are asked for two
++            // HDMI rows before they are first shown (line zero during the
++            // last but one blanking line). One row, as before, was not always
++            // enough when the picture starts at the left edge. Every source
++            // line lasts at least two rows, so the buffer being filled is
++            // never the one on show.
++            ql_fetch_start <= ((x == 11'd0) && (y == 10'd748)) ||
+                               ((x == 11'd0) &&
+-                               (y >= ql_top) &&
+-                               (y < ql_bottom - 10'd1) &&
+-                               ((y == ql_top) ?
+-                                (11'd256 >= {1'b0, ql_height}) :
+-                                advance_next_y));
+-            ql_fetch_y <= ((x == 11'd0) && (y == 10'd749)) ?
+-                          8'd0 :
+-                          ((y == ql_top) ? 8'd1 : source_after_y + 8'd1);
++                               (y > ql_top) &&
++                               (y < ql_bottom - 10'd2) &&
++                               advance_third_y);
++            ql_fetch_y <= ((x == 11'd0) && (y == 10'd748)) ?
++                          8'd0 : source_next_y + 8'd1;
+ 
+             if (x == ql_left) begin
+                 ql_x <= 9'd0;

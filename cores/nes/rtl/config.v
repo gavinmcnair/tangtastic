@@ -1,0 +1,13 @@
+// Board settings for the Tang Nano 20K, read by NESTang's sdram_nes.v.
+// From NESTang's src/boards/nano20k.v, without its controller ports.
+`define RES_720P
+`define GW_IDE
+`define NANO
+
+package configPackage;
+    // total space: 4B * 2K * 256 * 4 = 8MB
+    localparam SDRAM_DATA_WIDTH = 32;     // 4 bytes per word
+    localparam SDRAM_ROW_WIDTH = 11;      // 2K rows
+    localparam SDRAM_COL_WIDTH = 8;       // 256 cols
+    localparam SDRAM_BANK_WIDTH = 2;      // 4 banks
+endpackage

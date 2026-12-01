@@ -1,0 +1,24 @@
+--- a/src/usb/usb_keyboard_msx.vhd
++++ b/usb_keyboard_msx.vhd
+@@ -85,9 +85,19 @@
+                 keys(6)(0) <= '0';
+             END IF;
+ 
+-            IF keyboard(104) = '1' THEN
+-                -- CTRL -> row 6, bit1
++            IF keyboard(104) = '1' OR keyboard(108) = '1' THEN
++                -- CTRL -> row 6, bit1 (left or right Ctrl, E0 / E4)
+                 keys(6)(1) <= '0';
++            END IF;
++
++            -- added for this port: upstream had no GRAPH and CODE keys at all
++            IF keyboard(106) = '1' THEN
++                -- left Alt (E2) -> GRAPH, row 6, bit2
++                keys(6)(2) <= '0';
++            END IF;
++            IF keyboard(110) = '1' THEN
++                -- right Alt (E6) -> CODE, row 6, bit4
++                keys(6)(4) <= '0';
+             END IF;
+ 
+             -----------------------------------------------------------------

@@ -1,0 +1,18 @@
+# Work folders: copies of the user's games and disks, ROM contents in text or netlist form,
+# and build or simulation output. None of this belongs in a commit.
+sim/carts/
+sim/core/disks/
+sim/core/gen/
+sim/core/obj*/
+sim/core/pgo*/
+sim/core/out/
+sim/core/live_*.txt
+sim/mame/out/
+sim/out/
+sim/build/
+gen/
+impl/
+out/
+# cartridge simulations: netlist text, pictures and memory dumps hold the BIOS and the games
+sim/cart/
+out/cart/

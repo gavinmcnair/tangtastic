@@ -1,0 +1,53 @@
+100 REMark Snake. GPL-3.0-only
+110 MODE 8: WINDOW 512,256,0,0: PAPER 0: CLS
+120 DIM x%(200), y%(200), used%(31,22)
+130 best=0
+140 REPeat games
+150   PAPER 0: CLS: INK 5
+160   BLOCK 512,2,0,0,5: BLOCK 512,2,0,232,5
+170   FOR i=0 TO 31: FOR j=0 TO 22: used%(i,j)=0
+180   long%=4: head%=0: dx=1: dy=0: px=8: py=11: score=0
+190   FOR i=0 TO 200: x%(i)=-1
+200   food
+210   REPeat moves
+220     k=KEYROW(1)
+230     IF k&&2 AND dx=0: dx=-1: dy=0
+240     IF k&&16 AND dx=0: dx=1: dy=0
+250     IF k&&4 AND dy=0: dy=-1: dx=0
+260     IF k&&128 AND dy=0: dy=1: dx=0
+270     IF k&&8 THEN LRUN mdv1_boot
+280     px=px+dx: py=py+dy
+290     IF px<0 OR px>31 OR py<0 OR py>22: EXIT moves
+300     IF used%(px,py): EXIT moves
+310     tail%=(head%+201-long%) MOD 201
+320     IF x%(tail%)>=0: used%(x%(tail%),y%(tail%))=0: cell x%(tail%),y%(tail%),0: x%(tail%)=-1
+330     head%=(head%+1) MOD 201
+340     x%(head%)=px: y%(head%)=py: used%(px,py)=1: cell px,py,4
+350     IF px=fx AND py=fy
+360       score=score+1: long%=long%+2: IF long%>190: long%=190
+370       BEEP 2000,10: food
+380     END IF
+390     PAUSE 4
+400   END REPeat moves
+410   BEEP 20000,40,80,2000,2
+420   IF score>best: best=score
+430   AT 8,9: INK 7: PRINT "Score ";score
+440   AT 10,9: PRINT "Best ";best
+450   AT 12,4: PRINT "Space to play again"
+460   PAUSE 50
+470   REPeat waits
+480     k=KEYROW(1)
+490     IF k&&64: EXIT waits
+500     IF k&&8: LRUN mdv1_boot
+510   END REPeat waits
+520 END REPeat games
+530 DEFine PROCedure cell(cx,cy,colour)
+540   BLOCK 14,8,cx*16+1,cy*10+3,colour
+550 END DEFine
+560 DEFine PROCedure food
+570   REPeat place
+580     fx=RND(0 TO 31): fy=RND(0 TO 22)
+590     IF NOT used%(fx,fy): EXIT place
+600   END REPeat place
+610   cell fx,fy,2
+620 END DEFine

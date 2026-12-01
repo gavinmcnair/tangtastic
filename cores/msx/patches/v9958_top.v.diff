@@ -1,0 +1,87 @@
+--- a/tn_vdp_v3_v9958/src/v9958_top.v
++++ b/v9958_top.v
+@@ -48,7 +48,13 @@
+     output [7:0] VrmDbo,
+ 
+     output VideoDHClk,
+-    output VideoDLClk
++    output VideoDLClk,
++
++    // the Companion's overlay bytes (same clock as clk)
++    input        osd_strobe,
++    input        osd_start,
++    input  [7:0] osd_data,
++    output       osd_status
+     
+     // SDRAM
+ //    output O_sdram_clk,
+@@ -342,9 +348,26 @@
+     wire [7:0] dvi_g;
+     wire [7:0] dvi_b;
+ 
+-    assign dvi_r = (scanlin && cy[0]) ? { 1'b0, VideoR,   1'b0 } : {VideoR,   2'b0 };
+-    assign dvi_g = (scanlin && cy[0]) ? { 1'b0, VideoG,   1'b0 } : {VideoG,   2'b0 };
+-    assign dvi_b = (scanlin && cy[0]) ? { 1'b0, VideoB,   1'b0 } : {VideoB,   2'b0 };
++    // The overlay centres itself on the two sync pulses it is given: they are
++    // placed so that its window lands in the middle of the 720 x 480 (576)
++    // picture (frame 858 x 525, PAL 864 x 625; the picture starts at cx = cy = 0).
++    wire [10:0] osd_fw = pal_mode ? 11'd864 : 11'd858;
++    wire [9:0]  osd_fh = pal_mode ? 10'd625 : 10'd525;
++    wire [10:0] osd_hs0 = (osd_fw >> 1) + 11'd360;
++    wire [9:0]  osd_vs0 = (osd_fh >> 1) + (pal_mode ? 10'd288 : 10'd240);
++    wire osd_hs = (cx >= osd_hs0) && (cx < osd_hs0 + 11'd40);
++    wire osd_vs = !((cy >= osd_vs0) && (cy < osd_vs0 + 10'd5));
++    wire [5:0] osd_r, osd_g, osd_b;
++    osd_u8g2 osd (
++        .clk(clk_w), .reset(reset_w),
++        .data_in_strobe(osd_strobe), .data_in_start(osd_start), .data_in(osd_data),
++        .hs(osd_hs), .vs(osd_vs),
++        .r_in(VideoR), .g_in(VideoG), .b_in(VideoB),
++        .r_out(osd_r), .g_out(osd_g), .b_out(osd_b), .osd_status(osd_status)
++    );
++    assign dvi_r = (scanlin && cy[0]) ? { 1'b0, osd_r,   1'b0 } : {osd_r,   2'b0 };
++    assign dvi_g = (scanlin && cy[0]) ? { 1'b0, osd_g,   1'b0 } : {osd_g,   2'b0 };
++    assign dvi_b = (scanlin && cy[0]) ? { 1'b0, osd_b,   1'b0 } : {osd_b,   2'b0 };
+ 
+ 
+ ///////////
+@@ -417,13 +440,15 @@
+     localparam NUM_CHANNELS = 3;
+ 
+     wire clk_audio;
++    wire clk_audio_fall;
+     CLOCK_DIV #(
+         .CLK_SRC(27),
+         .CLK_DIV(0.044100),
+         .PRECISION_BITS(16)
+     ) audioclkd (
+         .clk_src(clk_w),
+-        .clk_div(clk_audio)
++        .clk_div(clk_audio),
++        .clk_fall(clk_audio_fall)
+     );
+     BUFG clk_audio_bufg_inst(
+     .O(clk_audio_w),
+@@ -437,9 +462,11 @@
+     reg [15:0] audio_sample_word [1:0], audio_sample_word0 [1:0];
+     always @(posedge clk_w) begin       // crossing clock domain
+         audio_sample_word0[0] <= sample_w;
+-        audio_sample_word[0] <= audio_sample_word0[0];
+         audio_sample_word0[1] <= sample_w;
+-        audio_sample_word[1] <= audio_sample_word0[1];
++        if (clk_audio_fall) begin       // msx port: held still around the rising edge (msx.sdc)
++            audio_sample_word[0] <= audio_sample_word0[0];
++            audio_sample_word[1] <= audio_sample_word0[1];
++        end
+     end
+     wire [15:0] audio_sample_word_w [1:0];
+     assign audio_sample_word_w = audio_sample_word;
+@@ -504,7 +531,7 @@
+ 
+     assign tmds_internal = pal_mode ? tmds_pal : tmds_ntsc;
+     
+-    serializer #(.NUM_CHANNELS(NUM_CHANNELS), .VIDEO_RATE(0)) serializer(.clk_pixel(clk_w), .clk_pixel_x5(clk_135_w), .reset(reset_w),
++    serializer #(.NUM_CHANNELS(NUM_CHANNELS), .VIDEO_RATE(0)) serializer(.clk_pixel(clk_w), .clk_pixel_x5(clk_135_w), .reset(~clk_135_lock_w),
+     .tmds_internal(tmds_internal), .tmds(tmds) ); 
+ 
+     // Gowin LVDS output buffer

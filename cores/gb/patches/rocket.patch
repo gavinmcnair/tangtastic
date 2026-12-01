@@ -1,0 +1,33 @@
+--- a/vendor/opgbc/rtl/gb/mappers/rocket.sv
++++ b/vendor/opgbc/rtl/gb/mappers/rocket.sv
+@@ -98,11 +98,16 @@
+ 	end
+ end
+ 
+-wire [7:0] header_xor[52] = '{
+-	'h00, 'h00, 'h00, 'h00,
+-	'hDF, 'hCE, 'h97, 'h78, 'hCD, 'h2F, 'hF0, 'h0B, 'h0B, 'hEA, 'h78, 'h83, 'h08, 'h1D, 'h9A, 'h45,
+-	'h11, 'h2B, 'hE1, 'h11, 'hF8, 'h88, 'hF8, 'h8E, 'hFE, 'h88, 'h2A, 'hC4, 'hFF, 'hFC, 'hD9, 'h87,
+-	'h22, 'hAB, 'h67, 'h7D, 'h77, 'h2C, 'hA8, 'hEE, 'hFF, 'h9B, 'h99, 'h91, 'hAA, 'h9B, 'h33, 'h3E
++// as a packed constant (element 0 in the low byte): Icarus Verilog does not
++// take an unpacked array assignment pattern
++localparam [52*8-1:0] HEADER_XOR = {
++	8'h3E, 8'h33, 8'h9B, 8'hAA, 8'h91, 8'h99, 8'h9B, 8'hFF,
++	8'hEE, 8'hA8, 8'h2C, 8'h77, 8'h7D, 8'h67, 8'hAB, 8'h22,
++	8'h87, 8'hD9, 8'hFC, 8'hFF, 8'hC4, 8'h2A, 8'h88, 8'hFE,
++	8'h8E, 8'hF8, 8'h88, 8'hF8, 8'h11, 8'hE1, 8'h2B, 8'h11,
++	8'h45, 8'h9A, 8'h1D, 8'h08, 8'h83, 8'h78, 8'hEA, 8'h0B,
++	8'h0B, 8'hF0, 8'h2F, 8'hCD, 8'h78, 8'h97, 8'hCE, 8'hDF,
++	8'h00, 8'h00, 8'h00, 8'h00
+ };
+ 
+ // 0x0000-0x3FFF = Bank 0
+@@ -116,7 +121,7 @@
+ 
+ assign mbc_addr = { 4'b0000, rom_bank_m, cart_addr[13:0] };
+ 
+-assign rom_do = (~header_end) ? (rom_di ^ header_xor[cart_addr[5:0]]) : rom_di;
++assign rom_do = (~header_end) ? (rom_di ^ HEADER_XOR[{cart_addr[5:0], 3'b000} +: 8]) : rom_di;
+ 
+ assign cram_do = 8'hFF;
+ assign cram_addr = { 4'b0000, cart_addr[12:0] };

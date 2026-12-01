@@ -1,0 +1,11 @@
+--- a/T80/T80_MCode.vhd
++++ b/T80/T80_MCode.vhd
+@@ -145,6 +145,8 @@
+       Write       : out std_logic;
+       XYbit_undoc : out std_logic
+    );
++	attribute syn_romstyle : string;
++	attribute syn_romstyle of T80_MCode : entity is "logic";
+ end T80_MCode;
+ 
+ architecture rtl of T80_MCode is

@@ -1,0 +1,441 @@
+diff --color -ru -x disk_guard.v src/src/hdmi/hdmi.sv work/src/hdmi/hdmi.sv
+--- src/src/hdmi/hdmi.sv	2026-11-29 11:46:55
++++ work/src/hdmi/hdmi.sv	2026-11-29 15:39:05
+@@ -76,19 +76,19 @@
+ wire [55:0] htiming0  = { 11'd0,  12'd800, 11'd640, 11'd16, 11'd96 }; 
+ wire [55:0] whtiming0 = { 11'd40, 12'd800, 11'd640, 11'd16, 11'd32 };  
+ wire [39:0] vtiming0  = {         10'd524, 10'd480, 10'd9,  10'd2 };
+-wire [7:0] cea0 = 8'd2; // CEA is HDMI mode in group 1
++wire [7:0] cea0 = 8'd1; // CEA is HDMI mode in group 1
+    
+ // PAL select used for VT52 terminal
+ wire [54:0] htiming1  = { 11'd0,  12'd800, 11'd640, 11'd16, 11'd96 };
+ wire [54:0] whtiming1 = { 11'd60, 12'd800, 11'd640, 11'd16, 11'd32 };
+ wire [39:0] vtiming1  = {         10'd524, 10'd480, 10'd9 , 10'd2 };
+-wire [7:0] cea1 = 8'd2; // CEA is HDMI mode in group 1
++wire [7:0] cea1 = 8'd1; // CEA is HDMI mode in group 1
+    
+ // MONO    640x400@71hz  aspect 1.6    
+ wire [55:0] htiming2  = { 11'd0,   12'd896, 11'd640, 11'd24, 11'd72 };
+ wire [55:0] whtiming2 = { 11'd40,  12'd896, 11'd720, 11'd24, 11'd72 };
+ wire [39:0] vtiming2  = {          10'd501, 10'd400,  10'd5,  10'd5 };  
+-wire [7:0] cea2 = 8'd2;
++wire [7:0] cea2 = 8'd1;
+    
+ wire [103:0]  timing0 = {  htiming0, vtiming0, cea0 };
+ wire [103:0] wtiming0 = { whtiming0, vtiming0, cea0 };
+diff --color -ru -x disk_guard.v src/src/misc/pdp2011nano.xml work/src/misc/pdp2011nano.xml
+--- src/src/misc/pdp2011nano.xml	2026-11-29 11:46:55
++++ work/src/misc/pdp2011nano.xml	2026-11-29 15:39:05
+@@ -50,7 +50,7 @@
+   
+   <menu label="PDP2011Nano">
+     <menu label="System">
+-      <list label="PDP-11 Model" id="M" default="0">
++      <list label="PDP-11 Model" id="M" default="4">
+ 	<listentry label="20" value="0"/>
+ 	<listentry label="34" value="1"/>
+ 	<listentry label="44" value="2"/>
+@@ -58,70 +58,34 @@
+ 	<listentry label="70" value="4"/>
+ 	<listentry label="94" value="5"/>
+       </list>
+-      <list label="Terminal type:" id="D" default="0">
+-	<listentry label="VT100" value="0"/>
+-	<listentry label="VT105" value="1"/>
++      <list label="Boot ROM" id="$" default="0">
++	<listentry label="Auto boot" value="0"/>
++	<listentry label="ODT console" value="1"/>
+       </list>
+-      <list label="Cursor type:" id="N" default="0">
+-	<listentry label="Underline" value="0"/>
+-	<listentry label="Block" value="1"/>
+-      </list>
+-      <list label="Cursor blink:" id="I" default="0">
+-	<listentry label="Off" value="0"/>
+-	<listentry label="On" value="1"/>
+-      </list>
+-      <list label="Color:" id="(" default="0">
++      <list label="Colour" id="(" default="0">
+ 	<listentry label="Green" value="0"/>
+ 	<listentry label="Blue" value="1"/>
+ 	<listentry label="White" value="2"/>
+-	<listentry label="Amber" value="3"/>  
++	<listentry label="Amber" value="3"/>
+       </list>
+-      <list label="Console:" id="O" default="0">
+-	<listentry label="Virtual VT1" value="0"/>
+-	<listentry label="Serial 19200 baud" value="1"/>
+-      </list>
+-      <list label="Boot rom:" id="$" default="0">
+-	<listentry label="PDP2011" value="0"/>
+-	<listentry label="ODT" value="1"/>
+-      </list>
+-    <button label="Reset" action="reset_hide"/>
++      <button label="Reset" action="reset_hide"/>
+     </menu>
+-    <menu label="Storage">
+-      <fileselector label="Mount RK:" ext="dsk" index="0"/>
+-      <fileselector label="Mount RL:" ext="dsk" index="1"/>
+-      <fileselector label="Mount RH: RM/RP" ext="dsk" index="2"/>
+-      <fileselector label="Mount TU58:" ext="dsk" index="3"/>
+-      <fileselector label="Mount PC:" ext="ptp" index="4"/>
+-      <list label="RH Type:" id=")" default="6">
++    <menu label="Disks">
++      <fileselector label="RK05 disk" ext="rk;dsk" index="0"/>
++      <fileselector label="RL disk" ext="rl;dsk" index="1"/>
++      <fileselector label="RM/RP disk" ext="rp;dsk" index="2"/>
++      <fileselector label="DECtape" ext="tu;dsk" index="3"/>
++      <list label="RM/RP type" id=")" default="6">
+ 	<listentry label="RM06" value="1"/>
+ 	<listentry label="RP2G" value="2"/>
+-	<listentry label="-" value="3"/>
+ 	<listentry label="RP04/RP05" value="4"/>
+ 	<listentry label="RM05" value="5"/>
+ 	<listentry label="RP06" value="6"/>
+ 	<listentry label="RP07" value="7"/>
+       </list>
+-    <button label="Reset" action="reset_hide"/>
++      <button label="Reset" action="reset_hide"/>
+     </menu>
+-    <menu label="Settings">
+-      <list label="Screen:" id="W" default="0">
+-	<listentry label="Normal" value="0"/>
+-	<listentry label="Wide" value="1"/>
+-      </list>
+-      <list label="Scanlines:" id="S" default="0">
+-	<listentry label="None" value="0"/>
+-	<listentry label="25%" value="1"/>
+-	<listentry label="50%" value="2"/>
+-	<listentry label="75%" value="3"/>
+-      </list>
+-      <list label="Volume:" id="A" default="2">
+-	<listentry label="Mute" value="0"/>
+-	<listentry label="33%" value="1"/>
+-	<listentry label="66%" value="2"/>
+-	<listentry label="100%" value="3"/>
+-      </list>
+-      <button label="Save settings" action="save"/>
+-    </menu>
++    <button label="Save settings" action="save"/>
+     <button label="Cold Reset" action="cold_reset_hide"/>
+   </menu>
+ </config>
+diff --color -ru -x disk_guard.v src/src/rtl/top.vhd work/src/rtl/top.vhd
+--- src/src/rtl/top.vhd	2026-11-29 11:46:55
++++ work/src/rtl/top.vhd	2026-11-29 15:39:05
+@@ -461,7 +461,7 @@
+       txd         => vttx
+    );
+ 
+-   vga_ht <= '1';
++   vga_ht <= '0';
+   end generate;
+ 
+    vtrx <= txtx0;
+diff --color -ru -x disk_guard.v src/src/scripts/build.tcl work/src/scripts/build.tcl
+--- src/src/scripts/build.tcl	2026-11-29 11:46:55
++++ work/src/scripts/build.tcl	2026-11-29 15:40:47
+@@ -17,6 +17,7 @@
+ add_file hdmi/serializer.sv
+ add_file hdmi/source_product_description_info_frame.sv
+ add_file hdmi/tmds_channel.sv
++add_file misc/disk_guard.v
+ add_file misc/hid.v
+ add_file misc/mcu_spi.v
+ add_file misc/osd_u8g2.v
+diff --color -ru -x disk_guard.v src/src/tang/tn20k/pdp11nano.cst work/src/tang/tn20k/pdp11nano.cst
+--- src/src/tang/tn20k/pdp11nano.cst	2026-11-29 11:46:55
++++ work/src/tang/tn20k/pdp11nano.cst	2026-11-29 15:39:05
+@@ -1,20 +1,4 @@
+ 
+-// UART through TN20k USB-C port
+-IO_LOC "uart_rx" 70;
+-//IO_LOC "uart_tx" 69;
+-IO_PORT "uart_rx" PULL_MODE=UP IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+-//IO_PORT "uart_tx" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+-
+-// BL616 console on hw pin for external USB-UART adapter
+-IO_LOC "bl616_mon_tx" 48;
+-IO_PORT "bl616_mon_tx" DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+-
+-// BL616 console on hw pin for external adapter
+-//IO_LOC "bl616_mon_tx" 48;
+-//IO_PORT "bl616_mon_tx" DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+-//IO_LOC "bl616_mon_rx" 55;
+-//IO_PORT "bl616_mon_rx" PULL_MODE=UP IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+-
+ IO_LOC "tmds_d_p[2]" 39,40;
+ IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+ IO_LOC "tmds_d_p[1]" 37,38;
+@@ -24,18 +8,6 @@
+ IO_LOC "tmds_clk_p" 33,34;
+ IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+ 
+-// connections to the internal BL616 controller
+-IO_LOC "spi_csn" 86;
+-IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+-IO_LOC "spi_sclk" 13;
+-IO_PORT "spi_sclk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+-IO_LOC "spi_dat" 76;
+-IO_PORT "spi_dat" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+-IO_LOC "spi_dir" 75;
+-IO_PORT "spi_dir" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
+-IO_LOC "spi_irqn" 69; // UART TX output
+-IO_PORT "spi_irqn" PULL_MODE=NONE DRIVE=8 IO_TYPE=LVCMOS33;
+-
+ IO_LOC "reset" 87;
+ IO_PORT "reset" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
+ IO_LOC "user" 88;
+@@ -74,7 +46,7 @@
+ IO_LOC "leds_n[0]" 15;
+ IO_PORT "leds_n[0]" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+ 
+-// connection to the external BL616/M0S
++// the companion on the header pins
+ IO_LOC "pmod_companion_dout" 42; // IO10 MISO 0
+ IO_PORT "pmod_companion_dout" PULL_MODE=UP IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+ IO_LOC "pmod_companion_din" 41; // IO11 MOSI 1
+diff --color -ru -x disk_guard.v src/src/tang/tn20k/pdp11nano.sdc work/src/tang/tn20k/pdp11nano.sdc
+--- src/src/tang/tn20k/pdp11nano.sdc	2026-11-29 11:46:55
++++ work/src/tang/tn20k/pdp11nano.sdc	2026-11-29 15:39:05
+@@ -21,12 +21,9 @@
+ # ODDR (clocked by sdram c0 = clk_100) D0=0, D1=1 forwards an inverted fast clock to SDRAM.
+ create_generated_clock -name clk_sdram -source [get_pins {div_inst100/CLKOUT}] -divide_by 1 -invert [get_ports {O_sdram_clk}]
+ 
+-# SPI clocks from the BL616 MCU (onboard) and the companion pmod. spi_io_clk muxes
+-# between them (pdp11nano.vhd), so both port clocks propagate to the mux output.
+-create_clock -name clk_spi_onboard -period 41.666667 -waveform {0.000000 20.833333} [get_ports {spi_sclk}]
++# SPI clock of the companion (20 MHz).
+ create_clock -name clk_spi_companion -period 41.666667 -waveform {0.000000 20.833333} [get_ports {pmod_companion_clk}]
+-create_clock -name spi_io_clk -period 41.666667 -waveform {0.000000 20.833333} [get_nets {spi_io_clk}]
+-set_clock_groups -asynchronous -group [get_clocks {clk_pixel}] -group [get_clocks {clk_spi_onboard clk_spi_companion spi_io_clk}]
++set_clock_groups -asynchronous -group [get_clocks {clk_pixel}] -group [get_clocks {clk_spi_companion}]
+ 
+ report_timing -setup -from_clock [get_clocks {clk_pixel}] -to_clock [get_clocks {clk_pixel}] -max_paths 100 -max_common_paths 1
+ report_timing -setup -from_clock [all_clocks] -to_clock [all_clocks] -max_paths 100 -max_common_paths 1
+diff --color -ru -x disk_guard.v src/src/tang/tn20k/pdp11nano.vhd work/src/tang/tn20k/pdp11nano.vhd
+--- src/src/tang/tn20k/pdp11nano.vhd	2026-11-29 11:46:55
++++ work/src/tang/tn20k/pdp11nano.vhd	2026-11-29 15:40:47
+@@ -13,24 +13,11 @@
+ 
+     leds_n          : out std_logic_vector(5 downto 0);
+ 
+-    -- TN20k USB-C BL616 UART
+-    uart_rx     : in std_logic;
+-  --uart_tx     : out std_logic; -- is now spi_irqn ! 
+-
+-    -- TN20k fpga companion BL616 debug monitor port
+-    bl616_mon_tx : out std_logic;
+-
+     tmds_clk_p      : out std_logic;
+     tmds_clk_n      : out std_logic;
+     tmds_d_p        : out std_logic_vector(2 downto 0);
+     tmds_d_n        : out std_logic_vector(2 downto 0);
+ 
+-    spi_sclk        : in std_logic;
+-    spi_csn         : in std_logic;
+-    spi_dir         : out std_logic;
+-    spi_dat         : in std_logic;
+-    spi_irqn        : out std_logic;
+-
+     -- SPI interface external uC
+     pmod_companion_din : in std_logic;
+     pmod_companion_dout : out std_logic;
+@@ -72,9 +59,6 @@
+ signal pll_lock       : std_logic;
+ signal spi_io_din     : std_logic;
+ signal spi_io_ss      : std_logic;
+-signal spi_io_clk     : std_logic;
+-attribute syn_keep    : integer;
+-attribute syn_keep of spi_io_clk : signal is 1;
+ signal spi_io_dout    : std_logic;
+ signal int_out_n      : std_logic;
+ signal mcu_data_out   : std_logic_vector(7 downto 0);
+@@ -94,7 +78,6 @@
+ signal sdc_int        : std_logic :='0';
+ signal sdc_iack       : std_logic;
+ signal mcu_sdc_strobe : std_logic;
+-signal uart_tx        : std_logic;
+ signal system_reset   : std_logic_vector(1 downto 0);
+ signal sd_lba         : std_logic_vector(31 downto 0);
+ signal sd_done        : std_logic;
+@@ -110,6 +93,11 @@
+ signal sd_core_busy   : std_logic;
+ signal sd_card_ready  : std_logic;
+ signal sd_wr_err      : std_logic;
++signal guard_read, guard_write, guard_grant, guard_done : std_logic_vector(3 downto 0);
++signal guard_wr_err, guard_outen : std_logic_vector(3 downto 0);
++signal guard_sector   : std_logic_vector(127 downto 0);
++signal guard_outaddr  : std_logic_vector(35 downto 0);
++signal guard_outbyte  : std_logic_vector(31 downto 0);
+ -- slot 0: RK11, slot 1: RL11, slot 2: RH11, slot 3: TC11
+ type sd_req_array_t is array (0 to 3) of sd_req_t;
+ type sd_rsp_array_t is array (0 to 3) of sd_rsp_t;
+@@ -130,7 +118,6 @@
+ constant powerup_reset_cycles : positive := 2 * 25200000;
+ signal powerup_reset_count : natural range 0 to powerup_reset_cycles := 0;
+ signal powerup_reset : std_logic := '1';
+-signal spi_ext          : std_logic := '0';
+ signal vsd_sel_rk : std_logic := '0';
+ signal vsd_sel_rl : std_logic := '0';
+ signal vsd_sel_rh : std_logic := '0';
+@@ -155,7 +142,6 @@
+ signal vttype     : integer;
+ signal rh_type    : integer range 1 to 7;
+ signal system_rh_type : std_logic_vector(2 downto 0);
+-signal uart_rx_int : std_logic;
+ signal system_console : std_logic;
+ signal system_bootrom : std_logic;
+ 
+@@ -185,29 +171,13 @@
+         GSRI => '1'
+     );
+ 
+-  bl616_mon_tx <= uart_rx; -- fpga companion console debug output
+-
+-  process (clk_in)
+-  begin
+-    if rising_edge(clk_in) then
+-      if pll_lock = '0' then
+-        spi_ext <= '0';
+-      elsif pmod_companion_ss = '0' then
+-        spi_ext <= '1';
+-      end if;
+-    end if;
+-  end process;
+-
+-  spi_io_din <= pmod_companion_din when spi_ext = '1' else spi_dat;
+-  spi_io_ss <= pmod_companion_ss when spi_ext = '1' else spi_csn;
+-  spi_io_clk <= pmod_companion_clk when spi_ext = '1' else spi_sclk;
+-  spi_dir <= spi_io_dout;
+-  spi_irqn <= uart_tx  when spi_ext = '1' else int_out_n; -- USB-C BL616 UART TX output
++  -- The companion is on the header pins and nowhere else; the on-board
++  -- controller's pins and the serial console are not used.
++  spi_io_din <= pmod_companion_din;
++  spi_io_ss <= pmod_companion_ss;
+   pmod_companion_dout <= spi_io_dout;
+   pmod_companion_intn <= int_out_n;
+ 
+-  uart_rx_int <= uart_rx when spi_ext = '1' else '1';
+-
+   leds_n(5 downto 0) <= not leds(5 downto 0);
+   leds(3 downto 0) <= rh_sddebug;
+   leds(5 downto 4) <= "00";
+@@ -274,7 +244,7 @@
+   reset          => not pll_lock,
+   -- SPI interface to BL616 MCU
+   spi_io_ss      => spi_io_ss,      -- SPI CSn
+-  spi_io_clk     => spi_io_clk,     -- SPI SCLK
++  spi_io_clk     => pmod_companion_clk,     -- SPI SCLK
+   spi_io_din     => spi_io_din,     -- SPI MOSI
+   spi_io_dout    => spi_io_dout,    -- SPI MISO
+   -- byte interface to the various core components
+@@ -433,35 +403,49 @@
+     outbyte         => sd_rd_data         -- a byte of sector content
+ );
+ 
+-process(all)
+-    variable slot_hit : std_logic;
+-begin
+-    sd_rd <= (others => '0');
+-    sd_wr <= (others => '0');
+-    sd_lba <= (others => '0');
+-    for i in 0 to 3 loop
+-        sd_rd(i) <= disk_req(i).rstart;
+-        sd_wr(i) <= disk_req(i).wstart;
+-    end loop;
+-    for i in 3 downto 0 loop
+-        if disk_req(i).rstart = '1' or disk_req(i).wstart = '1' then
+-            sd_lba <= disk_req(i).sector;
+-        end if;
+-    end loop;
++-- Slot requests go through disk_guard, which keeps them inside the mounted
++-- image files (sd_card.v itself checks nothing).
++disk_guard_inst: entity work.disk_guard
++    port map (
++        clk           => clk_pixel,
++        rstn          => pll_lock,
++        image_mounted => sd_img_mounted,
++        image_size    => sd_img_size,
++        req_read      => guard_read,
++        req_write     => guard_write,
++        req_sector    => guard_sector,
++        rsp_grant     => guard_grant,
++        rsp_done      => guard_done,
++        rsp_wr_err    => guard_wr_err,
++        rsp_outen     => guard_outen,
++        rsp_outaddr   => guard_outaddr,
++        rsp_outbyte   => guard_outbyte,
++        card_rstart   => sd_rd,
++        card_wstart   => sd_wr,
++        card_sector   => sd_lba,
++        card_busy     => sd_core_busy,
++        card_src      => sd_rsrc,
++        card_done     => sd_done,
++        card_wr_err   => sd_wr_err,
++        card_outen    => sd_rd_byte_strobe,
++        card_outaddr  => sd_byte_index,
++        card_outbyte  => sd_rd_data
++    );
+ 
+-    sd_wr_data <= disk_req(conv_integer(sd_rsrc(1 downto 0))).wbyte;
++sd_wr_data <= disk_req(conv_integer(sd_rsrc(1 downto 0))).wbyte;
+ 
+-    for i in 0 to 3 loop
+-        slot_hit := '1' when sd_rsrc = conv_std_logic_vector(i, 3) else '0';
+-        disk_rsp(i).grant   <= sd_core_busy and slot_hit;
+-        disk_rsp(i).done    <= sd_done and slot_hit;
+-        disk_rsp(i).wr_err  <= sd_wr_err and slot_hit;
+-        disk_rsp(i).outen   <= sd_rd_byte_strobe and slot_hit;
+-        disk_rsp(i).outaddr <= sd_byte_index;
+-        disk_rsp(i).outbyte <= sd_rd_data;
+-        disk_rsp(i).ready   <= sd_card_ready;
+-    end loop;
+-end process;
++guard_slots: for i in 0 to 3 generate
++    guard_read(i)                          <= disk_req(i).rstart;
++    guard_write(i)                         <= disk_req(i).wstart;
++    guard_sector(32 * i + 31 downto 32 * i) <= disk_req(i).sector;
++    disk_rsp(i).grant   <= guard_grant(i);
++    disk_rsp(i).done    <= guard_done(i);
++    disk_rsp(i).wr_err  <= guard_wr_err(i);
++    disk_rsp(i).outen   <= guard_outen(i);
++    disk_rsp(i).outaddr <= guard_outaddr(9 * i + 8 downto 9 * i);
++    disk_rsp(i).outbyte <= guard_outbyte(8 * i + 7 downto 8 * i);
++    disk_rsp(i).ready   <= sd_card_ready;
++end generate;
+ 
+ powerup_reset_delay : process(all)
+ begin
+@@ -561,15 +545,15 @@
+     powerup_reset  => cpu_powerup_s2,
+     vtreset        => not pll_lock,
+     modelcode      => modelcode,
+-    serial_console => system_console,
++    serial_console => '0',
+     system_bootrom => system_bootrom,
+     have_rk        => have_rk,
+     have_rl        => have_rl,
+     have_rh        => have_rh,
+     have_tc        => have_tc,
+     have_xu        => 0,
+-    rx1            => uart_rx_int, --USB-C BL616 UART PiPico / M0S Dock
+-    tx1            => uart_tx, --USB-C BL616 UART PiPico / M0S Dock
++    rx1            => '1',
++    tx1            => open,
+     rts1           => open,
+     cts1           => '1',
+       -- pidp11 console
+diff --color -ru -x disk_guard.v src/src/vt52/keyboard.v work/src/vt52/keyboard.v
+--- src/src/vt52/keyboard.v	2026-11-29 11:46:55
++++ work/src/vt52/keyboard.v	2026-11-29 15:39:05
+@@ -75,7 +75,7 @@
+          usb_keycode <= 0;
+ 
+          modifier_pressed = 6'h00;
+-         caps_lock_active <= 1;  // default caps lock active to get capital characters
++         caps_lock_active <= 0;  // off, as on any keyboard today (Unix wants lower case)
+          special_data <= 0;
+       end
+       else if (valid) begin

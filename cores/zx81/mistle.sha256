@@ -1,0 +1,5 @@
+61df0cd2fdc1120a54a7230eedeb3c2f5c4c1dd37c633db720b6fe5685a168f7  vendor/mistle/mcu_spi.v  cores/amiga500/upstream/src/misc/mcu_spi.v
+9a10558bcecdadaa1c00baf1f235110e65632b28702453784764a9aee783f347  vendor/mistle/sd_card.v  cores/amiga500/upstream/src/misc/sd_card.v
+a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  vendor/mistle/sd_rw.v  cores/amiga500/upstream/src/misc/sd_rw.v
+326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  vendor/mistle/sdcmd_ctrl.v  cores/amiga500/upstream/src/misc/sdcmd_ctrl.v
+e71365b3d691532563667029b6b31e87c98e8008f59c472b6b8308f1023d80ed  vendor/mistle/sector_dpram.v  cores/atarist/upstream/src/tang/nano20k/gowin_dpb/sector_dpram.v

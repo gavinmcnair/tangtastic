@@ -1,0 +1,17 @@
+--- a/pico/firmware/src/menu.c	2026-11-26 21:58:26
++++ b/pico/firmware/src/menu.c	2026-11-26 21:58:26
+@@ -2586,6 +2586,14 @@
+     if(!menu_sms_save(local_name, save, sizeof(save)))
+       strcpy(save, "-");          // not some other game's save
+     if(!menu_write_pending(slot == 2 ? 0 : 2, "-") || !menu_write_pending(1, save))
++      return "COULD NOT WRITE TO THE CARD";
++  }
++  // 286 PC: a hard disk started from the menu is C: alone. The saved settings may
++  // hold a second hard disk, possibly this same file, which two writers would spoil.
++  if(!core_only && !strcmp(system_name, "PC%20286")) {
++    const char *end = strrchr(payload, '.');
++    if(end && (!strcasecmp(end, ".hdd") || !strcasecmp(end, ".vhd")) &&
++       !menu_write_pending(1, "-"))
+       return "COULD NOT WRITE TO THE CARD";
+   }
+   menu_note_launch(prefix, payload);

@@ -1,0 +1,26 @@
+[submodule "cores/amiga500/upstream"]
+	path = cores/amiga500/upstream
+	url = https://github.com/MiSTle-Dev/NanoMig.git
+[submodule "cores/atarist/upstream"]
+	path = cores/atarist/upstream
+	url = https://github.com/MiSTle-Dev/MiSTeryNano.git
+[submodule "deps/picorv32"]
+	path = deps/picorv32
+	url = https://github.com/YosysHQ/picorv32.git
+[submodule "deps/pico-sdk"]
+	path = deps/pico-sdk
+	# system/setup-sdk.sh moves the SDK's TinyUSB on
+	ignore = dirty
+	url = https://github.com/raspberrypi/pico-sdk.git
+[submodule "system/firmware/src/u8g2"]
+	path = system/firmware/src/u8g2
+	url = https://github.com/olikraus/u8g2.git
+[submodule "system/firmware/src/FreeRTOS-Kernel"]
+	path = system/firmware/src/FreeRTOS-Kernel
+	url = https://github.com/FreeRTOS/FreeRTOS-Kernel.git
+[submodule "system/firmware/src/tusb_xinput"]
+	path = system/firmware/src/tusb_xinput
+	url = https://github.com/Ryzee119/tusb_xinput.git
+[submodule "system/firmware/src/rp2040/FreeRTOS-Kernel"]
+	path = system/firmware/src/rp2040/FreeRTOS-Kernel
+	url = https://github.com/raspberrypi/FreeRTOS-Kernel.git

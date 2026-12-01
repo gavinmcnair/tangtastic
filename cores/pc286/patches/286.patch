@@ -1,0 +1,1758 @@
+diff --git a/bios/bios.asm b/bios/bios.asm
+index e571531..4c71e0f 100644
+--- a/bios/bios.asm
++++ b/bios/bios.asm
+@@ -1,19 +1,11 @@
+ ; BIOS of the 286 machine on the Tang Nano 20K. 16 KB ROM at F000:C000.
+-; Written for this machine: the disk is an SD card on an SPI port, the keyboard controller
+-; delivers set 1 scancodes, video is CGA-style text at B800.
+-;
+-; SD card layout:  sector 0        partition table of the hard disk (drive 80h is the whole card)
+-;                  sector 64...    one floppy image (drive 00h), if a boot sector is there
++; Written for this machine: the disks are image files of the SD card behind a sector device
++; (see disk.asm), the keyboard controller delivers set 1 scancodes, video is CGA-style text
++; at B800.
+ bits 16
+ cpu 286
+ org 0xC000
+ 
+-SPI_DATA        equ 0xE0
+-SPI_CTRL        equ 0xE1
+-SPI_CS          equ 1
+-SPI_SLOW        equ 2
+-SPI_AUTO        equ 4
+-FLOPPY_LBA      equ 64
+ EBDA_SEG        equ 0x9FC0          ; the last kilobyte of the 640 KB
+ 
+ ; BIOS data area (segment 40h)
+@@ -21,7 +13,7 @@ BD_EBDA         equ 0x0E
+ BD_EQUIP        equ 0x10
+ BD_MEMSIZE      equ 0x13
+ BD_KFLAGS       equ 0x17            ; 0 RShift 1 LShift 2 Ctrl 3 Alt 4 Scroll 5 Num 6 Caps 7 Ins
+-BD_KFLAGS2      equ 0x18            ; 0 LCtrl 1 LAlt 4 Scroll held 5 Num held 6 Caps held 7 Ins held
++BD_KFLAGS2      equ 0x18            ; 0 LCtrl 1 LAlt 3 paused 4 Scroll held 5 Num held 6 Caps held 7 Ins held
+ BD_KHEAD        equ 0x1A
+ BD_KTAIL        equ 0x1C
+ BD_KBUF         equ 0x1E
+@@ -55,21 +47,15 @@ struc DRV
+     .heads      resb 1
+     .type       resb 1              ; floppy type for INT 13h AH=08h
+     .cyls       resw 1
+-    .base       resd 1              ; first sector on the card
+-    .total      resd 1              ; sectors
++    .unit       resb 1              ; the slot of the disk device
++    .spare      resb 3
++    .total      resd 1              ; sectors of the image
+ endstruc
+-E_SDHC          equ 0x10            ; 1 = the card is addressed in sectors
+-E_SDOK          equ 0x11
+-E_FLOPPY        equ 0x20
+-E_HD            equ 0x30
++E_FLOPPY        equ 0x20            ; A:
++E_HD            equ 0x30            ; 80h
+ E_HDPARM        equ 0x40            ; the table INT 41h points to
+-E_REMOTE        equ 0xC0            ; drive B:, on another computer (pc286ctl.py knows these places)
+-E_RSERVE        equ 0xCE            ; 1 = it is being served
+-E_RSTATE        equ 0xD0            ; 1 = a request waits; the other side: 80h = done, 80h + an error
+-E_ROP           equ 0xD1            ; 2 read, 3 write
+-E_RCOUNT        equ 0xD2            ; sectors
+-E_RLBA          equ 0xD4            ; the first one
+-E_RBUF          equ 0xD8            ; where in memory
++E_FLOPPYB       equ 0x50            ; B:
++E_HD2           equ 0xC0            ; 81h
+ E_CLOCK         equ 0xE0            ; CLOCK_SIG if the date below is known; a reset keeps E0-EF
+ E_YEAR          equ 0xE2            ; a word
+ E_MONTH         equ 0xE4
+@@ -244,7 +230,6 @@ post:   cli
+         mov si, msg_banner
+         call puts
+         call speed
+-        call sd_init
+         call drives_init
+         int 0x19
+ 
+@@ -295,11 +280,20 @@ int19:  sti
+         xor ax, ax
+         mov ds, ax
+         mov es, ax
+-        xor dx, dx                  ; the floppy first
++        in al, VD_DRIVE             ; the menu says which disk comes first
++        test al, 0x80
++        jnz .cfirst
++        xor dx, dx                  ; the floppy, then the hard disk
+         call .try
+         mov dl, 0x80
+         call .try
+         int 0x18
++.cfirst:
++        mov dl, 0x80
++        call .try
++        xor dx, dx
++        call .try
++        int 0x18
+ .try:   mov ax, 0x0201
+         mov bx, 0x7C00
+         mov cx, 0x0001
+@@ -906,13 +900,13 @@ vector_table:                       ; vector, handler
+ video_parms:    times 16 db 0
+ diskette_parms: db 0xDF, 0x02, 0x25, 0x02, 0x12, 0x1B, 0xFF, 0x6C, 0xF6, 0x0F, 0x08
+ 
+-msg_banner:     db "286 on Tang Nano 20K - BIOS 0.1", 13, 10
++msg_banner:     db "286 on Tang Nano 20K - BIOS 0.2", 13, 10
+                 db "640 KB base memory", 13, 10, 0
+ msg_speed:      db "Speed ", 0
+ msg_crlf:       db 13, 10, 0
+ msg_boot_a:     db "Booting from A:", 13, 10, 0
+ msg_boot_c:     db "Booting from C:", 13, 10, 0
+-msg_noboot:     db "No boot disk. Insert a card and press a key.", 13, 10, 0
++msg_noboot:     db "No boot disk. Choose one in the menu (F12), then press a key.", 13, 10, 0
+ 
+ ; ───────────────────────────── fixed places ─────────────────────────────
+         times 0xFA6E-0xC000-($-$$) db 0xFF
+diff --git a/bios/disk.asm b/bios/disk.asm
+index 629e58e..b0edbb5 100644
+--- a/bios/disk.asm
++++ b/bios/disk.asm
+@@ -1,408 +1,440 @@
+-; ───────────────────────────── SD card ─────────────────────────────
+-; one byte out, one byte in (the port makes the CPU wait for the transfer)
+-spi_xfer:
+-        out SPI_DATA, al
+-        in al, SPI_DATA
+-        ret
++; Disks: INT 13h on the disk images of the SD card.
++; ───────────────────────────── the disk device ─────────────────────────────
++; Four image files of the SD card, which the card module of the FPGA reads and writes for
++; us (rtl/vdisk.sv of the tang project). Slot 0 is the disk A: or, if it is larger than a
++; floppy, the first hard disk; slot 1 a hard disk; slot 2 the floppy B:.
++;   VD_DATA   the 512-byte sector buffer, one byte after the other
++;   VD_CMD    out: 0 = buffer from its start, 1 = read, 2 = write
++;             in:  bit 7 busy, bit 6 the drive has an image, bit 5 the image has
++;                  changed since the PC's reset, bit 0 failed
++;   VD_NUM    out: sector number, four bytes; in: size of the image in sectors, four bytes
++;   VD_DRIVE  out: slot (also starts both byte sequences); in: bits 3-0 images, bit 7 C: first
++VD_DATA         equ 0xE0
++VD_CMD          equ 0xE1
++VD_NUM          equ 0xE2
++VD_DRIVE        equ 0xE3
++FLOPPY_MAX      equ 5760            ; sectors: anything larger is a hard disk
++VD_TICKS        equ 18 * 20         ; give up after 20 seconds
+ 
+-; command AH with argument CX:DX; returns the R1 answer in AL (FFh: none). Keeps CX, DX.
+-sd_cmd: mov al, 0xFF
+-        call spi_xfer
+-        mov al, ah
+-        or al, 0x40
+-        call spi_xfer
+-        mov al, ch
+-        call spi_xfer
+-        mov al, cl
+-        call spi_xfer
+-        mov al, dh
+-        call spi_xfer
+-        mov al, dl
+-        call spi_xfer
+-        mov al, 0x95
+-        or ah, ah
+-        jz .crc
+-        mov al, 0x87
+-        cmp ah, 8
+-        je .crc
+-        mov al, 0xFF
+-.crc:   call spi_xfer
+-        push cx
+-        mov cx, 16
+-.wait:  mov al, 0xFF
+-        call spi_xfer
++; wait until the device is free. Carry: it did not become free, or the last command failed.
++; Needs interrupts on. Changes AL.
++vd_wait:
++        push bx
++        push es
++        mov ax, 0x40
++        mov es, ax
++        mov bx, [es:BD_TICKS]
++.w:     in al, VD_CMD
+         test al, 0x80
+-        jz .got
+-        loop .wait
+-.got:   pop cx
++        jz .free
++        mov ax, [es:BD_TICKS]
++        sub ax, bx
++        cmp ax, VD_TICKS
++        jb .w
++        stc
++        jmp .out
++.free:  shr al, 1                   ; carry = failed
++.out:   pop es
++        pop bx
+         ret
+ 
+-sd_deselect:
++; choose drive SI's slot and give the sector number DX:AX. Keeps AX, DX.
++vd_where:
+         push ax
+-        xor al, al
+-        out SPI_CTRL, al
+-        mov al, 0xFF
+-        call spi_xfer
++        mov al, [si+DRV.unit]
++        out VD_DRIVE, al
+         pop ax
++        out VD_NUM, al
++        xchg al, ah
++        out VD_NUM, al
++        xchg al, ah
++        xchg ax, dx
++        out VD_NUM, al
++        xchg al, ah
++        out VD_NUM, al
++        xchg al, ah
++        xchg ax, dx
+         ret
+ 
+-%ifdef SD_DEBUG
+-; debugging on the serial port (port E9h): a character, or AX in hexadecimal
+-%macro DBGC 1
++; read sector DX:AX of drive SI into the buffer. Carry on error. Keeps AX, DX.
++vd_fetch:
+         push ax
+-        mov al, %1
+-        out 0xE9, al
++        call vd_wait                ; a command given up before may still run: then the
++        in al, VD_CMD               ; device takes no new one, and its late answer must
++        test al, 0x80               ; not pass for this one's
+         pop ax
+-%endmacro
+-%define sdbg_hex call sd_dbg_hex
+-sd_dbg_hex:
++        stc
++        jnz .busy
++        call vd_where
+         push ax
+-        push cx
+-        call dbg_hex
+-        pop cx
++        mov al, 1
++        out VD_CMD, al
++        call vd_wait
+         pop ax
+-        ret
+-%endif
++.busy:  ret
+ 
+-; start the card; sets E_SDOK and E_SDHC
+-sd_init:
+-        push ds
+-        mov ax, EBDA_SEG
+-        mov ds, ax
+-        mov byte [E_SDOK], 0
+-        mov byte [E_SDHC], 0
+-        mov al, SPI_SLOW
+-        out SPI_CTRL, al
+-        mov cx, 10                  ; 80 clocks with the card not selected
+-.wake:  mov al, 0xFF
+-        call spi_xfer
+-        loop .wake
+-        mov al, SPI_SLOW | SPI_CS
+-        out SPI_CTRL, al
+-        mov bx, 20
+-.idle:  mov ah, 0                   ; CMD0: go idle
+-        xor cx, cx
+-        xor dx, dx
+-        call sd_cmd
+-        cmp al, 1
+-        je .v
+-        dec bx
+-        jnz .idle
+-        jmp .fail
+-.v:     mov ah, 8                   ; CMD8: version 2 cards answer
+-        mov dx, 0x01AA
+-        call sd_cmd
+-        mov bl, al
+-%ifdef SD_DEBUG
+-        DBGC 'V'
+-        sdbg_hex
+-%endif
+-        test al, 4
+-        jnz .op
+-        mov cx, 4
+-.r7:    mov al, 0xFF
+-        call spi_xfer
+-        loop .r7
+-.op:    mov si, 20000               ; ACMD41 until the card is ready
+-.op1:   mov ah, 55
+-        xor cx, cx
+-        xor dx, dx
+-        call sd_cmd
+-        mov ah, 41
+-        xor cx, cx
+-        test bl, 4
+-        jnz .op2
+-        mov cx, 0x4000              ; we can do high capacity
+-.op2:   call sd_cmd
+-        or al, al
+-        jz .ready
+-        dec si
+-        jnz .op1
+-        jmp .fail
+-.ready: mov ah, 58                  ; CMD58: OCR, bit 30 = addressed in sectors
+-        xor cx, cx
+-        xor dx, dx
+-        call sd_cmd
+-        mov al, 0xFF
+-        call spi_xfer
+-%ifdef SD_DEBUG
+-        DBGC 'O'
+-        sdbg_hex
+-        DBGC 13
+-        DBGC 10
+-%endif
+-        and al, 0x40
+-        mov [E_SDHC], al
+-        mov cx, 3
+-.ocr:   mov al, 0xFF
+-        call spi_xfer
+-        loop .ocr
+-        mov ah, 16                  ; CMD16: 512-byte blocks
+-        xor cx, cx
+-        mov dx, 512
+-        call sd_cmd
+-        mov byte [E_SDOK], 1
+-        call sd_deselect
+-        pop ds
+-        ret
+-.fail:  call sd_deselect
+-        pop ds
+-        mov si, msg_nocard
+-        jmp puts
+-
+-; DX:AX = sector -> CX:DX = the card's address of it. DS = EBDA.
+-sd_addr:
+-        cmp byte [E_SDHC], 0
+-        jne .hc
+-        mov ch, dl                  ; times 512
+-        mov cl, ah
+-        mov dh, al
+-        xor dl, dl
+-        shl dh, 1
+-        rcl cx, 1
+-        ret
+-.hc:    mov cx, dx
+-        mov dx, ax
+-        ret
+-
+-; read sector DX:AX to ES:DI (DI moves on). DS = EBDA. Carry on error.
+-sd_read:
+-        cmp byte [E_SDOK], 0
+-        je .bad
+-%ifdef SD_DEBUG
+-        DBGC 'R'
+-        xchg ax, dx
+-        sdbg_hex
+-        xchg ax, dx
+-        sdbg_hex
+-%endif
+-        call sd_addr
+-%ifdef SD_DEBUG
+-        DBGC 'A'
+-        mov ax, cx
+-        sdbg_hex
+-        mov ax, dx
+-        sdbg_hex
+-%endif
+-        mov al, SPI_CS
+-        out SPI_CTRL, al
+-        mov ah, 17
+-        call sd_cmd
+-%ifdef SD_DEBUG
+-        DBGC 'S'
+-        sdbg_hex
+-%endif
+-        or al, al
+-        jnz .err
+-        mov cx, 0xFFFF
+-.tok:   mov al, 0xFF
+-        call spi_xfer
+-        cmp al, 0xFE
+-        je .data
+-        loop .tok
+-        jmp .err
+-.data:  mov al, SPI_CS | SPI_AUTO
+-        out SPI_CTRL, al
+-        in al, SPI_DATA             ; starts the first byte
++; read sector DX:AX of drive SI to ES:DI (DI moves on). Carry on error.
++vd_read:
++        push ax
++        push cx
++        push dx
++        call vd_fetch
++        jc .out
+         mov cx, 512
+-        mov dx, SPI_DATA
++        mov dx, VD_DATA
+         rep insb
+-        mov al, SPI_CS
+-        out SPI_CTRL, al
+-        in al, SPI_DATA             ; the two CRC bytes
+-        mov al, 0xFF
+-        call spi_xfer
+-        call sd_deselect
+-%ifdef SD_DEBUG
+-        DBGC 'D'
+-        mov ax, [es:di-512]
+-        sdbg_hex
+-        mov ax, [es:di-510]
+-        sdbg_hex
+-        mov ax, [es:di-2]
+-        sdbg_hex
+-        DBGC 13
+-        DBGC 10
+-%endif
+         clc
+-        ret
+-.err:   call sd_deselect
+-%ifdef SD_DEBUG
+-        DBGC '!'
+-        DBGC 13
+-        DBGC 10
+-%endif
+-.bad:   stc
++.out:   pop dx
++        pop cx
++        pop ax
+         ret
+ 
+-; write sector DX:AX from ES:SI (SI moves on). DS = EBDA. Carry on error.
+-sd_write:
+-        cmp byte [E_SDOK], 0
+-        je .bad
+-        call sd_addr
+-        mov al, SPI_CS
+-        out SPI_CTRL, al
+-        mov ah, 24
+-        call sd_cmd
+-        or al, al
+-        jnz .err
+-        mov al, 0xFF
+-        call spi_xfer
+-        mov al, 0xFE
+-        out SPI_DATA, al
++; write sector DX:AX of drive SI from ES:DI (DI moves on). Carry on error.
++vd_write:
++        push ax
++        push cx
++        push dx
++        push ax
++        call vd_wait
++        in al, VD_CMD
++        test al, 0x80               ; still busy with an earlier one (see vd_fetch)
++        pop ax
++        stc
++        jnz .out
++        push ax
++        xor al, al
++        out VD_CMD, al              ; the buffer from its start
++        pop ax
+         mov cx, 512
+-        mov dx, SPI_DATA
++        push dx
++        push si
+         push ds
++        mov dx, VD_DATA
++        mov si, di
+         push es
+         pop ds
+         rep outsb
++        mov di, si
+         pop ds
+-        mov al, 0xFF
+-        call spi_xfer
+-        mov al, 0xFF
+-        call spi_xfer
+-        mov al, 0xFF
+-        call spi_xfer               ; data response
+-        and al, 0x1F
+-        cmp al, 0x05
+-        jne .err
+-        mov cx, 0xFFFF
+-.busy:  mov al, 0xFF
+-        call spi_xfer
+-        cmp al, 0xFF
+-        je .done
+-        loop .busy
+-        jmp .err
+-.done:  call sd_deselect
+-        clc
++        pop si
++        pop dx
++        call vd_where
++        mov al, 2
++        out VD_CMD, al
++        call vd_wait
++.out:   pop dx
++        pop cx
++        pop ax
+         ret
+-.err:   call sd_deselect
+-.bad:   stc
++
++; the size of slot AL in sectors -> DX:AX (0: no image)
++vd_size:
++        out VD_DRIVE, al
++        in al, VD_NUM
++        mov ah, al
++        in al, VD_NUM
++        xchg al, ah
++        push ax
++        in al, VD_NUM
++        mov dl, al
++        in al, VD_NUM
++        mov dh, al
++        pop ax
+         ret
+ 
+-; find the floppy image and the hard disk on the card
+-drives_init:
+-        push ds
+-        push es
+-        mov ax, EBDA_SEG
+-        mov ds, ax
+-        xor ax, ax
+-        mov es, ax
+-        ; drive B: is on another computer, if one serves it; until it says what, 1.44 MB
+-        mov word [E_REMOTE+DRV.present], 0x1201
+-        mov word [E_REMOTE+DRV.heads], 0x0402
+-        mov word [E_REMOTE+DRV.cyls], 80
+-        xor ax, ax
+-        mov [E_REMOTE+DRV.base], ax
+-        mov [E_REMOTE+DRV.base+2], ax
+-        mov [E_RSERVE], al
+-        mov [E_RSTATE], al
+-        push ds
++; look at the images and bring the drive tables up to date. DS = EBDA. Changes nothing else.
++drives_scan:
++        pusha
++        xor al, al                  ; A: is slot 0, if that is a floppy
++        call vd_size
++        mov di, E_FLOPPY
++        mov cl, 0
++        mov bx, ax
++        or dx, dx
++        jnz .anone
++        cmp bx, FLOPPY_MAX
++        jbe .a
++.anone: xor ax, ax
++        xor dx, dx
++.a:     call floppy_geometry
++        mov al, 2                   ; B: is slot 2
++        call vd_size
++        mov di, E_FLOPPYB
++        mov cl, 2
++        or dx, dx
++        jnz .bnone
++        cmp ax, FLOPPY_MAX
++        jbe .b
++.bnone: xor ax, ax
++        xor dx, dx
++.b:     call floppy_geometry
++        ; the hard disks, in the order of the slots
++        mov bp, E_HD                ; the table to fill next
++        xor al, al
++        call hd_size
++        or dx, dx
++        jnz .h0
++        cmp ax, FLOPPY_MAX
++        jbe .h1
++.h0:    mov di, bp
++        mov cl, 0
++        call hd_geometry
++        mov bp, E_HD2
++.h1:    mov al, 1
++        call hd_size
++        mov bx, ax
++        or bx, dx
++        jz .h2
++        mov di, bp
++        mov cl, 1
++        call hd_geometry
++        cmp bp, E_HD2
++        mov bp, E_HD2
++        jne .h2
++        mov bp, 0
++.h2:    xor bx, bx                  ; BL = how many hard disks
++        cmp bp, E_HD
++        je .count0
++        mov bl, 1
++        or bp, bp
++        jnz .clear2
++        mov bl, 2
++        jmp .count
++.count0:
++        mov byte [E_HD+DRV.present], 0
++.clear2:
++        mov byte [E_HD2+DRV.present], 0
++.count: push ds
+         mov ax, 0x40
+         mov ds, ax
+-        or word [BD_EQUIP], 0x0041  ; two floppy drives
++        mov [BD_HDCOUNT], bl
+         pop ds
+-        ; floppy image: a boot sector with a FAT12 parameter block
+-        mov ax, FLOPPY_LBA
++        popa
++        ret
++
++; as vd_size, but 0 if the image has been changed since the PC's reset: a hard disk
++; changed under a running DOS would be spoilt, so it is gone until the next reset
++hd_size:
++        call vd_size
++        push ax
++        in al, VD_CMD
++        test al, 0x20
++        pop ax
++        jz .done
++        xor ax, ax
+         xor dx, dx
+-        mov di, 0x7C00
+-        call sd_read
+-        jc .hd
+-        cmp word [es:0x7DFE], 0xAA55
+-        jne .hd
+-        mov ax, [es:0x7C13]         ; sectors
+-        mov bl, [es:0x7C18]         ; per track
+-        mov bh, [es:0x7C1A]         ; heads
++.done:  ret
++
++; floppy drive table DI, slot CL, size DX:AX (DX = 0)
++floppy_geometry:
++        pusha
++        mov byte [di+DRV.unit], cl
+         or ax, ax
+-        jz .hd
++        jnz .have
++        mov byte [di+DRV.present], 0
++        mov word [di+DRV.total], 0
++        mov word [di+DRV.spt], 0x0212           ; 18 sectors, 2 heads: an empty 1.44 MB drive
++        mov byte [di+DRV.type], 4
++        mov word [di+DRV.cyls], 80
++        jmp .done
++.have:  cmp byte [di+DRV.present], 0
++        je .new
++        cmp ax, [di+DRV.total]
++        je .done                    ; as before
++.new:   mov [di+DRV.total], ax
++        mov si, floppy_table
++.t:     cmp word [cs:si], 0
++        je .bpb
++        cmp ax, [cs:si]
++        je .found
++        add si, 5
++        jmp .t
++.found: mov bx, [cs:si+2]           ; BL = sectors per track, BH = heads
++        mov dl, [cs:si+4]
++        jmp .set
++.bpb:   ; another size: ask the boot sector's parameter block
++        mov si, di
++        xor ax, ax
++        xor dx, dx
++        call vd_fetch
++        jc .guess
++        mov cx, 0x18
++        call vd_skip
++        in al, VD_DATA              ; 18h: sectors per track
++        mov bl, al
++        in al, VD_DATA
++        in al, VD_DATA              ; 1Ah: heads
++        mov bh, al
+         or bl, bl
+-        jz .hd
++        jz .guess
+         cmp bl, 63
+-        ja .hd
++        ja .guess
+         or bh, bh
+-        jz .hd
++        jz .guess
+         cmp bh, 2
+-        ja .hd
+-        mov [E_FLOPPY+DRV.spt], bl
+-        mov [E_FLOPPY+DRV.heads], bh
+-        mov [E_FLOPPY+DRV.total], ax
+-        mov word [E_FLOPPY+DRV.base], FLOPPY_LBA
+-        push ax
++        ja .guess
++        jmp .type
++.guess: mov bx, 0x0212
++.type:  mov dl, 4                   ; call it 1.44 MB
++.set:   mov [di+DRV.spt], bl
++        mov [di+DRV.heads], bh
++        mov [di+DRV.type], dl
+         mov al, bl
+         mul bh
+         mov cx, ax
+-        pop ax
++        mov ax, [di+DRV.total]
+         xor dx, dx
+         div cx
+-        mov [E_FLOPPY+DRV.cyls], ax
+-        mov al, 4                   ; 1.44 MB
+-        cmp bl, 18
+-        je .ft
+-        mov al, 2                   ; 1.2 MB
+-        cmp bl, 15
+-        je .ft
+-        mov al, 3                   ; 720 KB
+-        cmp word [E_FLOPPY+DRV.cyls], 80
+-        je .ft
+-        mov al, 1                   ; 360 KB
+-.ft:    mov [E_FLOPPY+DRV.type], al
+-        mov byte [E_FLOPPY+DRV.present], 1
+-        push ds
+-        mov ax, 0x40
+-        mov ds, ax
+-        or word [BD_EQUIP], 0x0001
+-        pop ds
+-        mov si, msg_floppy
+-        call puts
+-        ; hard disk: the card itself, if it has a partition table
+-.hd:    xor ax, ax
+-        xor dx, dx
+-        mov di, 0x7C00
+-        call sd_read
+-        jc .done
+-        cmp word [es:0x7DFE], 0xAA55
+-        jne .done
+-        mov bl, 63                  ; geometry: as the first partition's end says, else 16 x 63
++        or ax, ax
++        jnz .cyl
++        inc ax
++.cyl:   mov [di+DRV.cyls], ax
++        mov byte [di+DRV.present], 1
++.done:  popa
++        ret
++
++floppy_table:                       ; sectors, sectors per track, heads, drive type
++%macro FLOPPY 4
++        dw %1
++        db %2, %3, %4
++%endmacro
++        FLOPPY 320, 8, 1, 1
++        FLOPPY 360, 9, 1, 1
++        FLOPPY 640, 8, 2, 1
++        FLOPPY 720, 9, 2, 1
++        FLOPPY 1440, 9, 2, 3
++        FLOPPY 2400, 15, 2, 2
++        FLOPPY 2880, 18, 2, 4
++        FLOPPY 5760, 36, 2, 5
++        dw 0
++
++; throw away CX bytes of the sector buffer
++vd_skip:
++        in al, VD_DATA
++        loop vd_skip
++        ret
++
++; hard disk table DI, slot CL, size DX:AX
++hd_geometry:
++        pusha
++        cmp byte [di+DRV.present], 0
++        je .new
++        cmp cl, [di+DRV.unit]
++        jne .new
++        cmp ax, [di+DRV.total]
++        jne .new
++        cmp dx, [di+DRV.total+2]
++        je .done                    ; as before
++.new:   mov [di+DRV.unit], cl
++        mov [di+DRV.total], ax
++        mov [di+DRV.total+2], dx
++        mov byte [di+DRV.type], 0
++        ; the geometry: as the first partition's end says, else 16 heads of 63 sectors
++        mov bl, 63
+         mov bh, 16
+-        cmp byte [es:0x7DBE+4], 0
+-        je .geo
+-        mov al, [es:0x7DBE+6]
+-        and al, 0x3F
++        mov si, di
++        xor ax, ax
++        xor dx, dx
++        call vd_fetch
++        jc .geo
++        mov cx, 0x1BE + 4
++        call vd_skip
++        in al, VD_DATA              ; partition type
++        mov dl, al
++        in al, VD_DATA              ; its last head
++        mov dh, al
++        in al, VD_DATA              ; and sector
++        mov ah, al
++        mov cx, 510 - 0x1BE - 7
++        call vd_skip
++        in al, VD_DATA
++        cmp al, 0x55
++        jne .geo
++        in al, VD_DATA
++        cmp al, 0xAA
++        jne .geo
++        or dl, dl
+         jz .geo
+-        mov bl, al
+-        mov bh, [es:0x7DBE+5]
+-        inc bh
+-        jz .hd255
+-        jmp .geo
+-.hd255: mov bh, 255
+-.geo:   mov [E_HD+DRV.spt], bl
+-        mov [E_HD+DRV.heads], bh
+-        mov word [E_HD+DRV.cyls], 1024
+-        mov byte [E_HD+DRV.present], 1
+-        mov word [E_HDPARM], 1024
++        and ah, 0x3F
++        jz .geo
++        inc dh
++        jnz .h
++        dec dh                      ; 256 heads do not fit: 255
++.h:     mov bl, ah
++        mov bh, dh
++.geo:   mov [di+DRV.spt], bl
++        mov [di+DRV.heads], bh
++        mov al, bl
++        mul bh
++        mov cx, ax                  ; sectors in a cylinder
++        mov ax, [di+DRV.total]
++        mov dx, [di+DRV.total+2]
++        cmp dx, cx
++        jae .max                    ; more than 65535 cylinders
++        div cx
++        cmp ax, 1024
++        jbe .cyl
++.max:   mov ax, 1024
++.cyl:   or ax, ax
++        jnz .c1
++        inc ax
++.c1:    mov [di+DRV.cyls], ax
++        mov byte [di+DRV.present], 1
++        cmp di, E_HD
++        jne .done
++        mov [E_HDPARM], ax          ; the table INT 41h points to
+         mov [E_HDPARM+2], bh
+         mov word [E_HDPARM+5], 0xFFFF
+         mov byte [E_HDPARM+8], 8
+-        mov word [E_HDPARM+12], 1024
++        mov [E_HDPARM+12], ax
+         mov [E_HDPARM+14], bl
++.done:  popa
++        ret
++
++; at power on: find the disks and say what they are
++drives_init:
++        push ds
++        push es
++        mov ax, EBDA_SEG
++        mov ds, ax
++        mov byte [E_FLOPPY+DRV.present], 0
++        mov byte [E_FLOPPYB+DRV.present], 0
++        mov byte [E_HD+DRV.present], 0
++        mov byte [E_HD2+DRV.present], 0
++        call drives_scan
+         push ds
+         mov ax, 0x40
+         mov ds, ax
+-        mov byte [BD_HDCOUNT], 1
++        or word [BD_EQUIP], 0x0041  ; two floppy drives
+         xor ax, ax
+         mov ds, ax
+         mov word [0x41*4], E_HDPARM
+         mov word [0x41*4+2], EBDA_SEG
+         pop ds
+-        mov si, msg_hd
++        mov si, msg_floppy
++        cmp byte [E_FLOPPY+DRV.present], 0
++        je .b
++        call puts
++.b:     mov si, msg_floppyb
++        cmp byte [E_FLOPPYB+DRV.present], 0
++        je .c
++        call puts
++.c:     mov si, msg_hd
++        cmp byte [E_HD+DRV.present], 0
++        je .d
++        call puts
++.d:     mov si, msg_hd2
++        cmp byte [E_HD2+DRV.present], 0
++        je .done
+         call puts
+ .done:  pop es
+         pop ds
+         ret
+ 
+-msg_nocard:     db "SD card: not found", 13, 10, 0
+-msg_floppy:     db "Drive A: floppy image on the card", 13, 10, 0
+-msg_hd:         db "Drive C: the card", 13, 10, 0
++msg_floppy:     db "Drive A: floppy disk image", 13, 10, 0
++msg_floppyb:    db "Drive B: floppy disk image", 13, 10, 0
++msg_hd:         db "Drive C: hard disk image", 13, 10, 0
++msg_hd2:        db "Drive D: hard disk image", 13, 10, 0
+ 
+ ; ───────────────────────────── INT 13h: disks ─────────────────────────────
+ ; Frame from BP: +0 ES +2 DS +4 DI +6 SI +8 BP +10 SP +12 BX +14 DX +16 CX +18 AX +20 IP +22 CS +24 flags
+@@ -414,18 +446,32 @@ int13:  sti
+         mov bp, sp
+         mov si, EBDA_SEG
+         mov ds, si
++        call drives_scan            ; an image may have been changed in the menu
+         mov si, E_FLOPPY
+         or dl, dl
+-        jz .drv
+-        mov si, E_REMOTE
++        jz .floppy
++        mov si, E_FLOPPYB
+         cmp dl, 1
+-        je .drv
++        je .floppy
+         mov si, E_HD
+         cmp dl, 0x80
++        je .hard
++        mov si, E_HD2
++        cmp dl, 0x81
+         jne .nodrive
+-.drv:   cmp byte [si+DRV.present], 0
++.hard:  cmp byte [si+DRV.present], 0
+         je .nodrive
+-        cmp ah, 0x02
++        jmp .drv
++.floppy:
++        cmp byte [si+DRV.present], 0
++        jne .drv
++        cmp ah, 0x02                ; an empty floppy drive: no disk to read or write
++        jb .drv
++        cmp ah, 0x05
++        ja .drv
++        mov ah, 0x80
++        jmp d_fail
++.drv:   cmp ah, 0x02
+         je d_read
+         cmp ah, 0x03
+         je d_write
+@@ -541,8 +587,6 @@ d_lba:  mov ax, cx
+         dec bx
+         add ax, bx
+         adc dx, 0
+-        add ax, [si+DRV.base]
+-        adc dx, [si+DRV.base+2]
+         clc
+         ret
+ .bad:   stc
+@@ -559,18 +603,9 @@ d_read: mov byte [bp+18], 0         ; sectors done
+         mov ah, 0x04                ; sector not found
+         jmp d_fail
+ .found:
+-        mov bh, 2
+-        cmp si, E_REMOTE
+-        je d_remote
+         mov di, F_BX
+         mov es, F_ES
+-.l:     push ax
+-        push dx
+-        push bx
+-        call sd_read
+-        pop bx
+-        pop dx
+-        pop ax
++.l:     call vd_read
+         jnc .good
+         mov ah, 0x20                ; controller failure
+         jmp d_fail
+@@ -596,19 +631,9 @@ d_write:
+         jnc .found
+         mov ah, 0x04
+         jmp d_fail
+-.found: mov bh, 3
+-        cmp si, E_REMOTE
+-        je d_remote
+-        mov di, si
+-        mov si, F_BX
++.found: mov di, F_BX
+         mov es, F_ES
+-.l:     push ax
+-        push dx
+-        push bx
+-        call sd_write
+-        pop bx
+-        pop dx
+-        pop ax
++.l:     call vd_write
+         jnc .good
+         mov ah, 0x20
+         jmp d_fail
+@@ -623,48 +648,6 @@ d_write:
+         mov byte [bp+19], 0
+         jmp d_ret_nc
+ 
+-; Drive B: is on another computer, which looks into this machine's memory through the
+-; monitor (tools/pc286ctl.py serve): we leave the request in the EBDA and wait until it says
+-; done; it reads or writes the caller's memory itself.
+-; BH = 2 read, 3 write; BL = sectors; DX:AX = the first one.
+-d_remote:
+-        cmp byte [E_RSERVE], 0
+-        jne .on
+-.gone:  mov ah, 0x80                ; nobody there: not ready
+-        jmp d_fail
+-.on:    mov [E_RLBA], ax
+-        mov [E_RLBA+2], dx
+-        mov [E_ROP], bh
+-        mov [E_RCOUNT], bl
+-        mov ax, F_ES                ; where the caller's memory is
+-        mov dx, ax
+-        shl ax, 4
+-        shr dx, 12
+-        add ax, F_BX
+-        adc dx, 0
+-        mov [E_RBUF], ax
+-        mov [E_RBUF+2], dx
+-        mov byte [E_RSTATE], 1
+-        mov ax, 0x40
+-        mov es, ax
+-        mov cx, [es:BD_TICKS]
+-.wait:  test byte [E_RSTATE], 0x80
+-        jnz .done
+-        mov ax, [es:BD_TICKS]
+-        sub ax, cx
+-        cmp ax, 18 * 20             ; 20 seconds
+-        jb .wait
+-        mov byte [E_RSTATE], 0
+-        jmp .gone
+-.done:  mov ah, [E_RSTATE]
+-        mov byte [E_RSTATE], 0
+-        and ah, 0x7F
+-        jnz d_fail
+-        mov [bp+18], bl
+-        call d_setstatus
+-        mov byte [bp+19], 0
+-        jmp d_ret_nc
+-
+ d_parms:
+         mov ax, [si+DRV.cyls]
+         dec ax                      ; highest cylinder
+@@ -675,7 +658,11 @@ d_parms:
+         mov F_CX, cx
+         mov ah, [si+DRV.heads]
+         dec ah
+-        mov al, 1                   ; one hard disk
++        push ds                     ; DL = how many hard disks
++        mov bx, 0x40
++        mov ds, bx
++        mov al, [BD_HDCOUNT]
++        pop ds
+         mov F_DX, ax
+         cmp dl, 0x80
+         jae d_ok
+diff --git a/bios/keyboard.asm b/bios/keyboard.asm
+index 303d25d..2d503d9 100644
+--- a/bios/keyboard.asm
++++ b/bios/keyboard.asm
+@@ -134,7 +134,37 @@ int09:  push ax
+         jne .2
+         or byte [BD_KFLAGS3], 1
+         jmp k_eoi
+-.2:     mov bl, al
++.2:     test byte [BD_KFLAGS3], 1   ; after E1: the two bytes of Pause's sequence
++        jz .noe1
++        mov ah, al
++        and ah, 0x7F
++        cmp ah, 0x1D                ; first its Ctrl, which is none
++        je k_eoi
++        and byte [BD_KFLAGS3], 0xFC
++        cmp al, 0x45                ; then "Num Lock": Pause pressed
++        jne k_eoi
++        or byte [BD_KFLAGS2], 0x08  ; wait here, interrupts going, for a key
++        mov al, 0x20
++        out 0x20, al
++        sti
++.paused:
++        hlt
++        test byte [BD_KFLAGS2], 0x08
++        jnz .paused
++        cli
++        pop ds
++        pop dx
++        pop cx
++        pop bx
++        pop ax
++        iret
++.noe1:  test byte [BD_KFLAGS2], 0x08
++        jz .go
++        test al, 0x80               ; paused: a release (or E0) does nothing,
++        jnz k_done
++        and byte [BD_KFLAGS2], 0xF7 ; the next key pressed ends the pause and is dropped
++        jmp k_done
++.go:    mov bl, al
+         and bl, 0x7F                ; BL = key
+         mov bh, [BD_KFLAGS3]
+         and bh, 2                   ; BH = 2: it came after E0
+diff --git a/bios/video.asm b/bios/video.asm
+index 72de3b6..3ae7179 100644
+--- a/bios/video.asm
++++ b/bios/video.asm
+@@ -156,7 +156,16 @@ v_setmode:
+         cmp al, 40
+         jne .p
+         mov word [BD_VPAGESIZE], 0x0800
+-.p:     mov word [BD_VPAGESTART], 0
++.p:     cmp byte [BD_VMODE], 0x0D   ; four planes: 8, 4 or 2 pages in A000h
++        jne .ps1
++        mov word [BD_VPAGESIZE], 0x2000
++.ps1:   cmp byte [BD_VMODE], 0x0E
++        jne .ps2
++        mov word [BD_VPAGESIZE], 0x4000
++.ps2:   cmp byte [BD_VMODE], 0x10
++        jne .ps3
++        mov word [BD_VPAGESIZE], 0x8000
++.ps3:   mov word [BD_VPAGESTART], 0
+         mov byte [BD_VPAGE], 0
+         mov word [BD_VCRTC], 0x3D4
+         mov byte [BD_VROWS], 24
+@@ -186,6 +195,11 @@ v_setmode:
+ .v:     out 0xEA, al
+         call pl_defaults
+         push ax
++        mov dx, 0x3C4               ; chain-4 on: mode 13h is linear until a program says not
++        mov ax, 0x0E04
++        out dx, ax
++        mov ax, 0x0F02              ; leave the index at the map mask: programs write 3C5h alone
++        out dx, ax
+         mov dx, 0x3D4               ; no split screen, the picture not moved
+         mov ax, 0xFF18
+         out dx, ax
+@@ -193,10 +207,12 @@ v_setmode:
+         out dx, ax
+         mov ax, 0x4009
+         out dx, ax
+-        mov ax, 0x1413              ; line length: 40 bytes, or 80
++        mov ax, 0x1413              ; line length: 40 bytes, or 80 (mode 13h too)
++        cmp byte [BD_VMODE], 0x13
++        je .l80
+         cmp byte [BD_VCOLS], 80
+         jne .ll
+-        mov ah, 0x28
++.l80:   mov ah, 0x28
+ .ll:    out dx, ax
+         mov dx, 0x3DA
+         in al, dx
+@@ -287,15 +303,24 @@ v_getpos:
+         mov F_CX, ax
+         jmp v_exit
+ 
+-v_page: cmp byte [BD_VMODE], 4
+-        jae v_exit
+-        and ax, 7
+-        mov [BD_VPAGE], al
+-        mul word [BD_VPAGESIZE]
++v_page: and ax, 7
++        mov bx, ax                  ; BL = the page
++        cmp byte [BD_VMODE], 4
++        jb .ok
++        cmp byte [BD_VMODE], 0x0D   ; modes 4-6 have one page
++        jb v_exit
++        cmp byte [BD_VMODE], 0x10   ; so have 12h and 13h
++        ja v_exit
++.ok:    mul word [BD_VPAGESIZE]
++        or dx, dx                   ; past the end of the segment
++        jnz v_exit
++        mov [BD_VPAGE], bl
++        mov [BD_VPAGESTART], ax
+         mov bx, ax
+-        mov [BD_VPAGESTART], bx
+-        shr bx, 1
+-        mov dx, 0x3D4
++        cmp byte [BD_VMODE], 4
++        jae .crtc                   ; planes: the CRTC counts bytes
++        shr bx, 1                   ; text: it counts characters
++.crtc:  mov dx, 0x3D4
+         mov al, 0x0C
+         mov ah, bh
+         out dx, ax
+diff --git a/rtl/board/plls.v b/rtl/board/plls.v
+index 420f18a..68f991e 100644
+--- a/rtl/board/plls.v
++++ b/rtl/board/plls.v
+@@ -1,7 +1,8 @@
+ // The two PLLs of the Tang Nano 20K (GW2AR-18), both from the 27 MHz oscillator.
+ //   rpll_hdmi: 126 MHz = 27 * 14 / 3, five times the 25.2 MHz pixel clock (640x480 at 60 Hz)
+-//   rpll_core: 101.25 MHz = 27 * 15 / 4; divided by 4 it is the CPU clock (25.3125 MHz),
+-//              divided by 2 the SDRAM clock (50.625 MHz)
++//   rpll_core: 97.2 MHz = 27 * 18 / 5; divided by 4 it is the CPU clock (24.3 MHz),
++//              divided by 2 the SDRAM clock (48.6 MHz). (Upstream: 101.25 MHz; this build,
++//              with the companion's modules, reached only 25.6 MHz, too close to 25.3.)
+ module rpll_hdmi (input wire clk_in, output wire clk_out, output wire locked);
+     wire gnd = 1'b0;
+     wire clkoutp_nc, clkoutd_nc, clkoutd3_nc;
+@@ -44,11 +45,11 @@ module rpll_core (input wire clk_in, output wire clk_out, output wire locked);
+         .LOCK(locked), .CLKOUT(clk_out), .CLKOUTP(clkoutp_nc), .CLKOUTD(clkoutd_nc), .CLKOUTD3(clkoutd3_nc));
+     defparam rpll_inst.FCLKIN = "27";
+     defparam rpll_inst.DYN_IDIV_SEL = "false";
+-    defparam rpll_inst.IDIV_SEL = 3;
++    defparam rpll_inst.IDIV_SEL = 4;
+     defparam rpll_inst.DYN_FBDIV_SEL = "false";
+-    defparam rpll_inst.FBDIV_SEL = 14;
++    defparam rpll_inst.FBDIV_SEL = 17;
+     defparam rpll_inst.DYN_ODIV_SEL = "false";
+-    defparam rpll_inst.ODIV_SEL = 8;            // VCO 810 MHz
++    defparam rpll_inst.ODIV_SEL = 8;            // VCO 777.6 MHz
+     defparam rpll_inst.PSDA_SEL = "0000";
+     defparam rpll_inst.DYN_DA_EN = "true";
+     defparam rpll_inst.DUTYDA_SEL = "1000";
+diff --git a/rtl/ega_planes.sv b/rtl/ega_planes.sv
+index 81c578c..b55fcdd 100644
+--- a/rtl/ega_planes.sv
++++ b/rtl/ega_planes.sv
+@@ -1,19 +1,22 @@
+-// The four colour planes of the EGA/VGA 16-colour modes, as the CPU sees them at A0000h.
++// The four colour planes of the EGA/VGA 16-colour modes and of the unchained 256-colour modes
++// ("Mode X/Y", pixel x in plane x mod 4), as the CPU sees them at A0000h.
+ // The four bytes that belong to one address are kept as one 32-bit word of SDRAM (byte n =
+ // plane n), so a CPU read is one SDRAM read (it fills the four latches) and a CPU write is one
+ // SDRAM write, with the planes chosen by the write mask.
+-//   3C4h/3C5h  sequencer: register 2 = planes that are written
++//   3C4h/3C5h  sequencer: register 2 = planes that are written; register 4 bit 3 = chain-4
++//              (1: mode 13h is linear RAM; 0: it is these planes)
+ //   3CEh/3CFh  graphics controller: 0 set/reset, 1 enable set/reset, 2 colour compare,
+-//              3 function (bits 4-3; rotate is not there), 4 plane that is read, 5 mode
++//              3 function (bits 4-3) and rotate (bits 2-0, with ROTATE), 4 plane that is read, 5 mode
+ //              (bits 1-0 write mode, bit 3 read mode), 7 colour don't care, 8 bit mask
+ // A 16-bit access is done as two byte accesses, low address first.
+ `timescale 1ns/1ps
+-module ega_planes (
++module ega_planes #(parameter bit ROTATE = 1) (
+     input  logic        clk,
+     input  logic        reset,
+     input  logic        sel_seq, sel_gc, a0, wr,
+     input  logic [7:0]  io_wdata,
+     output logic [7:0]  io_rdata,
++    output logic        chain4,         // sequencer register 4 bit 3
+     // CPU
+     input  logic        req,            // held until ack
+     input  logic        we,
+@@ -36,18 +39,21 @@ module ega_planes (
+     logic [1:0] func_q, rmap_q, wmode_q;
+     logic       rmode_q;
+     logic [7:0] bit_q;
++    logic [2:0] rot_q;
++    logic       chain4_q;
++    assign chain4 = chain4_q;
+     logic [31:0] latch_q;
+     logic       hi_q, busy_q;
+ 
+     always_comb case ({sel_gc, a0})
+         2'b00: io_rdata = {5'b0, seq_idx_q};
+-        2'b01: io_rdata = seq_idx_q == 3'd2 ? {4'b0, mask_q} : 8'h00;
++        2'b01: io_rdata = seq_idx_q == 3'd2 ? {4'b0, mask_q} : seq_idx_q == 3'd4 ? {4'b0, chain4_q, 3'b110} : 8'h00;
+         2'b10: io_rdata = {4'b0, gc_idx_q};
+         default: case (gc_idx_q)
+             4'd0: io_rdata = {4'b0, sr_q};
+             4'd1: io_rdata = {4'b0, esr_q};
+             4'd2: io_rdata = {4'b0, cc_q};
+-            4'd3: io_rdata = {3'b0, func_q, 3'b0};
++            4'd3: io_rdata = {3'b0, func_q, rot_q};
+             4'd4: io_rdata = {6'b0, rmap_q};
+             4'd5: io_rdata = {4'b0, rmode_q, 1'b0, wmode_q};
+             4'd7: io_rdata = {4'b0, cdc_q};
+@@ -58,17 +64,21 @@ module ega_planes (
+ 
+     // ── what a write puts into each plane ──
+     wire [7:0] cpu_byte = hi_q ? wdata[15:8] : wdata[7:0];
++    // rotated right by register 3 bits 2-0 (write modes 0 and 3)
++    wire [7:0] rot1 = rot_q[0] ? {cpu_byte[0], cpu_byte[7:1]} : cpu_byte;
++    wire [7:0] rot2 = rot_q[1] ? {rot1[1:0], rot1[7:2]} : rot1;
++    wire [7:0] rot  = rot_q[2] ? {rot2[3:0], rot2[7:4]} : rot2;
+     always_comb for (int p = 0; p < 4; p++) begin
+         logic [7:0] l, d, f, m;
+         l = latch_q[p*8 +: 8];
+-        d = wmode_q == 2'd2 ? {8{cpu_byte[p]}} : (wmode_q == 2'd3 || esr_q[p]) ? {8{sr_q[p]}} : cpu_byte;
++        d = wmode_q == 2'd2 ? {8{cpu_byte[p]}} : (wmode_q == 2'd3 || esr_q[p]) ? {8{sr_q[p]}} : rot;
+         case (wmode_q == 2'd3 ? 2'd0 : func_q)
+             2'd1: f = d & l;
+             2'd2: f = d | l;
+             2'd3: f = d ^ l;
+             default: f = d;
+         endcase
+-        m = wmode_q == 2'd3 ? bit_q & cpu_byte : bit_q;
++        m = wmode_q == 2'd3 ? bit_q & rot : bit_q;
+         px_wdata[p*8 +: 8] = wmode_q == 2'd1 ? l : (f & m) | (l & ~m);
+     end
+     assign px_wmask = mask_q;
+@@ -101,6 +111,7 @@ module ega_planes (
+         if (wr && sel_seq) begin
+             if (!a0) seq_idx_q <= io_wdata[2:0];
+             else if (seq_idx_q == 3'd2) mask_q <= io_wdata[3:0];
++            else if (seq_idx_q == 3'd4) chain4_q <= io_wdata[3];
+         end
+         if (wr && sel_gc) begin
+             if (!a0) gc_idx_q <= io_wdata[3:0];
+@@ -108,7 +119,7 @@ module ega_planes (
+                 4'd0: sr_q <= io_wdata[3:0];
+                 4'd1: esr_q <= io_wdata[3:0];
+                 4'd2: cc_q <= io_wdata[3:0];
+-                4'd3: func_q <= io_wdata[4:3];
++                4'd3: begin func_q <= io_wdata[4:3]; if (ROTATE) rot_q <= io_wdata[2:0]; end
+                 4'd4: rmap_q <= io_wdata[1:0];
+                 4'd5: begin wmode_q <= io_wdata[1:0]; rmode_q <= io_wdata[3]; end
+                 4'd7: cdc_q <= io_wdata[3:0];
+@@ -120,6 +131,7 @@ module ega_planes (
+             px_req <= 1'b0; busy_q <= 1'b0; ack <= 1'b0; hi_q <= 1'b0;
+             mask_q <= 4'hF; sr_q <= '0; esr_q <= '0; cc_q <= '0; cdc_q <= 4'hF;
+             func_q <= '0; rmap_q <= '0; wmode_q <= '0; rmode_q <= 1'b0; bit_q <= 8'hFF;
++            rot_q <= '0; chain4_q <= 1'b1;
+         end
+     end
+ endmodule
+diff --git a/rtl/pc286_core.sv b/rtl/pc286_core.sv
+index 2f7abc3..b748850 100644
+--- a/rtl/pc286_core.sv
++++ b/rtl/pc286_core.sv
+@@ -2,10 +2,15 @@
+ // RAM is outside (SDRAM on the board, a model in simulation): one request at a time, held
+ // until mem_ack. Byte lanes: [7:0] is the even address, [15:8] the odd one.
+ //
++// Changed for the FPGA Companion (pc286/ of the tang project): keyboard, mouse and
++// joysticks arrive from outside (hid_pc.sv) instead of a serial adapter; the disks are a
++// sector device (vdisk.sv) instead of the SD card on an SPI port; no PC link.
++//
+ // I/O map
+ //   020-021 master PIC      040-043 timer          060,064 keyboard controller
+ //   061     speaker, timer 2 gate, refresh bit     092     A20 (bit 1), CPU reset (bit 0)
+-//   0A0-0A1 slave PIC       0E0-0E1 SD card SPI    0E9     debug character (simulation)
++//   0A0-0A1 slave PIC       0E0-0E3 disks          0E9     debug character (simulation)
++//   201     game port
+ //   0E4-0E6 mouse (buttons, x, y)                  0EA     video control (bit 0: mode 13h)
+ //   0EC-0EE memory window at D0000 (quarter, page low, page high and on)
+ //   388-389 AdLib (OPL2)                            3C6-3C9 VGA palette
+@@ -14,11 +19,11 @@
+ module pc286_core #(
+     parameter int CLK_HZ = 25_312_500,
+     parameter BIOS_HEX = "build/bios16.hex",   // 16-bit words, the top ROM_WORDS*2 bytes of the first megabyte
+-    parameter HID_TABLE = "build/hid_table.hex",
+     parameter int ROM_AW = 13                  // 8192 words = 16 KB at FC000h
+ ) (
+     input  logic        clk,
+     input  logic        reset,
++    input  logic        por,            // power-on reset only: for the disks' side towards the card
+     // RAM
+     output logic        mem_req,
+     output logic        mem_we,
+@@ -28,18 +33,28 @@ module pc286_core #(
+     output logic [15:0] mem_wdata,
+     input  logic [15:0] mem_rdata,
+     input  logic        mem_ack,
+-    // keyboard and mouse (CH9350 UART)
+-    input  logic        kbd_rx,
+-    // the same from the monitor (remote control)
+-    input  logic        mon_sc_valid,
+-    input  logic [7:0]  mon_sc_data,
+-    output logic        mon_sc_ready,
+-    input  logic        mon_mouse_valid,
+-    input  logic [2:0]  mon_mouse_btn,
+-    input  logic [7:0]  mon_mouse_dx, mon_mouse_dy,
+-    // SD card
+-    output logic        sd_sck, sd_mosi, sd_cs_n,
+-    input  logic        sd_miso,
++    // keyboard (PC scancodes, set 1) and mouse, from hid_pc.sv
++    input  logic        kbd_valid,
++    input  logic [7:0]  kbd_data,
++    output logic        kbd_ready,
++    input  logic        hid_mouse_valid,
++    input  logic [2:0]  hid_mouse_btn,
++    input  logic [7:0]  hid_mouse_dx, hid_mouse_dy,
++    // joysticks, for the game port
++    input  logic        joystick_on,
++    input  logic [1:0]  joy_seen,
++    input  logic [7:0]  joy0, joy1,
++    // disks (vdisk.sv) towards the card module
++    input  logic        boot_c_first,
++    input  logic [7:0]  image_mounted,
++    input  logic [63:0] image_size,
++    output logic [7:0]  sd_rstart, sd_wstart,
++    output logic [31:0] sd_rsector,
++    input  logic        sd_rbusy, sd_rdone, sd_outen,
++    input  logic [8:0]  sd_outaddr,
++    input  logic [7:0]  sd_outbyte,
++    output logic [7:0]  sd_inbyte,
++    output logic        disk_activity,
+     // video
+     output logic [15:0] crtc_start,     // first character cell shown
+     output logic [9:0]  crtc_lc,        // line compare: below this raster line the picture starts again from 0
+@@ -51,6 +66,7 @@ module pc286_core #(
+     output logic [7:0]  vid_color,      // port 3D9h
+     output logic [7:0]  vid_ctrl,       // port 0EAh: bit 0 = mode 13h, bit 1 = 16-colour planes (see video.sv)
+     output logic        attr_reset,     // 3DAh was read
++    output logic        x256,           // mode 13h with chain-4 off: 256 colours from the planes
+     output logic        px_req, px_we,  // the EGA planes, to the bridge
+     output logic [15:0] px_addr,
+     output logic [31:0] px_wdata,
+@@ -128,8 +144,10 @@ module pc286_core #(
+         rom_ack_q <= is_rom && !rom_ack_q;
+     end
+ 
+-    // with the 16-colour planes on, A0000-AFFFF is the planes, not RAM
+-    wire is_pl = is_mem && vid_ctrl[1] && phys[23:16] == 8'h0A;
++    // with the 16-colour planes on, or mode 13h unchained, A0000-AFFFF is the planes, not RAM
++    logic chain4;
++    assign x256 = vid_ctrl[0] && !chain4;
++    wire is_pl = is_mem && (vid_ctrl[1] || x256) && phys[23:16] == 8'h0A;
+     logic [15:0] pl_rdata;
+     logic [7:0]  pl_r;
+     logic        pl_ack;
+@@ -141,7 +159,8 @@ module pc286_core #(
+     assign mem_wdata = cpu_dout;
+ 
+     // ── I/O: byte devices; a word access is done as two byte accesses ──
+-    logic       io_phase_q, io_wait;
++    logic       io_phase_q;
++    wire        io_wait = 1'b0;          // no device makes the CPU wait
+     logic [7:0] io_lo_q, io_rdata;
+     wire        io_word  = !bhe_n && !address[0];
+     wire [15:0] io_addr  = {address[15:1], address[0] | io_phase_q};
+@@ -168,7 +187,8 @@ module pc286_core #(
+     logic [7:0] nvram [0:63];
+     logic [7:0] shut_q;
+     wire sel_pic2 = io_addr[15:1] == 15'h0050;          // 0A0-0A1
+-    wire sel_spi  = io_addr[15:1] == 15'h0070;          // 0E0-0E1
++    wire sel_disk = io_addr[15:2] == 14'h0038;          // 0E0-0E3
++    wire sel_game = io_addr == 16'h0201;
+     wire sel_mouse = io_addr[15:2] == 14'h0039;        // 0E4-0E7
+     wire sel_map  = io_addr[15:2] == 14'h003B;          // 0EC-0EF
+     wire sel_sb   = io_addr[15:4] == 12'h022;           // 220-22F: Sound Blaster
+@@ -220,12 +240,12 @@ module pc286_core #(
+     assign speaker = out2 & p61_q[1];
+ 
+     logic [7:0] opl_status;
++    logic signed [15:0] fm_snd;
++    logic        fm_sample;
+     adlib #(.CLK_HZ(CLK_HZ)) adlib (.clk, .reset, .wr(io_wr && sel_opl), .a0(io_addr[0]), .wdata(io_wdata),
+         .status(opl_status), .snd(fm_snd), .sample(fm_sample));
+ 
+     // Sound Blaster; its sound is added to the AdLib's at every AdLib sample
+-    logic signed [15:0] fm_snd;
+-    logic        fm_sample;
+     logic [7:0]  sb_r, sb_dac;
+     sblaster #(.CLK_HZ(CLK_HZ)) sb (.clk, .reset, .sel_dsp(sel_sb && !sel_opl), .sel_dma, .sel_page(sel_dpg),
+         .a(io_addr[3:0]), .wr(io_wr), .rd(io_rd), .wdata(io_wdata), .rdata(sb_r), .irq(irq_sb),
+@@ -237,29 +257,29 @@ module pc286_core #(
+     end
+ 
+     // keyboard
+-    logic [7:0] kbd_r, sc_data, mouse_dx, mouse_dy, hid_sc_data, hid_dx, hid_dy;
+-    logic [2:0] mouse_btn, hid_btn;
+-    logic sc_valid, sc_ready, a20_set, a20_value, kbd_reset_req, mouse_valid, hid_sc_valid, hid_mouse_valid;
+-    kbd_ch9350 #(.CLK_HZ(CLK_HZ), .HID_TABLE(HID_TABLE)) hid (.clk, .reset, .rx(kbd_rx),
+-        .sc_valid(hid_sc_valid), .sc_data(hid_sc_data), .sc_ready(sc_ready && !mon_sc_valid),
+-        .mouse_valid(hid_mouse_valid), .mouse_btn(hid_btn), .mouse_dx(hid_dx), .mouse_dy(hid_dy));
+-    assign sc_valid     = mon_sc_valid || hid_sc_valid;
+-    assign sc_data      = mon_sc_valid ? mon_sc_data : hid_sc_data;
+-    assign mon_sc_ready = sc_ready;
+-    assign mouse_valid  = mon_mouse_valid || hid_mouse_valid;
+-    assign mouse_btn    = mon_mouse_valid ? mon_mouse_btn : hid_btn;
+-    assign mouse_dx     = mon_mouse_valid ? mon_mouse_dx : hid_dx;
+-    assign mouse_dy     = mon_mouse_valid ? mon_mouse_dy : hid_dy;
++    logic [7:0] kbd_r;
++    logic sc_ready, a20_set, a20_value, kbd_reset_req;
++    assign kbd_ready = sc_ready;
++    wire       mouse_valid = hid_mouse_valid;
++    wire [2:0] mouse_btn = hid_mouse_btn;
++    wire [7:0] mouse_dx = hid_mouse_dx, mouse_dy = hid_mouse_dy;
+     kbd8042 kbc (.clk, .reset, .a2(io_addr[2]), .wr(io_wr && sel_kbd), .rd(io_rd && sel_kbd),
+-        .wdata(io_wdata), .rdata(kbd_r), .sc_valid, .sc_data, .sc_ready, .irq1(irq_kbd),
++        .wdata(io_wdata), .rdata(kbd_r), .sc_valid(kbd_valid), .sc_data(kbd_data), .sc_ready, .irq1(irq_kbd),
+         .a20_set, .a20_value, .a20_now(a20_q), .cpu_reset_req(kbd_reset_req));
+ 
+-    // SD card
+-    logic [7:0] spi_r;
+-    spi_port spi (.clk, .reset, .a0(io_addr[0]), .sel(is_io && sel_spi), .wr(io_wr && sel_spi), .rd(io_rd && sel_spi),
+-        .wdata(io_wdata), .rdata(spi_r), .io_wait, .sck(sd_sck), .mosi(sd_mosi), .miso(sd_miso), .cs_n(sd_cs_n));
++    // disks
++    logic [7:0] disk_r;
++    vdisk disks (.clk, .reset(por), .machine_reset(reset), .a(io_addr[1:0]),
++        .wr(io_wr && sel_disk), .rd(io_rd && sel_disk), .wdata(io_wdata), .rdata(disk_r), .boot_c_first,
++        .image_mounted, .image_size, .sd_rstart, .sd_wstart, .sd_rsector, .sd_rbusy, .sd_rdone,
++        .sd_outen, .sd_outaddr, .sd_outbyte, .sd_inbyte, .activity(disk_activity));
++
++    // game port
++    logic [7:0] game_r;
++    gameport #(.CLK_HZ(CLK_HZ)) game (.clk, .reset, .on(joystick_on), .wr(io_wr && sel_game), .rdata(game_r),
++        .seen(joy_seen), .joy0, .joy1);
+ 
+-    ega_planes planes (.clk, .reset, .sel_seq, .sel_gc, .a0(io_addr[0]), .wr(io_wr), .io_wdata, .io_rdata(pl_r),
++    ega_planes planes (.clk, .reset, .sel_seq, .sel_gc, .a0(io_addr[0]), .wr(io_wr), .io_wdata, .io_rdata(pl_r), .chain4,
+         .req(is_pl), .we(bus_write), .addr({phys[15:1], 1'b0}), .be(mem_be), .wdata(cpu_dout), .rdata(pl_rdata), .ack(pl_ack),
+         .px_req, .px_we, .px_addr, .px_wdata, .px_wmask, .px_rdata, .px_ack);
+     assign attr_reset = io_rd && sel_3da;
+@@ -287,7 +307,8 @@ module pc286_core #(
+         if (sel_kbd)  io_rdata = kbd_r;
+         if (sel_p61)  io_rdata = {2'b00, out2, refresh_toggle, 2'b00, p61_q};
+         if (sel_p92)  io_rdata = {6'b0, a20_q, 1'b0};
+-        if (sel_spi)  io_rdata = spi_r;
++        if (sel_disk) io_rdata = disk_r;
++        if (sel_game) io_rdata = game_r;
+         if (sel_cmos && io_addr[0]) io_rdata = cmos_idx_q == 6'h0F ? shut_q : nvram[cmos_idx_q];
+         if (sel_crtc) io_rdata = io_addr[0] ? crtc_r : {3'b0, crtc_idx_q};
+         if (sel_mouse) io_rdata = io_addr[1] ? m_dy_lat : io_addr[0] ? m_dx_lat : {m_new_q, 4'b0, m_btn_q};
+@@ -343,7 +364,11 @@ module pc286_core #(
+ 
+     // CPU reset: the keyboard controller's reset line, port 92h bit 0, or a triple fault
+     logic [4:0] rst_cnt_q;
+-    assign cpu_reset = reset || rst_cnt_q != 0;
++    // (a flip-flop: the CPU uses its reset in long combinational paths, and as a plain wire
++    // it was the slowest path of the whole design. The reset starts a clock later.)
++    logic cpu_reset_q = 1'b1;
++    always_ff @(posedge clk) cpu_reset_q <= reset || rst_cnt_q != 0;
++    assign cpu_reset = cpu_reset_q;
+ 
+     always_ff @(posedge clk) begin
+         dbg_char_valid <= 1'b0;
+diff --git a/rtl/pc286_system.sv b/rtl/pc286_system.sv
+index 48ae92d..253b214 100644
+--- a/rtl/pc286_system.sv
++++ b/rtl/pc286_system.sv
+@@ -1,15 +1,17 @@
+-// The whole machine without the board's clocks and pins: the core, text video, the bridge
+-// to the SDRAM controller and the debug serial output.
++// The whole machine without the board's clocks and pins: the core, video and the bridge
++// to the SDRAM controller.
++// Changed for the FPGA Companion (pc286/ of the tang project): no serial keyboard, no SPI
++// card, no PC link and no serial text output.
+ `timescale 1ns/1ps
+ module pc286_system #(
+     parameter int CLK_HZ = 25_312_500,
+     parameter BIOS_HEX = "build/bios16.hex",
+-    parameter HID_TABLE = "build/hid_table.hex",
+     parameter FONT_HEX = "fonts/vga8x16.hex",
+     parameter int LINES = 525           // raster: 525 (640x480 at 60 Hz) or 449 (640x400 at 70 Hz)
+ ) (
+     input  logic        clk,            // CPU clock
+     input  logic        reset,
++    input  logic        por,            // power-on reset only
+     input  logic        clk_pix,        // 25.2 MHz
+     input  logic [9:0]  cx, cy,
+     output logic [23:0] rgb,
+@@ -17,11 +19,29 @@ module pc286_system #(
+     output logic        speaker,
+     output logic signed [15:0] opl_snd, // AdLib, on the CPU clock
+     output logic        opl_sample,
+-    input  logic        kbd_rx,
+-    output logic        sd_sck, sd_mosi, sd_cs_n,
+-    input  logic        sd_miso,
+-    output logic        dbg_tx,         // serial: the BIOS' text and the monitor's answers
+-    input  logic        mon_rx,         // serial: commands for the monitor (rtl/monitor.sv)
++    // input (hid_pc.sv)
++    input  logic        kbd_valid,
++    input  logic [7:0]  kbd_data,
++    output logic        kbd_ready,
++    input  logic        hid_mouse_valid,
++    input  logic [2:0]  hid_mouse_btn,
++    input  logic [7:0]  hid_mouse_dx, hid_mouse_dy,
++    input  logic        joystick_on,
++    input  logic [1:0]  joy_seen,
++    input  logic [7:0]  joy0, joy1,
++    // disks, to the card module
++    input  logic        boot_c_first,
++    input  logic [7:0]  image_mounted,
++    input  logic [63:0] image_size,
++    output logic [7:0]  sd_rstart, sd_wstart,
++    output logic [31:0] sd_rsector,
++    input  logic        sd_rbusy, sd_rdone, sd_outen,
++    input  logic [8:0]  sd_outaddr,
++    input  logic [7:0]  sd_outbyte,
++    output logic [7:0]  sd_inbyte,
++    output logic        disk_activity,
++    output logic        dbg_char_valid, // the BIOS' text (simulation)
++    output logic [7:0]  dbg_char,
+     output logic        halted,
+     // SDRAM controller
+     output logic        sd_req, sd_read, sd_write, sd_burst,
+@@ -33,7 +53,7 @@ module pc286_system #(
+     input  logic        sd_complete,
+     output logic        sd_refresh
+ );
+-    logic        mem_req, mem_fetch, mem_we, mem_ack, vf_req, vf_ack, vid_blank, vid_vsync, dbg_char_valid;
++    logic        mem_req, mem_fetch, mem_we, mem_ack, vf_req, vf_ack, vid_blank, vid_vsync;
+     logic [23:0] mem_addr;
+     logic [1:0]  mem_be;
+     logic [15:0] mem_wdata, mem_rdata, crtc_start, crtc_cursor;
+@@ -43,55 +63,26 @@ module pc286_system #(
+     logic [127:0] vf_rdata;
+     logic [5:0]  cursor_start;
+     logic [4:0]  cursor_end;
+-    logic [7:0]  vid_mode, vid_color, vid_ctrl, dbg_char, vio_wdata, vio_rdata;
++    logic [7:0]  vid_mode, vid_color, vid_ctrl, vio_wdata, vio_rdata;
+     logic [3:0]  vio_addr;
+     logic        vio_wr, vio_rd;
+     logic        dm_req, dm_ack, attr_reset, px_req, px_we, px_ack;
+     logic [15:0] px_addr;
+     logic [31:0] px_wdata, px_rdata;
+     logic [3:0]  px_wmask;
++    logic        x256;
+     logic [22:0] dm_addr;
+     logic [7:0]  dm_rdata;
+-    // the monitor: keys, mouse, a byte of RAM (it shares the Sound Blaster's port), reset
+-    logic        mon_sc_valid, mon_sc_ready, mon_mouse_valid, mon_tx_valid, mon_reset;
+-    logic [7:0]  mon_sc_data, mon_mouse_dx, mon_mouse_dy, mon_tx_data, m_wdata, dm_wdata;
+-    logic [2:0]  mon_mouse_btn;
+-    logic        m_req, m_we, m_ack, c_dm_req, dm_we, dm_busy_q, dm_mon_q, tx_full;
+-    logic [22:0] m_addr, c_dm_addr;
+-    wire         rst = reset || mon_reset;
++    // the Sound Blaster only reads
++    wire         dm_we = 1'b0;
++    wire  [7:0]  dm_wdata = 8'h00;
+ 
+-    pc286_core #(.CLK_HZ(CLK_HZ), .BIOS_HEX(BIOS_HEX), .HID_TABLE(HID_TABLE)) core (.reset(rst),
+-        .dm_req(c_dm_req), .dm_addr(c_dm_addr), .dm_ack(dm_ack && !dm_mon_q), .*);
++    pc286_core #(.CLK_HZ(CLK_HZ), .BIOS_HEX(BIOS_HEX)) core (.*);
+ 
+     video #(.FONT_HEX(FONT_HEX), .LINES(LINES)) video (.clk_pix, .cx, .cy, .rgb, .hsync, .vsync,
+-        .blank(vid_blank), .vretrace(vid_vsync), .clk, .reset(rst), .crtc_start, .crtc_lc, .crtc_off, .crtc_cursor,
+-        .cursor_start, .cursor_end, .vid_mode, .vid_color, .vid_ctrl, .attr_reset,
++        .blank(vid_blank), .vretrace(vid_vsync), .clk, .reset(reset), .crtc_start, .crtc_lc, .crtc_off, .crtc_cursor,
++        .cursor_start, .cursor_end, .vid_mode, .vid_color, .vid_ctrl, .x256, .attr_reset,
+         .vio_wr, .vio_rd, .vio_addr, .vio_wdata, .vio_rdata, .vf_req, .vf_addr, .vf_rdata, .vf_ack);
+ 
+-    sdram_bridge bridge (.reset(rst), .*);
+-
+-    // one byte port for two: whoever asks first has it until its answer
+-    always_ff @(posedge clk) begin
+-        if (!dm_busy_q) begin
+-            if (c_dm_req) begin dm_busy_q <= 1'b1; dm_mon_q <= 1'b0; end
+-            else if (m_req && !m_ack) begin dm_busy_q <= 1'b1; dm_mon_q <= 1'b1; end
+-        end else if (dm_ack) dm_busy_q <= 1'b0;
+-        if (rst) dm_busy_q <= 1'b0;
+-    end
+-    assign dm_req   = dm_busy_q && (dm_mon_q ? m_req : c_dm_req);
+-    assign dm_addr  = dm_mon_q ? m_addr : c_dm_addr;
+-    assign dm_we    = dm_mon_q && m_we;
+-    assign dm_wdata = m_wdata;
+-    assign m_ack    = dm_ack && dm_mon_q;
+-
+-    monitor #(.CLK_HZ(CLK_HZ)) monitor (.clk, .reset, .rx(mon_rx),
+-        .tx_valid(mon_tx_valid), .tx_data(mon_tx_data), .tx_ready(!dbg_char_valid && !tx_full),
+-        .sc_valid(mon_sc_valid), .sc_data(mon_sc_data), .sc_ready(mon_sc_ready),
+-        .mouse_valid(mon_mouse_valid), .mouse_btn(mon_mouse_btn), .mouse_dx(mon_mouse_dx), .mouse_dy(mon_mouse_dy),
+-        .m_req, .m_we, .m_addr, .m_wdata, .m_rdata(dm_rdata), .m_ack, .machine_reset(mon_reset));
+-
+-    // the text first; its bytes A0h-BFh would look like the monitor's answers
+-    wire [7:0] text = dbg_char[7:5] == 3'b101 ? "." : dbg_char;
+-    uart_tx_fifo #(.CLK_HZ(CLK_HZ)) dbg (.clk, .reset, .wr(dbg_char_valid || mon_tx_valid),
+-        .data(dbg_char_valid ? text : mon_tx_data), .full(tx_full), .tx(dbg_tx));
++    sdram_bridge bridge (.*);
+ endmodule
+diff --git a/rtl/sdram_bridge.sv b/rtl/sdram_bridge.sv
+index bae5dfd..842a7e4 100644
+--- a/rtl/sdram_bridge.sv
++++ b/rtl/sdram_bridge.sv
+@@ -50,7 +50,8 @@ module sdram_bridge (
+     input  logic [22:0] dm_addr,
+     output logic [7:0]  dm_rdata,
+     output logic        dm_ack,
+-    // the EGA planes: one 32-bit word, read or written (px_addr = word number in their 256 KB)
++    // the EGA planes: one 32-bit word, read or written (px_addr = word number in their 256 KB);
++    // px_ack of a write comes when it is taken, of a read when its data is here
+     input  logic        px_req,
+     input  logic        px_we,
+     input  logic [15:0] px_addr,
+@@ -132,6 +133,7 @@ module sdram_bridge (
+                     sd_addr <= {5'h1F, px_addr, 2'b00}; sd_read <= !px_we; sd_write <= px_we;
+                     sd_wdata <= px_wdata; sd_wmask <= px_wmask;
+                     sd_req <= 1'b1; st_q <= BUSY;
++                    if (px_we) px_ack <= 1'b1;          // a write is taken: the CPU goes on
+                 end else if (rd_go || wr_go) begin
+                     owner_video_q <= 1'b0; owner_dma_q <= 1'b0; owner_px_q <= 1'b0;
+                     sd_read <= !mem_we; sd_write <= mem_we;
+@@ -144,7 +146,7 @@ module sdram_bridge (
+             BUSY: if (sd_complete) begin
+                 sd_req <= 1'b0; st_q <= DONE;
+                 if (owner_video_q) begin vf_rdata <= sd_brdata; vf_ack <= 1'b1; end
+-                if (owner_px_q) begin px_rdata <= sd_rdata; px_ack <= 1'b1; end
++                if (owner_px_q && sd_read) begin px_rdata <= sd_rdata; px_ack <= 1'b1; end
+                 if (owner_dma_q) begin dm_rdata <= sd_rdata[dm_addr[1:0]*8 +: 8]; dm_ack <= 1'b1; end
+             end                                          // a CPU read: the line is now kept, see 'fill'
+             CLEAR: begin                                 // after reset: nothing is kept
+diff --git a/rtl/video.sv b/rtl/video.sv
+index 2cf4a9e..d1120fa 100644
+--- a/rtl/video.sv
++++ b/rtl/video.sv
+@@ -5,6 +5,9 @@
+ //   text      80x25 or 40x25 cells of 8x16 pixels, cells at B8000h           (3D8h bit 1 = 0)
+ //   CGA       320x200 in 4 colours or 640x200 in 2, at B8000h / BA000h       (3D8h bit 1 = 1)
+ //   mode 13h  320x200 in 256 colours, one byte a pixel at A0000h             (vid_ctrl bit 0)
++//             unchained (x256, "Mode Y"): the pixels come from the four planes (pixel x
++//             in plane x mod 4); start address, line length (13h), panning and line
++//             compare work as in the planar modes
+ //   planes    16 colours from four planes (EGA/VGA), see ega_planes.sv         (vid_ctrl bit 1)
+ //             bit 2 = 640 wide (else 320); bits 4-3 = lines: 0 200, 1 350, 2 480 (480: only
+ //             with LINES = 525). The picture starts at the CRTC start address. A pixel's
+@@ -35,6 +38,7 @@ module video #(parameter FONT_HEX = "fonts/vga8x16.hex", parameter int LINES = 5
+     input  logic [7:0]  vid_mode,       // 3D8h: 0 80 columns, 1 graphics, 2 mono palette, 3 on, 4 640 wide, 5 blink
+     input  logic [7:0]  vid_color,      // 3D9h: 3-0 background/border, 4 bright, 5 palette
+     input  logic [7:0]  vid_ctrl,       // bit 0: mode 13h; 1: planes, 2: 640 wide, 4-3: lines
++    input  logic        x256,           // mode 13h with chain-4 off
+     input  logic        attr_reset,     // 3DAh was read: 3C0h takes an index next
+     input  logic        vio_wr, vio_rd, // ports 3C0h-3CFh
+     input  logic [3:0]  vio_addr,
+@@ -53,6 +57,7 @@ module video #(parameter FONT_HEX = "fonts/vga8x16.hex", parameter int LINES = 5
+     wire p350   = planar && vid_ctrl[4:3] == 2'd1;
+     wire p480   = planar && vid_ctrl[4:3] == 2'd2;
+     wire gfx   = g13 || vid_mode[1] || planar;
++    wire mem4  = planar || x256;                                // shown from the four planes
+     // where the picture is: 400 lines, or 350, or all 480
+     wire [9:0] top    = p480 ? 10'd0 : p350 ? 10'd65 : 10'(TOP);
+     wire [9:0] height = p480 ? 10'd480 : p350 ? 10'd350 : 10'd400;
+@@ -72,9 +77,10 @@ module video #(parameter FONT_HEX = "fonts/vga8x16.hex", parameter int LINES = 5
+     wire [8:0]  gline = (p350 || p480) ? ty[8:0] : {1'b0, ty[8:1]};   // graphics line
+     // split screen: the first graphics line of the lower part (line compare counts raster lines)
+     wire [9:0]  split = (p350 || p480) ? crtc_lc + 10'd1 : {1'b0, crtc_lc[9:1]} + 10'd1;
+-    wire        below = planar && {1'b0, gline} >= split;
++    wire        below = mem4 && {1'b0, gline} >= split;
+     logic [2:0] pan_q;
+-    wire [3:0]  pan  = !planar || below ? 4'd0 : pwide ? {1'b0, pan_q} : {pan_q, 1'b0};
++    // (256 colours: the register counts half pixels, programs write 0, 2, 4, 6)
++    wire [3:0]  pan  = !mem4 || below ? 4'd0 : x256 ? {1'b0, pan_q[2:1], 1'b0} : pwide ? {1'b0, pan_q} : {pan_q, 1'b0};
+     wire [9:0]  hxp  = hx + 10'(pan);                                  // the pixel shown at hx
+ 
+     always_ff @(posedge clk_pix) begin
+@@ -108,7 +114,7 @@ module video #(parameter FONT_HEX = "fonts/vga8x16.hex", parameter int LINES = 5
+     logic [15:0] tb_wdata, cell_q;
+     logic [31:0] gb_wdata, gword_q;
+     wire  [6:0]  tcol = col80 ? hx[9:3] : {1'b0, hx[9:4]};
+-    wire  [6:0]  gcol = planar ? (pwide ? hxp[9:3] : {1'b0, hxp[9:4]}) : g13 ? hx[9:3] : {2'b0, hx[9:5]};
++    wire  [6:0]  gcol = planar ? (pwide ? hxp[9:3] : {1'b0, hxp[9:4]}) : g13 ? hxp[9:3] : {2'b0, hx[9:5]};
+     always_ff @(posedge clk) if (tb_we) textbuf[tb_waddr] <= tb_wdata;
+     always_ff @(posedge clk) if (gb_we) gbuf[gb_waddr] <= gb_wdata;
+     always_ff @(posedge clk_pix) cell_q  <= textbuf[{row[0], tcol}];
+@@ -126,7 +132,11 @@ module video #(parameter FONT_HEX = "fonts/vga8x16.hex", parameter int LINES = 5
+     // line length (CRTC 13h; games with a picture wider than the screen set it)
+     logic [15:0] lbase_q;
+     wire  [15:0] lbase     = fetch_unit == 9'd0 || {1'b0, fetch_unit} == split ? 16'd0 : lbase_q;
+-    wire  [15:0] pl_off    = (f_below ? 16'd0 : crtc_start) + lbase;
++    // planes: as on a VGA, a new start address counts from the next frame (here: from the
++    // fetch of the first line), so a flip never shows parts of two pictures
++    logic [15:0] start_q;
++    wire  [15:0] frame_start = fetch_unit == 9'd0 ? crtc_start : start_q;
++    wire  [15:0] pl_off    = (f_below ? 16'd0 : frame_start) + lbase;
+     wire  [15:0] text_cell = crtc_start + (col80 ? {3'b0, u, 6'b0} + {5'b0, u, 4'b0} : {4'b0, u, 5'b0} + {6'b0, u, 3'b0});
+     wire  [15:0] cga_off   = {2'b0, u[0], 13'b0} + {3'b0, u[7:1], 6'b0} + {5'b0, u[7:1], 4'b0};
+     wire  [15:0] g13_off   = {u, 8'b0} + {2'b0, u, 6'b0};
+@@ -145,9 +155,10 @@ module video #(parameter FONT_HEX = "fonts/vga8x16.hex", parameter int LINES = 5
+         case (fst_q)
+             2'd0: if (tgl_s[2] != tgl_s[1]) begin
+                       lbase_q <= lbase + {7'b0, crtc_off, 1'b0};
+-                      gfx_q <= gfx; seg_a_q <= g13; pl_q <= planar; buf_q <= u[0]; word_q <= '0; fst_q <= 2'd1;
+-                      off_q  <= planar ? pl_off : g13 ? g13_off : gfx ? cga_off : {text_cell[14:0], 1'b0};
+-                      last_q <= planar ? (pwide ? 7'd80 : 7'd40) : g13 ? 7'd79 : gfx ? 7'd19 : 7'd40;
++                      start_q <= frame_start;
++                      gfx_q <= gfx; seg_a_q <= g13; pl_q <= mem4; buf_q <= u[0]; word_q <= '0; fst_q <= 2'd1;
++                      off_q  <= mem4 ? pl_off : g13 ? g13_off : gfx ? cga_off : {text_cell[14:0], 1'b0};
++                      last_q <= x256 ? 7'd80 : planar ? (pwide ? 7'd80 : 7'd40) : g13 ? 7'd79 : gfx ? 7'd19 : 7'd40;
+                   end
+             2'd1: if (vf_ack) fst_q <= 2'd2;
+             2'd2: if (gfx_q) begin

@@ -1,0 +1,56 @@
+// Pins: NanoQL v0.3.9 (pR-0000) for the board; link pins changed for this
+// system, SD pulls off (the card has resistors on the board).
+// Tang Nano 20K / GW2AR-LV18QN88C8/I7 constraints for NanoQL.
+
+IO_LOC "clk_27m" 4;
+IO_PORT "clk_27m" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
+
+// S1 is active-high and requests USB development mode after FPGA configuration.
+IO_LOC "leds_n[0]" 15;
+IO_PORT "leds_n[0]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+IO_LOC "leds_n[1]" 16;
+IO_PORT "leds_n[1]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+IO_LOC "leds_n[2]" 17;
+IO_PORT "leds_n[2]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+IO_LOC "leds_n[3]" 18;
+IO_PORT "leds_n[3]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+IO_LOC "leds_n[4]" 19;
+IO_PORT "leds_n[4]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+IO_LOC "leds_n[5]" 20;
+IO_PORT "leds_n[5]" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33 BANK_VCCIO=3.3;
+
+// On-board WS2812 RGB LED. NanoQL uses dim green for Caps Lock.
+IO_LOC "tmds_clk_p" 33,34;
+IO_PORT "tmds_clk_p" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[0]" 35,36;
+IO_PORT "tmds_d_p[0]" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[1]" 37,38;
+IO_PORT "tmds_d_p[1]" PULL_MODE=NONE DRIVE=8;
+IO_LOC "tmds_d_p[2]" 39,40;
+IO_PORT "tmds_d_p[2]" PULL_MODE=NONE DRIVE=8;
+
+// Internal FPGA Companion SPI link to the on-board BL616 (3921/3923).
+// the system's SPI link (as every core of this system)
+IO_LOC "spi_miso" 42;
+IO_PORT "spi_miso" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_LOC "spi_mosi" 41;
+IO_PORT "spi_mosi" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_csn" 56;
+IO_PORT "spi_csn" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_sck" 54;
+IO_PORT "spi_sck" PULL_MODE=UP IO_TYPE=LVCMOS33;
+IO_LOC "spi_irqn" 51;
+IO_PORT "spi_irqn" PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+
+IO_LOC "sd_clk" 83;
+IO_PORT "sd_clk" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_cmd" 82;
+IO_PORT "sd_cmd" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[0]" 84;
+IO_PORT "sd_dat[0]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[1]" 85;
+IO_PORT "sd_dat[1]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[2]" 80;
+IO_PORT "sd_dat[2]" PULL_MODE=NONE IO_TYPE=LVCMOS33;
+IO_LOC "sd_dat[3]" 81;
+IO_PORT "sd_dat[3]" PULL_MODE=NONE IO_TYPE=LVCMOS33;

@@ -1,0 +1,76 @@
+--- a/src/ql_zx8302.sv
++++ b/rtl/ql_zx8302.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ // Sinclair QL ZX8302 register, interrupt, RTC, and IPC interface.
+ // Adapted from QL_MiSTer's rtl/zx8302.v.
+ // Copyright (c) 2015 Till Harbaum
+@@ -10,6 +11,8 @@
+     input  wire        ce_bus_n,
+     input  wire        vs,
+     input  wire [63:0] keyboard_matrix,
++    // 1: no IPC firmware loaded, use the stand-in in logic
++    input  wire        use_builtin_ipc,
+     input  wire        ipc_rom_write_enable,
+     input  wire [10:0] ipc_rom_write_address,
+     input  wire [7:0]  ipc_rom_write_data,
+@@ -58,21 +61,54 @@
+     wire [1:0] ipc_ipl;
+     wire zx8302_comdata_in = ipc_comdata_in && ipc_comdata_out;
+     wire ipc_comctrl_falling = !ipc_comctrl && previous_ipc_comctrl;
++
++    // Either the 8049 running the user's firmware, or the stand-in. The one
++    // not chosen is held in reset. The choice only changes while the QL is in
++    // reset.
++    wire t48_comctrl, t48_comdata_out, t48_audio;
++    wire [1:0] t48_ipl;
++    wire own_comctrl, own_comdata_out, own_audio;
++    wire [1:0] own_ipl;
++
++    assign ipc_comctrl = use_builtin_ipc ? own_comctrl : t48_comctrl;
++    assign ipc_comdata_out = use_builtin_ipc ? own_comdata_out :
++                                               t48_comdata_out;
++    assign audio = use_builtin_ipc ? own_audio : t48_audio;
++    assign ipc_ipl = use_builtin_ipc ? own_ipl : t48_ipl;
++
++    ql_ipc_builtin ipc_builtin (
++        .clk(clk),
++        .reset(reset || !use_builtin_ipc),
++        .comdata_in(ipc_comdata_in),
++        .keyboard_matrix(keyboard_matrix),
++        .comctrl(own_comctrl),
++        .comdata_out(own_comdata_out),
++        .audio(own_audio),
++        .ipl(own_ipl)
++    );
+ 
++`ifdef QL_SIM_NO_T48
++    // The VHDL 8049 cannot be simulated here: the stand-in only
++    assign t48_comctrl = 1'b1;
++    assign t48_comdata_out = 1'b1;
++    assign t48_audio = 1'b0;
++    assign t48_ipl = 2'b11;
++`else
+     ql_ipc_t48 ipc (
+         .clk(clk),
+-        .reset(reset),
++        .reset(reset || use_builtin_ipc),
+         .ce_11m(ce_11m),
+         .comdata_in(ipc_comdata_in),
+         .keyboard_matrix(keyboard_matrix),
+         .rom_write_enable(ipc_rom_write_enable),
+         .rom_write_address(ipc_rom_write_address),
+         .rom_write_data(ipc_rom_write_data),
+-        .comctrl(ipc_comctrl),
+-        .comdata_out(ipc_comdata_out),
+-        .audio(audio),
+-        .ipl(ipc_ipl)
++        .comctrl(t48_comctrl),
++        .comdata_out(t48_comdata_out),
++        .audio(t48_audio),
++        .ipl(t48_ipl)
+     );
++`endif
+ 
+     assign microdrive_selected = microdrive_select[0];
+     assign microdrive_write_enable = microdrive_control[2];

@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sega Mega Drive / Genesis core -->
+<config name="MegaDrive" version="0">
+  <actions>
+    <action name="init">
+      <load file="megadrive.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="megadrive.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="button">
+      <set id="X" value="1"/>
+      <delay ms="60"/>
+      <set id="X" value="0"/>
+      <hide/>
+    </action>
+    <action name="savenow">
+      <set id="S" value="1"/>
+      <delay ms="10"/>
+      <set id="S" value="0"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="Mega Drive">
+    <fileselector label="Cartridge" ext="md;bin;gen" index="0" action="hide"/>
+    <fileselector label="Save file" ext="sav;srm" index="1" action="hide"/>
+    <button label="Save game now" action="savenow"/>
+    <menu label="Controls">
+      <list label="Players:" id="P" default="0">
+        <listentry label="1 (any pad)" value="0"/>
+        <listentry label="2" value="1"/>
+        <listentry label="4 (J-Cart)" value="2"/>
+      </list>
+      <list label="Pad:" id="T" default="0">
+        <listentry label="3 buttons" value="0"/>
+        <listentry label="6 buttons" value="1"/>
+      </list>
+    </menu>
+    <menu label="Video+Sound">
+      <list label="Screen:" id="Z" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x768" value="1"/>
+        <listentry label="1024x600" value="2"/>
+      </list>
+      <list label="Scanlines:" id="L" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="25%" value="1"/>
+        <listentry label="50%" value="2"/>
+      </list>
+      <list label="Blend:" id="B" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="Volume:" id="V" default="0">
+        <listentry label="100%" value="0"/>
+        <listentry label="50%" value="1"/>
+        <listentry label="25%" value="2"/>
+        <listentry label="Mute" value="3"/>
+      </list>
+    </menu>
+    <menu label="Sound+Sprites">
+      <list label="FM sound:" id="F" default="1">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="PSG sound:" id="Q" default="1">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="Sprite limit:" id="O" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Raised" value="1"/>
+      </list>
+    </menu>
+    <menu label="System">
+      <list label="Region:" id="G" default="0">
+        <listentry label="Auto" value="0"/>
+        <listentry label="USA" value="1"/>
+        <listentry label="Europe" value="2"/>
+        <listentry label="Japan" value="3"/>
+      </list>
+      <list label="Autosave:" id="A" default="1">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+    </menu>
+    <button label="Save settings" action="save"/>
+    <button label="Console reset button" action="button"/>
+    <button label="Reset game" action="reset_hide"/>
+  </menu>
+</config>

@@ -1,0 +1,7 @@
+# downloads, build and simulation output
+/upstream/
+/build/
+/gen/
+/sim/out/
+/sim/files/
+/out/build_run.log

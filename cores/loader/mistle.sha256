@@ -1,0 +1,2 @@
+4b5f659b2ee4b5061584c3a2b14e51d38089ddc2019992390b815aea0a8cbd00  rtl/mcu_spi_audio.v  cores/atarist/upstream/src/misc/mcu_spi.v
+7f2b85434bbb9e06bbc5ad45df47fc4f6997d14069ec992a3cb606e8d54fa0a7  rtl/sd_card_audio.v  cores/amiga500/upstream/src/misc/sd_card.v

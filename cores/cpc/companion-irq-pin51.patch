@@ -1,0 +1,35 @@
+diff --git a/TangCPC/constraint/TangCPC.cst b/TangCPC/constraint/TangCPC.cst
+index f95a3e9..4d2ffc1 100644
+--- a/TangCPC/constraint/TangCPC.cst
++++ b/TangCPC/constraint/TangCPC.cst
+@@ -97,7 +97,9 @@ IO_LOC "m0s_2" 56;
+ IO_PORT "m0s_2" PULL_MODE=UP IO_TYPE=LVCMOS33;
+ IO_LOC "m0s_3" 54;
+ IO_PORT "m0s_3" PULL_MODE=UP IO_TYPE=LVCMOS33;
+-// m0s_4 (pin 51) : retiré Phase 0, à rajouter Phase 6
++// the external Companion's interrupt line
++IO_LOC "m0s_4" 51;
++IO_PORT "m0s_4" PULL_MODE=UP IO_TYPE=LVCMOS33;
+ 
+ // SPI vers BL616 intégré
+ IO_LOC "spi_csn" 86;
+diff --git a/TangCPC/src/top/top.sv b/TangCPC/src/top/top.sv
+index 5700a7a..4766a81 100644
+--- a/TangCPC/src/top/top.sv
++++ b/TangCPC/src/top/top.sv
+@@ -59,6 +59,7 @@ module top (
+     input           m0s_1,      // spi_io_din  ← MCU
+     input           m0s_2,      // spi_io_ss   ← MCU
+     input           m0s_3,      // spi_io_clk  ← MCU
++    output          m0s_4,      // spi_intn    → MCU (pin 51)
+ 
+     // SPI vers BL616 intégré
+     input           spi_sclk,
+@@ -215,6 +216,7 @@ assign spi_dir  = spi_io_dout;
+ assign m0s_0    = spi_io_dout;
+ // m0s_4 (spi_intn → pin 51) retiré en Phase 0 (conflit bank GOWIN, à résoudre Phase 6)
+ assign spi_irqn = spi_intn;
++assign m0s_4    = spi_intn;   // the external Companion's interrupt line
+ 
+ // The SPI source starts on the internal BL616 pins and switches (for good, until the next power-on
+ // reset) to the external pins (RP2040 / M0S Dock) when the external chip select first goes low.

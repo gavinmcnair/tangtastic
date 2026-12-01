@@ -1,0 +1,28 @@
+diff --color -ruN a/mistle/mcu_spi.v b/mistle/mcu_spi.v
+--- a/mistle/mcu_spi.v	2026-11-25 23:38:11
++++ b/mistle/mcu_spi.v	2026-11-25 23:38:11
+@@ -37,7 +37,7 @@
+ 
+ reg [7:0] spi_data_in;
+ reg [6:0] spi_sr_in;
+-reg spi_data_in_ready;
++reg spi_data_in_ready = 1'b0;   // as the chip powers up (simulators start it unknown)
+ 
+ // read data on falling edge of spi clock
+ always @(negedge spi_io_clk or posedge spi_io_ss) begin
+@@ -66,12 +66,13 @@
+     end
+ end // always @ (negedge spi_io_clk or posedge spi_io_ss)
+    
++// declared before first use (strict Verilog tools)
++reg [7:0] spi_target;
++reg [3:0] spi_in_cnt;
+ reg [7:0] spi_in_data;
+ assign mcu_start = spi_in_cnt == 2;  
+ assign mcu_dout = spi_in_data;
+      
+-reg [7:0] spi_target;
+-reg [3:0] spi_in_cnt;
+ 
+ always @(posedge clk) begin
+    reg [1:0] spi_data_in_readyD;

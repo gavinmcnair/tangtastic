@@ -1,0 +1,38 @@
+--- a/scramble_audio.vhd
++++ b/scramble_audio.vhd
+@@ -284,7 +284,7 @@
+ 
+   end process;
+ 
+-  snd_rom : work.dpram generic map (13,8)
++  snd_rom : entity work.dpram generic map (13,8)
+ 	port map
+ 	(
+       clk_a_i  => clk,
+@@ -323,7 +323,7 @@
+     end if;
+   end process;
+ 
+-	u_ram_6c_6d : work.dpram generic map (10,8)
++	u_ram_6c_6d : entity work.dpram generic map (10,8)
+ 	port map
+ 	(
+         addr_a_i => cpu_addr(9 downto 0),
+@@ -736,7 +736,7 @@
+     audio_in_m_out_3D <= (('0' & ym2149_3D_audio & "000000000"))- ym2149_3D_audio_pipe(3); -- signed
+   end process;
+ 
+-  mult_3C : work.MULT18X18
++  mult_3C : entity work.MULT18X18
+       port map
+       (
+         P => audio_mult_3C,-- 35..0 -- audio 8bit on 32..25 33 sign bit,
+@@ -745,7 +745,7 @@
+         B(16 downto  0) => ym2149_3C_k
+       );
+ 
+-  mult_3D : work.MULT18X18
++  mult_3D : entity work.MULT18X18
+       port map
+       (
+         P => audio_mult_3D,-- 35..0 -- audio 8bit on 32..25 33 sign bit,

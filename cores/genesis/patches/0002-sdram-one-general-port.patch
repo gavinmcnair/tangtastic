@@ -1,0 +1,94 @@
+--- a/memory/sdram_md20k.v	2026-11-26 21:38:43
++++ b/memory/sdram_md20k.v	2026-11-26 21:38:43
+@@ -6,6 +6,10 @@
+ // in the input register 3 edges after READ, which needs the chip clock at ~315
+ // degrees (see gowin_pll_sys.v), and handed to the client on the following edge.
+ //
++// Changed for the FPGA Companion port (this repository, 2026-11): the PicoRV32
++// port now takes a physical address (the whole 8 MB) and loads and saves the
++// cartridge, work RAM and save RAM; the separate ROM loader port is removed.
++//
+ // Physical byte map (23 bits, bank = [22:21], row = [20:10], col = [9:2]):
+ //   bank 0-1  0x000000-0x3FFFFF  cartridge ROM (core word address passes through)
+ //   bank 2    0x400000-0x40FFFF  68K work RAM  (core word 0x400000-0x407FFF)
+@@ -17,7 +21,7 @@
+ //
+ // Clients use toggle req/ack handshakes. Read data is valid on dout combinationally
+ // in the cycle ack changes and is held afterwards. Priority:
+-//   refresh > mem (68K/Z80/VDP-DMA bus) > vram32 > vram16 > rv > loader > VRAM clear
++//   refresh > mem (68K/Z80/VDP-DMA bus) > vram32 > vram16 > rv > VRAM clear
+ module sdram_md20k #(
+     parameter FREQ = 54_000_000,
+     // bank busy time after ACT, in extra cycles (ACT-to-ACT = value + 1 cycles)
+@@ -64,7 +68,7 @@
+     input      [15:2] v32_addr,
+     output     [31:0] v32_dout,
+ 
+-    // PicoRV32 memory, byte address (see map above)
++    // cartridge loader and save RAM: physical byte address (see map above)
+     input             rv_req,
+     output reg        rv_ack,
+     input             rv_we,
+@@ -72,12 +76,6 @@
+     input      [31:0] rv_din,
+     input       [3:0] rv_be,
+     output     [31:0] rv_dout,
+-
+-    // ROM loader (writes only), physical 32-bit word in banks 0-1
+-    input             ld_req,
+-    output reg        ld_ack,
+-    input      [21:2] ld_addr,
+-    input      [31:0] ld_din,
+ 
+     // zero all of VRAM while held high; done stays high once finished
+     input             vram_clear,
+@@ -96,7 +94,7 @@
+ localparam REFRESH_CYCLES = FREQ / 1000 * 64 / 8192;  // 7.8us
+ localparam INIT_CYCLES    = FREQ / 1000 * 200 / 1000; // 200us
+ 
+-localparam P_MEM = 3'd0, P_V16 = 3'd1, P_V32 = 3'd2, P_LD = 3'd3, P_CLR = 3'd4, P_RV = 3'd5;
++localparam P_MEM = 3'd0, P_V16 = 3'd1, P_V32 = 3'd2, P_CLR = 3'd4, P_RV = 3'd5;
+ 
+ localparam S_INIT = 3'd0, S_IDLE = 3'd1, S_RD = 3'd2, S_WR = 3'd3, S_REF = 3'd4;
+ 
+@@ -145,7 +143,6 @@
+ wire v16_pend = (v16_req ^ v16_ack) & ~infl_v16;
+ wire v32_pend = (v32_req ^ v32_ack) & ~infl_v32;
+ wire rv_pend  = (rv_req ^ rv_ack) & ~infl_rv;
+-wire ld_pend  = ld_req ^ ld_ack;
+ wire clr_pend = vram_clear & ~vram_clear_done;
+ 
+ reg        sel_any;
+@@ -176,15 +173,10 @@
+         sel_dqm = v16_addr[1] ? {~v16_be, 2'b11} : {2'b11, ~v16_be};
+     end else if (rv_pend) begin
+         sel_port = P_RV;
+-        sel_pa = rv_addr[22] ? {1'b1, rv_addr[21:2], 2'b00} : {3'b111, rv_addr[19:2], 2'b00};
++        sel_pa = {rv_addr, 2'b00};
+         sel_we = rv_we;
+         sel_d32 = rv_din;
+         sel_dqm = ~rv_be;
+-    end else if (ld_pend) begin
+-        sel_port = P_LD;
+-        sel_pa = {1'b0, ld_addr, 2'b00};
+-        sel_we = 1'b1;
+-        sel_d32 = ld_din;
+     end else begin
+         sel_port = P_CLR;
+         sel_pa = {7'b11_00000, clr_addr, 2'b00};
+@@ -297,7 +289,6 @@
+             P_MEM: mem_ack <= mem_req;
+             P_V16: v16_ack <= v16_req;
+             P_RV:  rv_ack <= rv_req;
+-            P_LD:  ld_ack <= ld_req;
+             P_CLR: begin
+                 clr_addr <= clr_addr + 14'd1;
+                 if (&clr_addr) vram_clear_done <= 1'b1;
+@@ -365,7 +356,6 @@
+         v16_ack <= v16_req;
+         v32_ack <= v32_req;
+         rv_ack <= rv_req;
+-        ld_ack <= ld_req;
+     end
+ end
+ 

@@ -1,0 +1,4 @@
+zlib 1.4, the unpacking files only, unchanged, from https://zlib.net/zlib-1.4.tar.gz
+SHA-256 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
+(as the Homebrew formula index gave it). Licence: LICENSE.
+Built with -DZ_SOLO (no file or allocation code of its own).

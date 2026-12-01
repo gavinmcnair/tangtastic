@@ -1,0 +1,26 @@
+# The web server for the board. Started by core_server.py, which sets the three
+# values and keeps the folder it serves up to date. Everything here is a static
+# file: X, X.gz (sent to a request accepting gzip), X.etag and X.gz.etag (a hash
+# of the contents), and in each folder .index.html, the list the menu reads.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+http://:{$CORE_PORT} {
+	bind {$CORE_BIND}
+	root * "{$CORE_ROOT}"
+	# keep what you fetch, but ask whether it has changed
+	header Cache-Control no-cache
+	file_server {
+		index .index.html
+		precompressed gzip
+		etag_file_extensions .etag
+		hide *.etag
+	}
+	log {
+		output stderr
+		format json
+	}
+}

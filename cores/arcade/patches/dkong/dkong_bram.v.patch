@@ -1,0 +1,68 @@
+--- a/dkong_bram.v
++++ b/dkong_bram.v
+@@ -49,6 +49,10 @@
+ 
+ dpram #(10,8) ram_1024_8
+ (
++	.enable_b(1'b1),
++	.wren_b(1'b0),
++	.data_b(8'd0),
++	.address_b(10'd0),
+ 	.clock_a(I_CLK),
+ 	.address_a(I_ADDR),
+ 	.data_a(I_D),
+@@ -75,6 +79,10 @@
+ 
+ dpram #(8,4) ram_256_4
+ (
++	.enable_b(1'b1),
++	.wren_b(1'b0),
++	.data_b(4'd0),
++	.address_b(8'd0),
+ 	.clock_a(I_CLK),
+ 	.address_a(I_ADDR),
+ 	.data_a(I_D),
+@@ -104,6 +112,10 @@
+ 
+ dpram #(8,6) ram_256_6
+ (
++	.enable_b(1'b1),
++	.wren_b(1'b0),
++	.data_b(6'd0),
++	.address_b(8'd0),
+ 	.clock_a(I_CLKA),
+ 	.address_a(I_ADDRA),
+ 	.data_a(I_DA),
+@@ -116,6 +128,10 @@
+ 
+ dpram #(6,9) ram_64_9
+ (
++	.enable_b(1'b1),
++	.wren_b(1'b0),
++	.data_b(9'd0),
++	.address_b(6'd0),
+ 	.clock_a(I_CLKB),
+ 	.address_a(I_ADDRB),
+ 	.data_a(I_DB),
+@@ -204,6 +220,10 @@
+ 
+ dpram #(6,8) ram_64_8
+ (
++	.enable_b(1'b1),
++	.wren_b(1'b0),
++	.data_b(8'd0),
++	.address_b(6'd0),
+ 	.clock_a(I_CLK),
+ 	.address_a(I_ADDR),
+ 	.data_a(I_D),
+@@ -230,6 +250,10 @@
+ 
+ dpram #(11,8) ram_2048_8
+ (
++	.enable_b(1'b1),
++	.wren_b(1'b0),
++	.data_b(8'd0),
++	.address_b(11'd0),
+ 	.clock_a(I_CLK),
+ 	.address_a(I_ADDR),
+ 	.data_a(I_D),

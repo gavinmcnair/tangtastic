@@ -1,0 +1,35 @@
+--- a/src/mappers/misc.sv
++++ b/src/mappers/misc.sv
+@@ -1286,7 +1286,7 @@
+ 
+ always @(posedge clk) begin
+ 	if (~enable) begin
+-		state <= '{8'd3, 8'd0, 8'd0, 8'd7};
++		state[0] <= 8'd3; state[1] <= 8'd0; state[2] <= 8'd0; state[3] <= 8'd7;
+ 	end else if (ce) begin
+ 		if (prg_ain[14:12] == 3'b101 && prg_write)
+ 			state[prg_ain[9:8]] <= prg_din;
+@@ -1438,7 +1438,7 @@
+ 	if (~enable) begin
+ 		prg_bank <= 8'h0F;
+ 		trigger <= 0; // Initial value 0
+-		security <= '{8'h00, 8'h00, 8'h00, 8'h00};
++		security[0] <= 8'h00; security[1] <= 8'h00; security[2] <= 8'h00; security[3] <= 8'h00;
+ 		chr_switch <= 0;
+ 		trig_comp <= 1; // Initial value 1
+ 	end else if (ce) begin
+@@ -1915,10 +1915,11 @@
+         outer_bank   <= 0;
+         wrambank     <= 0;
+         dipswitch    <= 0;
+-        chrbank_reg  <= '{default:0};
+-        prgbank_reg  <= '{default:0};
++        chrbank_reg[0] <= 0; chrbank_reg[1] <= 0; chrbank_reg[2] <= 0; chrbank_reg[3] <= 0;
++        chrbank_reg[4] <= 0; chrbank_reg[5] <= 0; chrbank_reg[6] <= 0; chrbank_reg[7] <= 0;
++        prgbank_reg[0] <= 0; prgbank_reg[1] <= 0; prgbank_reg[2] <= 0; prgbank_reg[3] <= 0;
+         prgbank_reg4 <= 0;
+-        scratch_ram  <= '{default:0};
++        scratch_ram[0] <= 0; scratch_ram[1] <= 0; scratch_ram[2] <= 0; scratch_ram[3] <= 0;
+     end else if(ce) begin
+         if (prg_write) begin
+             casez(prg_ain[15:8])

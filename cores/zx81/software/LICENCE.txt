@@ -1,0 +1,13 @@
+The programs in disk/ (Welcome, Keyboard test, Meteors, Sound test, User
+graphics) were written for this port. Their sources are in zx81/software/ and
+they are made with zx81/tools/mkp.py. They are given to the public domain
+(CC0 1.0): copy, change and pass them on freely.
+
+disk/!ZX81 BASIC.core is a one line note that makes the loader start the
+machine with nothing loaded.
+
+boot.core contains the ZX81 and ZX80 ROMs as supplied by the upstream project
+MiSTer-devel/ZX81_MiSTer (rtl/zx8x.mif). They are copyright of their owners
+(Sinclair Research / Nine Tiles, rights later with Amstrad); neither upstream
+nor this port holds a licence for them beyond that long standing tolerance of
+their use in emulators. Check before passing boot.core on.

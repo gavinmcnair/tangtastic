@@ -1,0 +1,13 @@
+--- a/t48/opc_table.vhd
++++ b/t48/opc_table.vhd
+@@ -59,6 +59,10 @@
+     mnemonic_o    : out mnemonic_t
+   );
+ 
++
++  -- keep the opcode tables out of block RAM
++  attribute syn_romstyle : string;
++  attribute syn_romstyle of t48_opc_table : entity is "logic";
+ end t48_opc_table;
+ 
+ 

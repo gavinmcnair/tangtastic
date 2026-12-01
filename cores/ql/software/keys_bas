@@ -1,0 +1,16 @@
+100 REMark Keys and joystick rows. GPL-3.0-only
+110 MODE 4: WINDOW 512,256,0,0: PAPER 0: CLS: INK 4
+120 PRINT "CTL1 is the cursor keys and Space (row 1)."
+130 PRINT "CTL2 is F1 to F5 (row 0). Enter is row 1."
+140 PRINT "Hold Escape to return."
+150 REPeat watch
+160   a=KEYROW(1): b=KEYROW(0)
+170   AT 5,0: INK 7
+180   PRINT "row 1: ";a;"    "
+190   PRINT "row 0: ";b;"    "
+200   k$=INKEY$(0)
+210   IF k$<>"": AT 8,0: PRINT "last key code ";CODE(k$);"    "
+220   IF a&&8: EXIT watch
+230   PAUSE 2
+240 END REPeat watch
+250 LRUN mdv1_boot

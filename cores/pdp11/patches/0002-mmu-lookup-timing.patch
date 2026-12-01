@@ -1,0 +1,64 @@
+diff --color -ru a/src/scripts/build.tcl b/src/scripts/build.tcl
+--- a/src/scripts/build.tcl	2026-11-29 16:06:32
++++ b/src/scripts/build.tcl	2026-11-29 16:06:32
+@@ -114,4 +114,7 @@
+ set_option -ioreg_in_iob 1
+ #set_option -enable_dsrm 1
+ 
++set_option -place_option 2
++set_option -route_option 1
++
+ run all
+diff --color -ru a/src/tang/tn20k/pdp11nano.sdc b/src/tang/tn20k/pdp11nano.sdc
+--- a/src/tang/tn20k/pdp11nano.sdc	2026-11-29 16:06:32
++++ b/src/tang/tn20k/pdp11nano.sdc	2026-11-29 16:06:32
+@@ -25,6 +25,49 @@
+ create_clock -name clk_spi_companion -period 41.666667 -waveform {0.000000 20.833333} [get_ports {pmod_companion_clk}]
+ set_clock_groups -asynchronous -group [get_clocks {clk_pixel}] -group [get_clocks {clk_spi_companion}]
+ 
++# MMU lookup to SDRAM controller: two clk_100 cycles.
++# The lookup (mmu.vhd) reads the PAR, PDR and Unibus map block RAMs and takes
++# its tags on clk_100 (edge E), adds the address on edge E+1, and only after
++# that says mmu_ready (the tag and epoch compare). top.vhd registers mmu_ready
++# once more, so the SDRAM controller, which waits in state c6 until it sees it,
++# cannot act on a result before edge E+3: what was registered at E is then three
++# clk_100 cycles old and what was registered at E+1 two. The later states that
++# use the address (c8, c13) follow c6, and the lookup's inputs (CPU, MMU
++# registers, bus masters) change only on a CPU clock edge, made in states c1 and
++# c8. Only paths from the lookup's own registers into the controller are relaxed;
++# the compare into the ready register and every CPU-clock path are analysed as
++# before. This rests on reading the source; no timing simulation was done.
++set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/pdr_low_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/pdr_low_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/pdr_high_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/pdr_high_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_low_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_low_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_mid_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_mid_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_high_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_pins {pdp11_inst/pdp11/mmu0/ubm_high_ram/ram_ram_0_0_s/DOB[*]}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/addr_p18*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/addr_p18*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/addr_p22*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/addr_p22*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/ppr_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/ppr_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/ubm_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/ubm_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/lookup_epoch*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/lookup_epoch*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/lookup_started*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/lookup_started*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/address_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/address_tag*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/address_offset*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/address_offset*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/address_epoch*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/address_epoch*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -setup -end 2 -from [get_regs {pdp11_inst/pdp11/mmu0/address_started*}] -to [get_regs {pdp11_inst/sdram0/*}]
++set_multicycle_path -hold -end 1 -from [get_regs {pdp11_inst/pdp11/mmu0/address_started*}] -to [get_regs {pdp11_inst/sdram0/*}]
++
+ report_timing -setup -from_clock [get_clocks {clk_pixel}] -to_clock [get_clocks {clk_pixel}] -max_paths 100 -max_common_paths 1
+ report_timing -setup -from_clock [all_clocks] -to_clock [all_clocks] -max_paths 100 -max_common_paths 1
+ report_timing -hold -from_clock [all_clocks] -to_clock [all_clocks] -max_paths 100 -max_common_paths 1

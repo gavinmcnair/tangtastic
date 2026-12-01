@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PC Engine / TurboGrafx-16 core -->
+<config name="PCEngine" version="0">
+  <actions>
+    <action name="init">
+      <load file="pcengine.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="pcengine.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="PC Engine">
+    <fileselector label="Game" ext="pce" index="0" action="hide"/>
+    <list label="Buttons:" id="F" default="0">
+      <listentry label="2" value="0"/>
+      <listentry label="2 Turbo" value="1"/>
+      <listentry label="6" value="2"/>
+    </list>
+    <menu label="Picture">
+      <list label="Overscan:" id="A" default="0">
+        <listentry label="Hidden" value="0"/>
+        <listentry label="Visible" value="1"/>
+      </list>
+      <list label="Border:" id="C" default="0">
+        <listentry label="Original" value="0"/>
+        <listentry label="Black" value="1"/>
+      </list>
+      <list label="Colours:" id="P" default="0">
+        <listentry label="Original" value="0"/>
+        <listentry label="Raw RGB" value="1"/>
+      </list>
+      <list label="Scanlines:" id="S" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="CRT" value="1"/>
+      </list>
+    </menu>
+    <button label="Save settings" action="save"/>
+    <button label="Reset" action="reset_hide"/>
+  </menu>
+</config>

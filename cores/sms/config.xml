@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sega Master System / Game Gear core -->
+<config name="SMS" version="0">
+  <actions>
+    <action name="init">
+      <load file="sms.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="sms.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="savenow">
+      <set id="S" value="1"/>
+      <delay ms="10"/>
+      <set id="S" value="0"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="Master System">
+    <fileselector label="Cartridge" ext="sms;sg;bin;gg" index="0" action="hide"/>
+    <fileselector label="Game Gear" ext="gg" index="2" action="hide"/>
+    <fileselector label="Save RAM" ext="sav" index="1" action="hide"/>
+    <menu label="Settings">
+      <list label="System:" id="M" default="0">
+        <listentry label="Auto" value="0"/>
+        <listentry label="SMS" value="1"/>
+        <listentry label="Game Gear" value="2"/>
+      </list>
+      <list label="Region:" id="J" default="0">
+        <listentry label="Export" value="0"/>
+        <listentry label="Japan" value="1"/>
+      </list>
+      <list label="FM sound:" id="F" default="1">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="Volume:" id="A" default="3">
+        <listentry label="Mute" value="0"/>
+        <listentry label="25%" value="1"/>
+        <listentry label="50%" value="2"/>
+        <listentry label="100%" value="3"/>
+      </list>
+      <list label="Screen:" id="Z" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x600" value="1"/>
+        <listentry label="800x480" value="2"/>
+      </list>
+      <list label="Pads:" id="W" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Swapped" value="1"/>
+      </list>
+      <button label="Save settings" action="save"/>
+    </menu>
+    <button label="Write save RAM" action="savenow"/>
+    <button label="Reset" action="reset_hide"/>
+  </menu>
+</config>

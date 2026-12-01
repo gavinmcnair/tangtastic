@@ -1,0 +1,81 @@
+--- a/src/hdmi.sv
++++ b/src/hdmi.sv
+@@ -68,6 +68,9 @@
+     input logic clk_audio,
+     // synchronous reset back to 0,0
+     input logic reset,
++    // with VIDEO_ID_CODE 4: 1 selects 720p50 (code 19) instead of 720p60.
++    // Change it only while reset is high.
++    input logic rate50,
+     input logic [23:0] rgb,
+     input logic [AUDIO_BIT_WIDTH-1:0] audio_sample_word [1:0],
+ 
+@@ -127,11 +130,11 @@
+             end
+         4:
+         begin
+-            assign frame_width = 1650;
++            assign frame_width = rate50 ? BIT_WIDTH'(1980) : BIT_WIDTH'(1650);
+             assign frame_height = 750;
+             assign screen_width = 1280;
+             assign screen_height = 720;
+-            assign hsync_pulse_start = 110;
++            assign hsync_pulse_start = rate50 ? BIT_WIDTH'(440) : BIT_WIDTH'(110);
+             assign hsync_pulse_size = 40;
+             assign vsync_pulse_start = 5;
+             assign vsync_pulse_size = 5;
+@@ -313,7 +316,7 @@
+             .VENDOR_NAME(VENDOR_NAME),
+             .PRODUCT_DESCRIPTION(PRODUCT_DESCRIPTION),
+             .SOURCE_DEVICE_INFORMATION(SOURCE_DEVICE_INFORMATION)
+-        ) packet_picker (.clk_pixel(clk_pixel), .clk_audio(clk_audio), .reset(reset), .video_field_end(video_field_end), .packet_enable(packet_enable), .packet_pixel_counter(packet_pixel_counter), .audio_sample_word(audio_sample_word), .header(header), .sub(sub));
++        ) packet_picker (.video_id_code((VIDEO_ID_CODE == 4 && rate50) ? 7'd19 : 7'(VIDEO_ID_CODE)), .clk_pixel(clk_pixel), .clk_audio(clk_audio), .reset(reset), .video_field_end(video_field_end), .packet_enable(packet_enable), .packet_pixel_counter(packet_pixel_counter), .audio_sample_word(audio_sample_word), .header(header), .sub(sub));
+         logic [8:0] packet_data;
+         packet_assembler packet_assembler (.clk_pixel(clk_pixel), .reset(reset), .data_island_period(data_island_period), .header(header), .sub(sub), .packet_data(packet_data), .counter(packet_pixel_counter));
+ 
+--- a/src/packet_picker.sv
++++ b/src/packet_picker.sv
+@@ -13,6 +13,7 @@
+     parameter bit [7:0] SOURCE_DEVICE_INFORMATION = 0
+ )
+ (
++    input logic [6:0] video_id_code,
+     input logic clk_pixel,
+     input logic clk_audio,
+     input logic reset,
+@@ -132,9 +133,8 @@
+ 
+ 
+ auxiliary_video_information_info_frame #(
+-    .VIDEO_ID_CODE(7'(VIDEO_ID_CODE)),
+     .IT_CONTENT(IT_CONTENT)
+-) auxiliary_video_information_info_frame(.header(headers[130]), .sub(subs[130]));
++) auxiliary_video_information_info_frame(.video_id_code(video_id_code), .header(headers[130]), .sub(subs[130]));
+ 
+ 
+ source_product_description_info_frame #(.VENDOR_NAME(VENDOR_NAME), .PRODUCT_DESCRIPTION(PRODUCT_DESCRIPTION), .SOURCE_DEVICE_INFORMATION(SOURCE_DEVICE_INFORMATION)) source_product_description_info_frame(.header(headers[131]), .sub(subs[131]));
+--- a/src/auxiliary_video_information_info_frame.sv
++++ b/src/auxiliary_video_information_info_frame.sv
+@@ -15,12 +15,12 @@
+     parameter bit [2:0] EXTENDED_COLORIMETRY = 3'b000, // Not valid unless COLORIMETRY = 2'b11. The extended colorimetry bits, EC2, EC1, and EC0, describe optional colorimetry encoding that may be applicable to some implementations and are always present, whether their information is valid or not (see CEA 861-D Section 7.5.5).
+     parameter bit [1:0] RGB_QUANTIZATION_RANGE = 2'b00, // Default. Displays conforming to CEA-861-D accept both a limited quantization range of 220 levels (16 to 235) anda full range of 256 levels (0 to 255) when receiving video with RGB color space (see CEA 861-D Sections 5.1, Section 5.2, Section 5.3 and Section 5.4). By default, RGB pixel data values should be assumed to have the limited range when receiving a CE video format, and the full range when receiving an IT format. The quantization bits allow the source to override this default and to explicitly indicate the current RGB quantization range.
+     parameter bit [1:0] NON_UNIFORM_PICTURE_SCALING = 2'b00, // None. The Nonuniform Picture Scaling bits shall be set if the source device scales the picture or has determined that scaling has been performed in a specific direction.
+-    parameter int VIDEO_ID_CODE = 4, // Same as the one from the HDMI module
+     parameter bit [1:0] YCC_QUANTIZATION_RANGE = 2'b00, // 00 = Limited, 01 = Full
+     parameter bit [1:0] CONTENT_TYPE = 2'b00, // No data, becomes Graphics if IT_CONTENT = 1'b1.
+     parameter bit [3:0] PIXEL_REPETITION = 4'b0000 // None
+ )
+ (
++    input logic [6:0] video_id_code, // Same as the one from the HDMI module
+     output logic [23:0] header,
+     output logic [55:0] sub [3:0]
+ );
+@@ -42,7 +42,7 @@
+ assign packet_bytes[1] = {1'b0, VIDEO_FORMAT, ACTIVE_FORMAT_INFO_PRESENT, BAR_INFO, SCAN_INFO};
+ assign packet_bytes[2] = {COLORIMETRY, PICTURE_ASPECT_RATIO, ACTIVE_FORMAT_ASPECT_RATIO};
+ assign packet_bytes[3] = {IT_CONTENT, EXTENDED_COLORIMETRY, RGB_QUANTIZATION_RANGE, NON_UNIFORM_PICTURE_SCALING};
+-assign packet_bytes[4] = {1'b0, 7'(VIDEO_ID_CODE)};
++assign packet_bytes[4] = {1'b0, video_id_code};
+ assign packet_bytes[5] = {YCC_QUANTIZATION_RANGE, CONTENT_TYPE, PIXEL_REPETITION};
+ 
+ genvar i;

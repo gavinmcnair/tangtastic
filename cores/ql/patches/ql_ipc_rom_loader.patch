@@ -1,0 +1,30 @@
+--- a/src/ipc/ql_ipc_rom_loader.sv
++++ b/rtl/ql_ipc_rom_loader.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_ipc_rom_loader (
+     input  wire        clk,
+     input  wire        reset,
+@@ -377,14 +378,20 @@
+                     end
+                 end
+ 
++                // a mount that arrived while a file was being read is
++                // acted on now, not lost
+                 ST_DONE: begin
+-                    if (image_mounted)
++                    if (image_mounted || mount_pending) begin
++                        loaded <= 1'b0;
+                         state <= ST_IDLE;
++                    end
+                 end
+ 
+                 ST_FAILED: begin
+-                    if (image_mounted)
++                    if (image_mounted || mount_pending) begin
++                        failed <= 1'b0;
+                         state <= ST_IDLE;
++                    end
+                 end
+ 
+                 default: state <= ST_IDLE;

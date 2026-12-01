@@ -1,0 +1,108 @@
+--- mc6809i.v
++++ mc6809i_ce.v
+@@ -38,7 +38,7 @@
+ //           attempt to fetch and run an exception 1 byte later.
+ //
+ 
+-module mc6809i
++module mc6809i_ce
+ #(
+     parameter ILLEGAL_INSTRUCTIONS="GHOST"
+ ) 
+@@ -48,8 +48,9 @@
+     output  [7:0]  DOut,
+     output  [15:0] ADDR,
+     output  RnW,
+-    input   E,
+-    input   Q,
++    input   clk,       // system clock
++    input   e_fall,    // enable: the clock edge at which E falls
++    input   q_fall,    // enable: the clock edge at which Q falls
+     output  BS,
+     output  BA,
+     input   nIRQ,
+@@ -190,28 +191,28 @@
+ // NMI is supposed to be masked - despite the name - until the 6809 loads a value into S.
+ // Frankly, I'm cheating slightly.  If someone does a LDS #$0, it won't disable the mask.  Pretty much anything else 
+ // that changes the value of S from the default (which is currently $0) will clear the mask.  A reset will set the mask again.
+-reg     NMIMask;
+-
+-reg     NMILatched;
+-reg     NMISample;
+-reg     NMISample2;
++reg     NMIMask = 1'b1;
++
++reg     NMILatched = 1'b1;
++reg     NMISample = 1'b1;
++reg     NMISample2 = 1'b1;
+ reg     NMIClear;
+ reg     NMIClear_nxt;
+ wire    wNMIClear = NMIClear;
+ 
+-reg     IRQLatched;
+-
+-reg     IRQSample;
+-reg     IRQSample2;
+-reg     FIRQLatched;
+-reg     FIRQSample;
+-reg     FIRQSample2;
+-reg     HALTLatched;
+-reg     HALTSample;
+-reg     HALTSample2;
+-reg     DMABREQLatched;
+-reg     DMABREQSample;
+-reg     DMABREQSample2;
++reg     IRQLatched = 1'b1;
++
++reg     IRQSample = 1'b1;
++reg     IRQSample2 = 1'b1;
++reg     FIRQLatched = 1'b1;
++reg     FIRQSample = 1'b1;
++reg     FIRQSample2 = 1'b1;
++reg     HALTLatched = 1'b1;
++reg     HALTSample = 1'b1;
++reg     HALTSample2 = 1'b1;
++reg     DMABREQLatched = 1'b1;
++reg     DMABREQSample = 1'b1;
++reg     DMABREQSample2 = 1'b1;
+ 
+ // Interrupt types
+ localparam INTTYPE_NMI      = 3'H0 ;
+@@ -533,14 +534,14 @@
+ ///////////////////////////////////////////////////////////////////////
+ 
+ 
+-always @(negedge NMISample2 or posedge wNMIClear)
++reg NMISample2_d = 1'b1;
++always @(posedge clk)
+ begin
++    NMISample2_d <= NMISample2;
+     if (wNMIClear == 1)
+         NMILatched <= 1;
+-    else if (NMIMask == 0)
+-        NMILatched <= 0;
+-    else
+-        NMILatched <= 1;
++    else if (NMISample2_d == 1 && NMISample2 == 0)
++        NMILatched <= (NMIMask == 0) ? 1'b0 : 1'b1;
+ end
+ 
+ //
+@@ -562,7 +563,7 @@
+ // analyzer on the 6809 to determine how many cycles before a new instruction an interrupt (or /HALT & /DMABREQ)
+ // had to be asserted to be noted instead of the next instruction running start to finish.  
+ // 
+-always @(negedge Q)
++always @(posedge clk) if (q_fall)
+ begin
+     NMISample <= nNMI;
+     
+@@ -579,7 +580,7 @@
+ 
+ 
+ reg rnRESET=0; // The latched version of /RESET, useful 1 clock after it's latched
+-always @(negedge E)
++always @(posedge clk) if (e_fall)
+ begin
+     rnRESET <= nRESET;
+     

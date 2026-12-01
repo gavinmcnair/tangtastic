@@ -1,0 +1,4 @@
+# third party clones, downloads and build output
+upstream/
+downloads/
+build/

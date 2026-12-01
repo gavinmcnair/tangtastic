@@ -1,0 +1,496 @@
+--- a/system.sv	2026-11-26 21:38:43
++++ b/system.sv	2026-11-27 00:01:08
+@@ -45,6 +45,10 @@
+ // not the upstream file. Gen Thang additions: shorter 68K ROM/RAM read path,
+ // posted work-RAM writes, SDRAM-backed cartridge SRAM and the save-state window.
+ //
++// Changes for the FPGA Companion port (this repository, 2026-11): the save-state
++// window, registers and the YM2612 shadow are removed; the full resampling audio
++// mixer is replaced by a small one; the region bit of the version register has
++// its own input; the J-Cart pad port reads as empty.
+ // Tang Nano 20K build:
+ // 4. VDP VRAM is external (VRAM_* / VRAM32_* ports), served from SDRAM by the top level.
+ // 5. Two 3/6-button pads; no multitap/mouse/gun/serial/J-Cart.
+@@ -78,6 +82,8 @@
+ 	input         SVP_QUIRK, 
+ 	input         FMBUSY_QUIRK,
+ 	input         SCHAN_QUIRK,
++	input         I2C_CART,		// Codemasters cartridge with a serial memory
++	input         JCART_PADS,		// pads in both J-Cart ports (JOY_3, JOY_4)
+ 	input         SRAM_REG,		// cartridge (or the locked-on one) declares backup RAM: $A130F1 maps SRAM over ROM
+ 
+ 	input   [1:0] TURBO,		// Turbo mode: None,Medium,High
+@@ -175,12 +181,7 @@
+ 	output [23:0] DBG_M68K_A,
+ 	output [23:0] DBG_VBUS_A,
+ 
+-	// save states (see firmware/savestate.S): [EN] maps the window at 0x400000 and the
+-	// state registers at 0x420000 and redirects the level 7 vector; [NMI] raises level 7;
+-	// [ZFREEZE] stops the Z80 at the next instruction boundary
+-	input         SS_EN,
+-	input         SS_NMI,
+-	input         SS_ZFREEZE
++	input         IO_PAL		// the "PAL console" bit of the version register only
+ );
+ 
+ wire [23:1] M68K_A       /* xsynthesis syn_keep=1 */;
+@@ -204,6 +205,12 @@
+ reg        M68K_MBUS_DTACK_N;
+ reg        Z80_MBUS_DTACK_N;
+ reg        VDP_MBUS_DTACK_N;
++
++wire [15:0] genie_data;
++// declared here: used by instances further up than their logic
++reg        T80_RESET_N;
++reg  [7:0] Z80_ZBUS_D;
++reg        Z80_ZBUS_DTACK_N;
+ 
+ reg [15:0] M68K_MBUS_D;
+ reg  [7:0] Z80_MBUS_D;
+@@ -337,8 +344,7 @@
+ 		scnt <= scnt + 1'd1;
+ 		if(~M68K_AS_N) scnt <= 0;
+ 		if((~old_as & M68K_AS_N) || &scnt) begin
+-			if (SS_NMI) M68K_IPL_N <= 3'b000;
+-			else if (M68K_VINT) M68K_IPL_N <= 3'b001;
++			if (M68K_VINT) M68K_IPL_N <= 3'b001;
+ 			else if (M68K_HINT) M68K_IPL_N <= 3'b011;
+ 			else if (M68K_EXINT) M68K_IPL_N <= 3'b101;
+ 			else M68K_IPL_N <= 3'b111;
+@@ -392,7 +398,6 @@
+ // CHEAT CODES
+ //--------------------------------------------------------------
+ 
+-wire [15:0] genie_data;
+ // nand2mario: skip game genie for now
+ assign genie_data = M68K_MBUS_D;
+ 
+@@ -525,8 +530,8 @@
+ 	.BGA_EN(BGA_EN),
+ 	.BGB_EN(BGB_EN),
+ 	.SPR_EN(SPR_EN),
+-	.dbg_in({2'b00, MBUS_A[7], MBUS_A[5:1]}),
+-	.dbg_out(VDP_DBG)
++	.dbg_in(8'd0),
++	.dbg_out()
+ );
+ 
+ // PSG 0x10-0x17 in VDP space
+@@ -555,6 +560,20 @@
+ wire        IO_DTACK_N;
+ 
+ reg         JCART_SEL;
++reg         jcart_th;		// J-Cart: the select line of both pads
++
++// A three button pad in a J-Cart port, as the lines read
++function [7:0] jcart_pad(input [11:0] j, input th);
++	jcart_pad = th ? {2'b01, ~j[6], ~j[5], ~j[0], ~j[1], ~j[2], ~j[3]}
++	               : {2'b00, ~j[7], ~j[4], 2'b00, ~j[2], ~j[3]};
++endfunction
++
++// serial memory of the Codemasters cartridges: the clock is bit 1 and the data
++// bit 0 of a byte written to 0x300000, the data reads as bit 7 of 0x380001
++wire        i2c_wr_lines;
++wire        i2c_sda, i2c_mem_rd, i2c_mem_wr, i2c_mem_done;
++wire [10:0] i2c_addr;
++wire  [7:0] i2c_wdata, i2c_rdata;
+ wire [15:0] JCART_DO;
+ wire        JCART_DTACK_N;
+ 
+@@ -591,7 +610,7 @@
+ 	.P2_X(~JOY_2[9]),
+ 	.P2_Y(~JOY_2[10]),
+ 	.P2_Z(~JOY_2[11]),
+-	.PAL(PAL),
++	.PAL(IO_PAL),
+ 	.EXPORT(EXPORT),
+ 	.SEL(IO_SEL),
+ 	.A(MBUS_A[4:1]),
+@@ -613,7 +632,7 @@
+ 
+ // assign MEM_ADDR = BANK_ROM ? {BANK_REG[MBUS_A[21:19]], MBUS_A[18:1]} : MBUS_A;
+ assign MEM_BE = ~{MBUS_UDS_N, MBUS_LDS_N};
+-assign MEM_WDATA = MBUS_DO;
++assign MEM_WDATA = i2c_mem_wr ? {i2c_wdata, i2c_wdata} : MBUS_DO;
+ 
+ //-----------------------------------------------------------------------
+ // 64KB SRAM / 128KB SVP DRAM
+@@ -781,25 +800,7 @@
+ // );
+ // wire [15:0] ram68k_q;
+ 
+-//-----------------------------------------------------------------------
+-// Save state registers (68K 0x420000-0x43FFFF while SS_EN), word offsets:
+-//   0x000-0x01A  Z80 registers (T80 REG) / write: T80 DIR
+-//   0x020        status {frozen, HALT_n, game BUSREQ_n, game RESET_n, 3'b0, BAR}
+-//                write: {DIRSet, T80 reset}
+-//   0x040-0x07E  VDP registers 0-31, 0x080-0x086 VDP ADDR lo/hi, {PENDING, CODE}, ADDR[16]
+-//   0x400-0x7FE  YM2612 register shadow, port 0 then port 1
+ //-----------------------------------------------------------------------
+-wire  [7:0] VDP_DBG;
+-wire [211:0] Z80_REG;
+-wire        Z80_HALT_N;
+-reg [255:0] ss_dir;
+-reg   [1:0] ss_zctl;					// {DIRSet, T80 reset}
+-reg         ss_zfrozen;
+-reg   [7:0] ym_q;
+-wire [255:0] ss_zreg = {44'd0, Z80_REG};
+-wire [15:0] ss_status;
+-wire        SS_SEL = SS_EN && MBUS_A[23:18] == 6'b0100_00;
+-
+ //-----------------------------------------------------------------------
+ // MBUS Handling
+ //-----------------------------------------------------------------------
+@@ -829,9 +830,22 @@
+ 			MBUS_FINISH       = 14,
+ 			MBUS_Z80_PREREAD  = 15,
+ 			MBUS_WAIT_FOR_S4  = 16,
+-			MBUS_SS_READ      = 17;
++			MBUS_I2C_WR       = 17,
++			MBUS_I2C_CHK      = 18,
++			MBUS_I2C_MEM      = 19;
+ 
+ 				
++assign i2c_wr_lines = mstate == MBUS_I2C_WR;
++assign i2c_mem_done = mstate == MBUS_I2C_MEM && MEM_REQ == MEM_ACK;
++assign i2c_rdata = i2c_addr[0] ? MEM_DATA[7:0] : MEM_DATA[15:8];
++
++md_i2c_eeprom eeprom (
++	.clk(MCLK), .reset(reset),
++	.wr(i2c_wr_lines), .scl_in(MBUS_DO[9]), .sda_in(MBUS_DO[8]), .sda(i2c_sda),
++	.mem_rd(i2c_mem_rd), .mem_wr(i2c_mem_wr), .mem_addr(i2c_addr), .mem_wdata(i2c_wdata),
++	.mem_done(i2c_mem_done), .mem_rdata(i2c_rdata)
++);
++
+ always @(posedge MCLK) begin
+ 	reg [15:0] data;
+ 	reg  [3:0] pier_count;
+@@ -853,6 +867,7 @@
+ 		VDP_SEL <= 0;
+ 		IO_SEL <= 0;
+ 		SVP_SEL <= 0; 
++		jcart_th <= 1;
+ 		ZBUS_SEL <= 0;
+ 		BANK_ROM <= 0;
+ 		BANK_SRAM <= 0;
+@@ -870,7 +885,6 @@
+ 		if (M68K_AS_N) M68K_MBUS_DTACK_N <= 1;
+ 		if (~Z80_IO)   Z80_MBUS_DTACK_N  <= 1;
+ 		if (~VBUS_SEL) VDP_MBUS_DTACK_N  <= 1;
+-		if (~SS_EN)    ss_zctl <= 2'b00;
+ 
+ 		case(mstate)
+ 		MBUS_IDLE:
+@@ -905,8 +919,7 @@
+ 					else if (M68K_RNW && M68K_A[23:20] < 'hA && M68K_A < ROMSZ && !(BANK_SRAM && M68K_A[23:21] == 1) &&
+ 					         !PIER_QUIRK && !EEPROM_QUIRK && !SRAM_QUIRK && !SRAM00_QUIRK && !SVP_QUIRK) begin
+ 						MEM_REQ <= ~MEM_ACK;
+-						MEM_ADDR <= (SS_EN && M68K_A[23:2] == 22'h1F) ? {8'b0_1000_010, 15'h1F, M68K_A[1]} :	// level 7 vector from the window
+-						            BANK_ROM ? {BANK_REG[M68K_A[21:19]], M68K_A[18:1]} : M68K_A;
++						MEM_ADDR <= BANK_ROM ? {BANK_REG[M68K_A[21:19]], M68K_A[18:1]} : M68K_A;
+ 						MEM_WE <= 0;
+ 						mstate <= MBUS_ROM_READ;
+ 					end
+@@ -993,23 +1006,6 @@
+ 					else if (SCHAN_QUIRK && ~MBUS_RNW && (MBUS_A < 'h400000)) begin
+ 						mstate <= MBUS_ROM_WRITE;
+ 					end
+-					else if (SS_SEL && !MBUS_A[17]) begin
+-						// 400000-41FFFF save state window (SDRAM)
+-						MEM_REQ <= ~MEM_ACK;
+-						MEM_ADDR <= {8'b0_1000_010, MBUS_A[16:1]};
+-						MEM_WE <= ~MBUS_RNW;
+-						MBUS_UDS_N <= M68K_UDS_N;
+-						MBUS_LDS_N <= M68K_LDS_N;
+-						mstate <= MBUS_SRAM_READ;
+-					end
+-					else if (SS_SEL) begin
+-						// 420000-43FFFF save state registers
+-						if (~MBUS_RNW) begin
+-							if (MBUS_A[10:5] == 0) ss_dir[MBUS_A[4:1]*16 +: 16] <= MBUS_DO;
+-							if (MBUS_A[10:1] == 10'h10) ss_zctl <= MBUS_DO[1:0];
+-						end else
+-							mstate <= MBUS_SS_READ;
+-					end
+ 					else if (MBUS_A < ROMSZ) begin
+ 						if (SVP_QUIRK && msrc == MSRC_VDP) MBUS_A <= MBUS_A - 1'd1;
+ 						MEM_WE <= 0;
+@@ -1021,7 +1017,25 @@
+ 						JCART_SEL <= 1;
+ 						mstate <= MBUS_JCRT_READ;
+ 					end
+-					else if(MBUS_A[23:21] == 1 && ~&MBUS_A[20:19] && ~NORAM_QUIRK) begin
++					else if ({MBUS_A,1'b0} == 'h3FFFFE || {MBUS_A,1'b0} == 'h38FFFE) begin
++						// J-Cart pad ports. With nothing plugged in the lines float high;
++						// reading 0 would look like two more pads with every button held.
++						if (~MBUS_RNW) jcart_th <= MBUS_DO[0];
++						data <= JCART_PADS ? {jcart_pad(JOY_4, jcart_th), jcart_pad(JOY_3, jcart_th)}
++						                     & 16'h3F7F : 16'h3F7F;
++						mstate <= MBUS_FINISH;
++					end
++					else if (I2C_CART && MBUS_A[23:19] == 5'b00110) begin
++						// 300000-37FFFF: the two lines of the serial memory
++						data <= 0;
++						if (msrc == MSRC_M68K && ~MBUS_RNW && ~M68K_UDS_N)
++							mstate <= MBUS_I2C_WR;
++					end
++					else if (I2C_CART && MBUS_A[23:19] == 5'b00111) begin
++						// 380000-3FFFFF: its data line
++						data <= {8'h00, i2c_sda, 7'h00};
++					end
++					else if(MBUS_A[23:21] == 1 && ~&MBUS_A[20:19] && ~NORAM_QUIRK && ~I2C_CART) begin
+ 						// 200000-37FFFF
+ 						// SRAM_SEL <= 1;
+ 						MEM_REQ <= ~MEM_ACK;
+@@ -1038,7 +1052,7 @@
+ 				end
+ 
+ 				//ZBUS: A00000-A07FFF (A08000-A0FFFF)
+-				else if(MBUS_A[23:16] == 'hA0) mstate <= (!Z80_BUSRQ_N || SS_EN) ? MBUS_ZBUS_PRE : MBUS_FINISH;
++				else if(MBUS_A[23:16] == 'hA0) mstate <= !Z80_BUSRQ_N ? MBUS_ZBUS_PRE : MBUS_FINISH;
+ 
+ 				//I/O: A10000-A1001F (+mirrors)
+ 				else if(MBUS_A[23:5] == {16'hA100, 3'b000}) begin
+@@ -1239,6 +1253,24 @@
+ 				data <= JCART_DO & 16'h3F7F;
+ 				mstate <= MBUS_FINISH;
+ 			end
++
++		MBUS_I2C_WR:		// the serial memory takes the new lines
++			mstate <= MBUS_I2C_CHK;
++
++		MBUS_I2C_CHK:		// does it want a byte fetched or stored?
++			if (i2c_mem_rd | i2c_mem_wr) begin
++				// its 2 KB are the start of the save RAM, byte for byte
++				MEM_REQ <= ~MEM_ACK;
++				MEM_ADDR <= {8'b0_1000_001, 6'd0, i2c_addr[10:1]};
++				MEM_WE <= i2c_mem_wr;
++				MBUS_UDS_N <= i2c_addr[0];
++				MBUS_LDS_N <= ~i2c_addr[0];
++				mstate <= MBUS_I2C_MEM;
++			end
++			else mstate <= MBUS_FINISH;
++
++		MBUS_I2C_MEM:
++			if (MEM_REQ == MEM_ACK) mstate <= MBUS_FINISH;
+ 
+ 		MBUS_SVP_READ:
+ 			if(~SVP_DTACK_N) begin
+@@ -1256,15 +1288,6 @@
+ 				end
+ 			end
+ 
+-		MBUS_SS_READ:
+-			begin
+-				data <= MBUS_A[10]    ? {8'h00, ym_q} :
+-				        MBUS_A[7:6] != 0 ? {8'h00, VDP_DBG} :
+-				        MBUS_A[5]     ? ss_status :
+-				                        ss_zreg[MBUS_A[4:1]*16 +: 16];
+-				mstate <= MBUS_FINISH;
+-			end
+-
+ 		MBUS_FINISH:
+ 			begin
+ 				case(msrc)
+@@ -1358,13 +1381,13 @@
+ (
+ 	.RESET_n(T80_RESET_N),
+ 	.CLK(CLK_Z80),
+-	.CEN(Z80_CLKENn & ~ss_zfrozen),			// 1-CLK_Z80 or 2-MCLK wide
++	.CEN(Z80_CLKENn),			// 1-CLK_Z80 or 2-MCLK wide
+ 	.WAIT_n(~Z80_MBUS_DTACK_N | ~Z80_ZBUS_DTACK_N | ~Z80_IO),
+ 	.INT_n(~Z80_VINT),
+ 	.NMI_n('1),
+-	.BUSRQ_n(Z80_BUSRQ_N | (SS_ZFREEZE & ~ss_zfrozen)),	// a granted bus may stop mid-instruction
++	.BUSRQ_n(Z80_BUSRQ_N),
+ 	.BUSAK_n(Z80_BUSAK_N),
+-	.HALT_n(Z80_HALT_N),
++	.HALT_n(),
+ 	.MREQ_n(Z80_MREQ_N),
+ 	.RD_n(Z80_RD_N),
+ 	.WR_n(Z80_WR_N),
+@@ -1372,10 +1395,10 @@
+ 	.A(Z80_A),
+ 	.DI((~Z80_MBUS_DTACK_N) ? Z80_MBUS_D : Z80_ZBUS_D),
+ 	.DO(Z80_DO),
+-	.REG(Z80_REG),
+-	.DIRSet(ss_zctl[1]),
+-	.DIR(ss_dir[211:0]),
+-	.InstStart(z80_inst_start)
++	.REG(),
++	.DIRSet(1'b0),
++	.DIR(212'd0),
++	.InstStart()
+ );
+ 
+ `else
+@@ -1405,19 +1428,12 @@
+ `endif
+ 
+ reg z80_reset_n, z80_busrq_n;
+-reg T80_RESET_N;
+ always @(posedge CLK_Z80) begin			// crossing from MCLK to CLK_Z80
+ 	Z80_RESET_N <= z80_reset_n;
+ 	Z80_BUSRQ_N <= z80_busrq_n;
+-	T80_RESET_N <= z80_reset_n & ~ss_zctl[0];
++	T80_RESET_N <= z80_reset_n;
+ end
+ 
+-wire z80_inst_start;
+-always @(posedge MCLK) begin
+-	if (reset | ~SS_ZFREEZE) ss_zfrozen <= 0;
+-	else if (z80_inst_start | ~T80_RESET_N) ss_zfrozen <= 1;
+-end
+-
+ wire        CTRL_F  = (MBUS_A[11:8] == 1) ? Z80_BUSAK_N : (MBUS_A[11:8] == 2) ? z80_reset_n : NO_DATA[8];
+ wire [15:0] CTRL_DO = {NO_DATA[15:9], CTRL_F, NO_DATA[7:0]};
+ reg         CTRL_SEL;
+@@ -1449,16 +1465,14 @@
+ wire [7:0] ZBUS_DI = ZRAM_SEL ? ZRAM_DO : (FM_SEL ? (ZBUS_NO_BUSY ? {1'b0, FM_DO[6:0]} : FM_DO) : 8'hFF);
+ 
+ reg  [7:0] MBUS_ZBUS_D;
+-reg  [7:0] Z80_ZBUS_D;
+ 
+ reg        MBUS_ZBUS_DTACK_N;
+-reg        Z80_ZBUS_DTACK_N;
+ 
+ reg        Z80_BR_N;
+ reg        Z80_BGACK_N;
+ 
+ wire       Z80_ZBUS_SEL = Z80_ZBUS & Z80_IO;
+-wire       ZBUS_FREE = (~Z80_BUSRQ_N & Z80_RESET_N) | SS_EN;
++wire       ZBUS_FREE = ~Z80_BUSRQ_N & Z80_RESET_N;
+ 
+ wire       Z80_MBUS_SEL = Z80_IO & ~Z80_ZBUS;
+ 
+@@ -1578,20 +1592,6 @@
+ 	else if (BANK_SEL & ZBUS_WE) BAR <= {ZBUS_DO[0], BAR[23:16]};
+ end
+ 
+-assign ss_status = {ss_zfrozen, Z80_HALT_N, z80_busrq_n, z80_reset_n, 3'b000, BAR};
+-
+-`ifdef SS_TRACE
+-reg [21:0] ss_trace_cnt;
+-always @(posedge MCLK) begin
+-	ss_trace_cnt <= ss_trace_cnt + 1'd1;
+-	if (ss_trace_cnt == 0)
+-		$display("z80 pc %04x sp %04x de %04x iff %b im %b rst %b t80rst %b busrq %b busak %b frz %b vint %b ss %b%b%b",
+-			Z80_REG[79:64], Z80_REG[63:48], Z80_REG[111:96], Z80_REG[211:210], Z80_REG[209:208],
+-			Z80_RESET_N, T80_RESET_N, Z80_BUSRQ_N, Z80_BUSAK_N, ss_zfrozen, Z80_VINT, SS_EN, SS_NMI, SS_ZFREEZE);
+-end
+-`endif
+-
+-
+ //--------------------------------------------------------------
+ // YM2612
+ //--------------------------------------------------------------
+@@ -1600,35 +1600,8 @@
+ wire        FM_SEL = ZBUS_A[14:13] == 2'b10;
+ wire  [7:0] FM_DO;
+ 
+-// YM2612 registers are write-only: keep a copy of every write for save states. Cleared
+-// while the chip is in reset; pan bits (B4-B6 [7:6]) reset to 1, so they are stored inverted.
+-reg  [7:0] ym_shadow [0:511];
+-reg  [7:0] ym_areg0, ym_areg1;
+-reg  [8:0] ym_clr;
+-wire [7:0] ym_wreg = ZBUS_A[1] ? ym_areg1 : ym_areg0;
+-function [7:0] ym_pan_inv(input [7:0] r);
+-	ym_pan_inv = (r[7:2] == 6'b101101 && r[1:0] != 2'b11) ? 8'hC0 : 8'h00;
+-endfunction
+-always @(posedge MCLK) begin
+-	if (~Z80_RESET_N) begin
+-		ym_shadow[ym_clr] <= 8'h00;
+-		ym_clr <= ym_clr + 1'd1;
+-	end else if (FM_SEL & ZBUS_WE) begin
+-		if (~ZBUS_A[0]) begin
+-			if (ZBUS_A[1]) ym_areg1 <= ZBUS_DO;
+-			else           ym_areg0 <= ZBUS_DO;
+-		end else
+-			ym_shadow[{ZBUS_A[1], ym_wreg}] <= ZBUS_DO ^ ym_pan_inv(ym_wreg);
+-	end
+-	ym_q <= ym_shadow[MBUS_A[9:1]] ^ ym_pan_inv(MBUS_A[8:1]);
+-end
+ wire signed [15:0] FM_right;
+ wire signed [15:0] FM_left;
+-wire signed [15:0] FM_LPF_right;
+-wire signed [15:0] FM_LPF_left;
+-wire signed [15:0] PRE_LPF_L;
+-wire signed [15:0] PRE_LPF_R;
+-
+ `ifndef NO_SOUND
+ jt12 fm
+ (
+@@ -1659,60 +1632,29 @@
+ wire signed [15:0] fm_adjust_l = (FM_left  << 4) + (FM_left  << 2) + (FM_left  << 1) + (FM_left  >>> 2);
+ wire signed [15:0] fm_adjust_r = (FM_right << 4) + (FM_right << 2) + (FM_right << 1) + (FM_right >>> 2);
+ 
+-`ifndef NO_SOUND
+-genesis_fm_lpf fm_lpf_l
+-(
+-	.clk(MCLK),
+-	.reset(reset),
+-	.in(fm_adjust_l),
+-	.out(FM_LPF_left)
+-);
+-
+-genesis_fm_lpf fm_lpf_r
+-(
+-	.clk(MCLK),
+-	.reset(reset),
+-	.in(fm_adjust_r),
+-	.out(FM_LPF_right)
+-);
+-`endif
+-
+-wire signed [15:0] fm_select_l = ((LPF_MODE == 2'b01) ? FM_LPF_left : fm_adjust_l);
+-wire signed [15:0] fm_select_r = ((LPF_MODE == 2'b01) ? FM_LPF_right : fm_adjust_r);
+-
+ wire signed [10:0] psg_adjust = PSG_SND - (PSG_SND >>> 5);
+ 
++// one register between the FM sum and the mixer: without it that path has little
++// to spare in a 54 MHz period
++reg signed [15:0] fm_mix_l, fm_mix_r;
++always @(posedge MCLK) begin
++	fm_mix_l <= fm_adjust_l;
++	fm_mix_r <= fm_adjust_r;
++end
++
+ `ifndef NO_SOUND
+-jt12_genmix genmix
++jt12_genmix_small genmix
+ (
+ 	.rst(reset),
+ 	.clk(MCLK),
+-	.fm_left(fm_select_l),
+-	.fm_right(fm_select_r),
++	.fm_left(fm_mix_l),
++	.fm_right(fm_mix_r),
+ 	.psg_snd(psg_adjust),
+ 	.fm_en(ENABLE_FM),
+ 	.psg_en(ENABLE_PSG),
+-	.snd_left(PRE_LPF_L),
+-	.snd_right(PRE_LPF_R)
++	.snd_left(DAC_LDATA),
++	.snd_right(DAC_RDATA)
+ );
+-
+-genesis_lpf lpf_right
+-(
+-	.clk(MCLK),
+-	.reset(reset),
+-	.lpf_mode(LPF_MODE[1:0]),
+-	.in(PRE_LPF_R),
+-	.out(DAC_RDATA)
+-);
+-
+-genesis_lpf lpf_left
+-(
+-	.clk(MCLK),
+-	.reset(reset),
+-	.lpf_mode(LPF_MODE[1:0]),
+-	.in(PRE_LPF_L),
+-	.out(DAC_LDATA)
+-);
+ `else
+ assign DAC_LDATA = 16'd0;
+ assign DAC_RDATA = 16'd0;

@@ -1,0 +1,15 @@
+# fetched or generated: see README.md "Build". sim/out and sim/final also hold
+# pictures made from the user's own games, which must not be published.
+upstream/
+third_party/
+work/
+gen/
+impl/
+tmp/
+sim/out/
+# written by sim/vl/gamekeys.py
+sim/keys/games/
+sim/final/
+testroms/out/
+out/reports/build.log
+__pycache__/

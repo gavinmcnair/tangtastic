@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Arcade core (Galaxian, Frogger): menu shown by the FPGA Companion -->
+<config name="Arcade" version="0">
+  <actions>
+    <action name="init">
+      <load file="arcade.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="arcade.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="Arcade">
+    <fileselector label="Game" ext="arc" index="0" action="hide"/>
+    <menu label="Picture">
+      <list label="Screen:" id="S" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x600" value="1"/>
+      </list>
+      <list label="Size:" id="P" default="0">
+        <listentry label="Sharp" value="0"/>
+        <listentry label="Full height" value="1"/>
+      </list>
+      <list label="Monitor:" id="O" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Upside down" value="1"/>
+        <listentry label="On its side" value="2"/>
+      </list>
+    </menu>
+    <menu label="Game settings">
+      <list label="Galaxian ships:" id="L" default="1">
+        <listentry label="2" value="0"/>
+        <listentry label="3" value="1"/>
+      </list>
+      <list label="Extra ship:" id="B" default="0">
+        <listentry label="7000" value="0"/>
+        <listentry label="10000" value="1"/>
+        <listentry label="12000" value="2"/>
+        <listentry label="20000" value="3"/>
+      </list>
+      <list label="Galaxian coins:" id="C" default="0">
+        <listentry label="1 per game" value="0"/>
+        <listentry label="2 per game" value="1"/>
+        <listentry label="2 games" value="2"/>
+        <listentry label="Free play" value="3"/>
+      </list>
+      <list label="Frogger lives:" id="F" default="0">
+        <listentry label="3" value="0"/>
+        <listentry label="5" value="1"/>
+        <listentry label="7" value="2"/>
+      </list>
+    </menu>
+    <list label="Volume:" id="A" default="3">
+      <listentry label="Mute" value="0"/>
+      <listentry label="25%" value="1"/>
+      <listentry label="50%" value="2"/>
+      <listentry label="100%" value="3"/>
+    </list>
+    <button label="Save settings" action="save"/>
+    <button label="Reset" action="reset_hide"/>
+  </menu>
+</config>

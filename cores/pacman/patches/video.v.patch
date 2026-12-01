@@ -1,0 +1,150 @@
+--- a/video.v	2026-11-27 23:30:24
++++ b/video.v	2026-11-27 23:30:24
+@@ -11,6 +11,18 @@
+ ) (
+ 	input clk, resetn,
+ 
++    // arcade port (see patches/video.v.patch): the picture logic steps on the
++    // clock enable ce (one x step every second clock) and its ROMs are outside
++    input ce,
++    output [11:0] rom_sprite_addr,
++    input  [7:0]  rom_sprite_data,
++    output [11:0] rom_tile_addr,
++    input  [7:0]  rom_tile_data,
++    output [7:0]  rom_cmap_addr,
++    input  [3:0]  rom_cmap_data,
++    output [4:0]  rom_pal_addr,
++    input  [7:0]  rom_pal_data,
++
+     // CPU interface
+     input mem_en,
+     input mem_spr_en,
+@@ -95,7 +107,7 @@
+     // data and color rom access has one clock delay each, thus x-2
+     wire [`XBITS-1:0] xs = x - `XBITS'd2;
+ 
+-    always @(posedge clk) begin
++    always @(posedge clk) if (ce) begin
+         // sprite palette is delayed by one pixel as the palette is not
+         // needed during the data read phase but one cycle later for the
+         // color mapping
+@@ -153,7 +165,7 @@
+   
+     // latch ram output on last two pixels of previous cell
+     reg [7:0] tile_index;
+- 	always @(posedge clk) begin
++ 	always @(posedge clk) if (ce) begin
+         // tile_index is latched in last pixel of previous tile, so
+         // it's valid over all pixels of current tile
+         if(xd[3:0] == 4'd15) tile_index <= ram_dout;
+@@ -168,9 +180,9 @@
+         // port a: CPU interface (RW)
+ 		.clka(clk),
+ 		.reseta(!resetn),
+-        .cea(mem_en),
++        .cea(1'b1),
+         .ocea(1'b1),
+-        .wrea(!mem_wr_n),
++        .wrea(mem_en && !mem_wr_n),
+         .ada(mem_addr),
+         .dina(mem_din),
+         .douta(mem_dout),
+@@ -178,7 +190,7 @@
+         // port B: video interface (read only)
+ 		.clkb(clk),
+ 		.resetb(!resetn),
+-        .ceb(1'b1),
++        .ceb(ce),
+         .oceb(1'b1),
+         .wreb(1'b0),      // never write
+         .dinb(8'h00),
+@@ -189,40 +201,22 @@
+     // rom pacman.5f contains the graphics data for the 
+     // 16x16 sprites. For each pixel two bits are
+     // stored.
+-	pacman_5f pacman_5f_inst (
+-		.clk(clk),
+-		.reset(!resetn),
+-        .oce(1'b1),
+-        .ce(1'b1),
+-        .ad( sprite_addr ),
+-        .dout({sprite_pixel_hi, sprite_pixel_lo})
+-    );
++	assign rom_sprite_addr = sprite_addr;
++	assign {sprite_pixel_hi, sprite_pixel_lo} = rom_sprite_data;
+ 
+     // rom pacman.5e contains the graphics data for the
+     // 256 8x8 background tiles. For each pixel two bits are
+     // stored which are then used to address the tile color
+     // map which returns a color index
+-	pacman_5e pacman_5e_inst (
+-		.clk(clk),
+-		.reset(!resetn),
+-        .oce(1'b1),
+-        .ce(1'b1),
+-        .ad( tile_addr ),
+-        .dout({tile_pixel_hi, tile_pixel_lo})
+-    );
++	assign rom_tile_addr = tile_addr;
++	assign {tile_pixel_hi, tile_pixel_lo} = rom_tile_data;
+ 
+     // prom 82s126.4a contains the tile color map
+     // The pixels of each tile can have one of four colors and
+     // each tile has a palette_index. The tile color map contains
+     // 64 palette entries with four colors each.
+-	prom_82s126_4a prom_82s126_4a_inst (
+-		.clk(clk),
+-		.reset(!resetn),
+-        .oce(1'b1),
+-        .ce(1'b1),
+-        .ad( { palette, pixel } ),
+-        .dout(color)
+-    );
++	assign rom_cmap_addr = { palette, pixel };
++	assign color = rom_cmap_data;
+ 
+     // Calculate x position of current screen pixel relative to sprite x position
+     // These are offset by two to give one cycle to latch the data and
+@@ -242,7 +236,7 @@
+     // latch pixel data of current pixel of each sprite if this pixel is within the
+     // horizontal position of the sprite. Otherwise latch 0
+     reg [3:0] p0, p1, p2, p3, p4, p5, p6, p7;
+-	always @(posedge clk) begin
++	always @(posedge clk) if (ce) begin
+         p0 <= (sx0 < 16)?sprite_linebuffer[  7'd0 + sx0]:4'h0; // sprite 0 = line buffer 0..15
+         p1 <= (sx1 < 16)?sprite_linebuffer[ 7'd16 + sx1]:4'h0;
+         p2 <= (sx2 < 16)?sprite_linebuffer[ 7'd32 + sx2]:4'h0;
+@@ -257,29 +251,19 @@
+     wire [3:0] final_color = p0?p0: p1?p1: p2?p2: p3?p3: p4?p4: p5?p5: p6?p6: p7?p7: color;
+ 
+     // prom 82s123.7f contains the color table
+-	prom_82s123_7f prom_82s123_7f_inst (
+-		.clk(clk),
+-		.reset(!resetn),
+-        .oce(1'b1),
+-        .ce(1'b1),
+-`ifdef DEBUG
+-        .ad( { 1'b0, (x < XSTART+448+16-1)?final_color:sprite_linebuffer[x-(XSTART+448+16-1)] } ),
+-`else
+-        .ad( { 1'b0, final_color } ),
+-`endif
+-        .dout(bgr233)
+-    );
++	assign rom_pal_addr = { 1'b0, final_color };
++	assign bgr233 = rom_pal_data;
+ 
+ `ifdef DEBUG
+     integer i;
+ `endif
+ 
+-	always @(posedge clk) begin
++	always @(posedge clk) if (ce) begin
+ 		if (!resetn) begin
+ 		end else begin
+             vbi <= 1'b0;
+ 
+-            if (x == 0 && y == 576)
++            if (x == 0 && y == 577)
+                 vbi <= 1'b1;  // trigger vertical blank interrupt
+ 
+             // default background dark blue

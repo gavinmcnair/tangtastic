@@ -1,0 +1,25 @@
+--- a/src/mistle/zxspectrum.xml
++++ b/src/mistle/zxspectrum.xml
+@@ -43,10 +43,22 @@
+       <listentry label="Off" value="0"/>
+       <listentry label="On" value="1"/>
+     </list> 
++    <list label="Loading:" id="L" default="1">
++      <listentry label="Fast" value="1"/>
++      <listentry label="Slow" value="0"/>
++    </list>
+     <list label="Joystick:" id="J" default="0">
+       <listentry label="Interface II" value="0"/>
+       <listentry label="Kempston" value="1"/>
+     </list> 
++    <list label="Sound:" id="S" default="0">
++      <listentry label="Original" value="0"/>
++      <listentry label="Clean" value="1"/>
++      <listentry label="Wide" value="2"/>
++      <listentry label="Hollow" value="3"/>
++      <listentry label="Echo" value="4"/>
++      <listentry label="Bass" value="5"/>
++    </list>
+     <button label="Save settings" action="save"/>
+     <button label="Reset" action="reset_hide"/>
+   </menu>    

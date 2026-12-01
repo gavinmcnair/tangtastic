@@ -1,0 +1,26 @@
+--- a/src/companion/ql_sd_rom_loader.sv
++++ b/rtl/ql_sd_rom_loader.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_sd_rom_loader(
+     input  wire        clk,
+     input  wire        reset,
+@@ -229,7 +230,8 @@
+                         // image_mounted is a one-cycle event, not a mounted
+                         // level. Stay loaded until the Companion emits a new
+                         // event after the user selects another ROM.
+-                        if (image_mounted) begin
++                        // a mount that arrived during the load counts too
++                        if (image_mounted || mount_pending) begin
+                             mount_pending <= 1'b0;
+                             loaded <= 1'b0;
+                             state <= ST_VALIDATE;
+@@ -241,7 +243,7 @@
+                         sd_read_start <= 1'b0;
+                         loading <= 1'b0;
+                         loaded <= 1'b0;
+-                        if (image_mounted) begin
++                        if (image_mounted || mount_pending) begin
+                             mount_pending <= 1'b0;
+                             failed <= 1'b0;
+                             state <= ST_VALIDATE;

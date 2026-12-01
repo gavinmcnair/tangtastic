@@ -1,0 +1,206 @@
+--- a/src/memory.v
++++ b/memory.v
+@@ -38,7 +38,23 @@
+ 
+ 	//`default_nettype none
+ 	
+-    assign O_sdram_clk = clk_108m;
++    // msx port: the chip's clock is clk_108m inverted (D0 goes out while the clock is
++    // high, D1 while it is low): the chip samples half a cycle after the edge that
++    // launches command, address and data, which leave through the same kind of cell.
++    ODDR sdram_clk_oddr (
++        .Q0  (O_sdram_clk),
++        .Q1  (),
++        .D0  (1'b0),
++        .D1  (1'b1),
++        .TX  (1'b0),
++        .CLK (clk_108m)
++    );
++    // one output and one enable register per data pin (kept apart, so that each sits in
++    // its I/O cell); dq_oen = 1 means not driving. dq_in: the only read sample.
++    reg [31:0] dq_out /* synthesis syn_preserve = 1 */;
++    reg [31:0] dq_oen /* synthesis syn_preserve = 1 */;
++    reg [31:0] dq_in  /* synthesis syn_preserve = 1 */;
++    always @ (posedge clk_108m) dq_in <= IO_sdram_dq;
+     assign O_sdram_cke = 1;
+     assign O_sdram_cs_n = SdrCmd[3];
+     assign O_sdram_ras_n = SdrCmd[2];
+@@ -53,7 +69,12 @@
+     assign O_sdram_ba[0] = SdrBa[0];
+ 
+     assign O_sdram_addr = SdrAdr;
+-    assign IO_sdram_dq = SdrDat;
++    genvar dqi;
++    generate
++        for (dqi = 0; dqi < 32; dqi = dqi + 1) begin : dq_pad
++            assign IO_sdram_dq[dqi] = dq_oen[dqi] ? 1'bz : dq_out[dqi];
++        end
++    endgenerate
+ 
+ 
+ `ifndef SDRAM_32
+@@ -144,7 +165,6 @@
+     reg  SdrHUdq;
+     reg  SdrHLdq;
+     reg  [10:0] SdrAdr = 0;
+-    reg  [31:0] SdrDat;
+     reg  [1:0] SdrSize = 2'b11;
+ 
+     localparam [3:0] SdrCmd_de = 4'b1111;            //-- deselect
+@@ -273,21 +293,23 @@
+                         SdrCmd <= SdrCmd_wr;            //-- "101"(cpu write) / "111"(vdp write)
+                     end
+                 end
++                else begin
++                    SdrCmd <= SdrCmd_xx;                 // msx port: was "keep" (the NOP of 001)
++                end
+             3'b011:
+                 SdrCmd <= SdrCmd_xx;
+-            default: ;
+-                //null;
++            default:
++                SdrCmd <= SdrCmd_xx;                     // msx port: was "keep" (the NOP of 011)
+         endcase
+     end
+ 
+     always @ ( posedge clk_108m ) begin
++        // msx port: masked unless the column cycle of an access says otherwise (was: kept)
++        SdrUdq <= 1;
++        SdrLdq <= 1;
++        SdrHUdq <= 1;
++        SdrHLdq <= 1;
+         case (ff_sdr_seq)
+-            3'b000: begin
+-                SdrUdq <= 1;
+-                SdrLdq <= 1;
+-                SdrHUdq <= 1;
+-                SdrHLdq <= 1;
+-            end
+             3'b010: begin
+                 if( SdrSta[2] == 1 ) begin
+                     if( SdrSta[0] == 0 ) begin
+@@ -333,19 +355,12 @@
+                     end
+                 end
+             end
+-            3'b011: begin
+-                SdrUdq <= 1;
+-                SdrLdq <= 1;
+-                SdrHUdq <= 1;
+-                SdrHLdq <= 1;
+-            end
+             default: ; //null;
+         endcase
+     end
+ 
+     always @ ( posedge clk_108m ) begin
+-        case (ff_sdr_seq)
+-            3'b000: begin
++        if( ff_sdr_seq == 3'b000 ) begin             // msx port: was a case with hold
+                 if( SdrSta[2] == 0 ) begin                                       //-- set [command mode]
+                     //--           WBL=single TM=off CL=2 WT=0(seq) BL=1
+                     SdrAdr <= { 3'b010, 1'b0, 3'b010, 1'b0, 3'b000 };
+@@ -371,7 +386,7 @@
+                     end
+                 end
+             end
+-            3'b010: begin                                                                             //-- set [column address]
++        else begin                                                                                    //-- set [column address]
+                 SdrAdr[10:8] <= 3'b100;                                                            //-- A10=1 => enable auto precharge
+                 //-- when A10=1, SdrBa is ignored and all banks are selected
+                 //-- be careful not to assign SdrBa during auto precharge, otherwise it will cause instability
+@@ -391,32 +406,18 @@
+                 else begin
+                     SdrAdr[7:0] <= { 3'b000, vram_addr[15:11] };
+                 end
+-            end
+-            default: ; //null;
+-        endcase
+-    end
+-
+-    always @ ( posedge clk_108m ) begin
+-        if( ff_sdr_seq == 3'b010 ) begin
+-            if( SdrSta[2] == 1 ) begin
+-                if( SdrSta[0] == 0 ) begin
+-                    SdrDat <= 32'bzzzz_zzzz_zzzz_zzzz_zzzz_zzzz_zzzz_zzzz;
+-                end
+-                else begin
+-                    /*if( RstSeq[4:3] != 2'b11 ) begin
+-                        SdrDat <= 32'hffff_ffff;
+-                    end
+-                    else*/ if( video_dlclk == 0 ) begin
+-                        SdrDat <= { mapper_din, mapper_din, mapper_din, mapper_din };                //-- "101"(cpu write)
+-                    end
+-                    else begin
+-                        SdrDat <= { vram_din, vram_din, vram_din, vram_din };          //-- "111"(vdp write)
+-                    end
+-                end
+-            end
++        end
++    end
++
++    // msx port: data and output enable registers (upstream: one tristate register, SdrDat).
++    // The pins are driven only in the cycle of the write command, as before.
++    always @ ( posedge clk_108m ) begin
++        dq_oen <= { 32{ ~( ff_sdr_seq == 3'b010 && SdrSta[2] == 1 && SdrSta[0] == 1 ) } };
++        if( video_dlclk == 0 ) begin
++            dq_out <= { mapper_din, mapper_din, mapper_din, mapper_din };   //-- "101"(cpu write)
+         end
+         else begin
+-            SdrDat <= 32'bzzzz_zzzz_zzzz_zzzz_zzzz_zzzz_zzzz_zzzz;
++            dq_out <= { vram_din, vram_din, vram_din, vram_din };           //-- "111"(vdp write)
+         end
+     end
+ 
+@@ -450,25 +451,31 @@
+ //        end
+ //    end
+ 
+-    always @ ( posedge clk_108m ) begin
+-        if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin
++    // msx port: both read latches take dq_in, the registered sample of the pads, once, at
++    // the end of ff_sdr_seq 6. dq_in then holds what the pads showed at the end of
++    // ff_sdr_seq 5: the second clk_108m edge after the one that follows the chip's READ
++    // edge (sim/sdram_timing.sh, msx.sdc). Upstream sampled the pads through fabric logic
++    // at the end of 5 and again at the end of 6, the second time after the chip had stopped
++    // driving; the CPU and the VDP get their value at the same edge as before.
++    always @ ( posedge clk_108m ) begin
++        if( ff_sdr_seq_6 == 1 ) begin
+             if( SdrSta_4 == 1 ) begin                        //-- read cpu
+ `ifndef SDRAM_32
+                 if( sdram_addr[0] == 0 ) begin
+-                    RamDbi <= SdrDat[7:0];
++                    RamDbi <= dq_in[7:0];
+                 end
+                 else begin
+-                    RamDbi <= SdrDat[15:8];
++                    RamDbi <= dq_in[15:8];
+                 end
+ `else
+                 if( sdram_addr[1:0] == 2'b00 )
+-                    RamDbi <= SdrDat[7:0];
++                    RamDbi <= dq_in[7:0];
+                 else if( sdram_addr[1:0] == 2'b01 )
+-                    RamDbi <= SdrDat[15:8];
++                    RamDbi <= dq_in[15:8];
+                 else if( sdram_addr[1:0] == 2'b10 )
+-                    RamDbi <= SdrDat[23:16];
++                    RamDbi <= dq_in[23:16];
+                 else
+-                    RamDbi <= SdrDat[31:24];
++                    RamDbi <= dq_in[31:24];
+ `endif
+             end
+         end
+@@ -477,9 +484,9 @@
+ 
+     //-- Data read latch for VDP
+     always @ ( posedge clk_108m ) begin
+-            if( ff_sdr_seq_5 == 1 || ff_sdr_seq_6 == 1 ) begin
++            if( ff_sdr_seq_6 == 1 ) begin
+                 if( SdrSta == 3'b110 ) begin                        //-- read vdp
+-                    vram_dout <= { SdrDat[15:8], SdrDat[7:0] };
++                    vram_dout <= { dq_in[15:8], dq_in[7:0] };
+                 end
+             end
+     end

@@ -1,0 +1,73 @@
+diff --git a/src/pio_usb_host.c b/src/pio_usb_host.c
+index 7790622..eefdeb5 100644
+--- a/src/pio_usb_host.c
++++ b/src/pio_usb_host.c
+@@ -12,6 +12,7 @@
+ #include <string.h>
+ 
+ #include "hardware/sync.h"
++#include "hardware/timer.h"
+ #include "hardware/pio.h"
+ #include "hardware/gpio.h"
+ 
+@@ -269,11 +270,27 @@ static int usb_setup_transaction(pio_port_t *pp, endpoint_t *ep);
+ static int usb_in_transaction(pio_port_t *pp, endpoint_t *ep);
+ static int usb_out_transaction(pio_port_t *pp, endpoint_t *ep);
+ 
++// FPGA-Companion: optional burst mode for bulk OUT endpoints. By default
++// each pending endpoint gets one transaction per 1 ms frame, which caps a
++// bulk OUT transfer at 64 bytes/ms. With pio_usb_out_burst > 1 up to that
++// many transactions are attempted per frame, as long as they start within
++// PIO_USB_BURST_WINDOW_US of the frame start so the next SOF is not
++// delayed. The burst stops for that frame at the first transaction that is
++// not ACKed, so a busy device is never retried harder than before.
++// The application raises it only while loading an FPGA core.
++#define PIO_USB_BURST_WINDOW_US 750
++volatile uint8_t pio_usb_out_burst = 1;
++// bulk OUT results: [0] ACK, [1] NAK, [2] anything else, [3] frames
++// in which at least one bulk OUT transaction was attempted
++volatile uint32_t pio_usb_out_stats[4];
++
+ void __not_in_flash_func(pio_usb_host_frame)(void) {
+   if (!timer_active) {
+     return;
+   }
+ 
++  uint32_t const frame_start_us = time_us_32();
++
+   pio_port_t *pp = PIO_USB_PIO_PORT(0);
+ 
+   // Send SOF
+@@ -326,7 +343,20 @@ void __not_in_flash_func(pio_usb_host_frame)(void) {
+             if (ep->ep_num & EP_IN) {
+               usb_in_transaction(pp, ep);
+             } else {
++              uint32_t acks = pio_usb_out_stats[0];
+               usb_out_transaction(pp, ep);
++              if ((ep->attr & 0x03) == EP_ATTR_BULK) {
++                pio_usb_out_stats[3]++;
++                // pio_usb_out_stats[0] moves only on ACK: stop otherwise
++                for (uint8_t n = 1;
++                     n < pio_usb_out_burst && pio_usb_out_stats[0] != acks &&
++                     ep->has_transfer && !ep->transfer_aborted &&
++                     (time_us_32() - frame_start_us) < PIO_USB_BURST_WINDOW_US;
++                     n++) {
++                  acks = pio_usb_out_stats[0];
++                  usb_out_transaction(pp, ep);
++                }
++              }
+             }
+ 
+             if (is_periodic) {
+@@ -636,6 +666,11 @@ static int __no_inline_not_in_flash_func(usb_out_transaction)(pio_port_t *pp,
+ 
+   uint8_t const receive_token = pp->usb_rx_buffer[1];
+ 
++  if ((ep->attr & 0x03) == EP_ATTR_BULK) {
++    pio_usb_out_stats[receive_token == USB_PID_ACK ? 0
++                      : receive_token == USB_PID_NAK ? 1 : 2]++;
++  }
++
+   if (receive_token == USB_PID_ACK) {
+     pio_usb_ll_transfer_continue(ep, xact_len);
+   } else if (receive_token == USB_PID_NAK) {

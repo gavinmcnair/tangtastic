@@ -1,0 +1,8 @@
+# fetched or rebuilt on demand
+upstream/
+gen/
+impl/
+sim/out/
+# temporary files; may hold converted copies of the user's games
+work/
+out/build.log

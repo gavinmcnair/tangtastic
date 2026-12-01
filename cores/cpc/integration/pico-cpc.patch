@@ -1,0 +1,71 @@
+--- a/pico/firmware/src/menu.c
++++ b/pico/firmware/src/menu.c
+@@ -2007,6 +2007,9 @@
+     if(!strcasecmp(dot, ".prg")) return 2;
+     if(!strcasecmp(dot, ".tap")) return 4;
+   }
++  // Amstrad CPC: tapes go into the tape slot of the core's menu
++  if(dot && !strcmp(system, "Amstrad%20CPC") &&
++     (!strcasecmp(dot, ".cdt") || !strcasecmp(dot, ".tzx"))) return 2;
+   return 0;
+ }
+ 
+--- a/pico/firmware/src/main.c
++++ b/pico/firmware/src/main.c
+@@ -20,7 +20,28 @@
+ #include "../telnetd.h"
+ #include "../xml.h"
+ #include "../at_wifi.h"
++#include "../ps2helper.h"
++#include "../cpc_autotype.h"
+ 
++// Amstrad CPC: types the command named in a disk's file name (cpc_autotype.h).
++// In a task of its own, so the core's sector requests are served meanwhile.
++static void cpc_autotype_key(uint8_t usage, uint8_t modifier, bool down) {
++  if(down) kbd_tx_hid_ps2_make(usage, modifier);
++  else     kbd_tx_hid_ps2_break(usage, modifier);
++}
++
++static void cpc_autotype_wait(int ms) {
++  vTaskDelay(pdMS_TO_TICKS(ms));
++}
++
++static void cpc_autotype_task(void *command) {
++  // the core copies its ROMs from flash and then ignores keys for 2 s, and
++  // BASIC has to be at its prompt
++  vTaskDelay(pdMS_TO_TICKS(4000));
++  cpc_type((const char*)command, cpc_autotype_key, cpc_autotype_wait);
++  vTaskDelete(NULL);
++}
++
+ /*-----------------------------------------------------------*/
+ /*---            main FPGA communication task            ----*/
+ /*-----------------------------------------------------------*/
+@@ -166,6 +187,13 @@
+     if(!pending_applied)
+       sdc_write_direct_status_file("/sd/_direct_status.txt");
+ 
++    // Amstrad CPC: a disk's file name may ask for a model ("[464]"). Set after
++    // cpc.ini has been read and while the core is still held in reset.
++    if(cfg && cfg->name && !strcmp(cfg->name, "CPCTang") && pending_applied) {
++      int model = cpc_model_from_name(pending[0]);
++      if(model >= 0) menu_set_value('Y', model);
++    }
++
+     // finally run the ready action. This will usually get the core out of reset
+     // On setups not using core configs, just release FPGA from reset
+     // But this should actually never be the case nowadays.
+@@ -183,6 +211,13 @@
+       sdc_image_open(0, pending[0]);
+     }
+ 
++    if(cfg && cfg->name && !strcmp(cfg->name, "CPCTang") && pending_applied) {
++      static char command[24];
++      if(cpc_command_from_name(pending[0], command, sizeof(command)))
++        xTaskCreate(cpc_autotype_task, "autotype", 1024, command,
++                    CONFIG_MAX_PRIORITY-10, NULL);
++    }
++
+     ftpd_init();
+     
+     // finally prepare for wifi communication

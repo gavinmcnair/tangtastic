@@ -1,0 +1,9 @@
+# build and simulation output
+/build/
+/gen/
+/out/
+/sim/out/
+/sim/ref/run/
+# game files made from the user's sets for the benches
+/sim/roms/
+__pycache__/

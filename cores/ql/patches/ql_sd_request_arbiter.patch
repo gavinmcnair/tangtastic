@@ -1,0 +1,77 @@
+--- a/src/ql_sd_request_arbiter.sv
++++ b/rtl/ql_sd_request_arbiter.sv
+@@ -1,11 +1,16 @@
+-// Serialize ROM, IPC, QL-SD, Microdrive, and QSound accesses to Companion's
+-// edge-triggered SD image interface.
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
++// Serialize ROM, IPC, QL-SD and Microdrive accesses to the edge-triggered
++// SD image interface. Changed for this system 2026-11-29 (from NanoQL
++// v0.3.9): other drive slot numbers, no QSound, the QL ROM may be read from
++// the Microdrive's slot.
+ module ql_sd_request_arbiter (
+     input  wire        clk,
+     input  wire        reset,
+ 
+     input  wire        rom_read_start,
+     input  wire [31:0] rom_sector,
++    input  wire        rom_from_cart,       // the ROM is in the file in slot 0
++    output reg         rom_on_cart,         // this transfer is that read
+     input  wire        ipc_read_start,
+     input  wire [31:0] ipc_sector,
+     input  wire        qlsd_read_start,
+@@ -14,8 +19,6 @@
+     input  wire        mdv_read_start,
+     input  wire        mdv_write_start,
+     input  wire [31:0] mdv_sector,
+-    input  wire        qsound_read_start,
+-    input  wire [31:0] qsound_sector,
+ 
+     input  wire        sd_busy,
+     input  wire        sd_done,
+@@ -38,6 +41,7 @@
+             state <= ST_IDLE;
+             owner <= 3'd0;
+             owner_write <= 1'b0;
++            rom_on_cart <= 1'b0;
+             sd_read_start <= 8'd0;
+             sd_write_start <= 8'd0;
+             sd_sector <= 32'd0;
+@@ -47,14 +51,18 @@
+ 
+             case (state)
+                 ST_IDLE: begin
+-                    // Match sd_card.v's source priority exactly.
++                    // The source numbers are the system's drive slots:
++                    // 0 Microdrive, 1 QL-SD, 2 QL ROM, 3 IPC ROM.
++                    if (rom_read_start || ipc_read_start || qlsd_read_start ||
++                        qlsd_write_start || mdv_read_start || mdv_write_start)
++                        rom_on_cart <= rom_read_start && rom_from_cart;
+                     if (rom_read_start) begin
+-                        owner <= 3'd0;
++                        owner <= rom_from_cart ? 3'd0 : 3'd2;
+                         owner_write <= 1'b0;
+                         sd_sector <= rom_sector;
+                         state <= ST_ASSERT;
+                     end else if (ipc_read_start) begin
+-                        owner <= 3'd4;
++                        owner <= 3'd3;
+                         owner_write <= 1'b0;
+                         sd_sector <= ipc_sector;
+                         state <= ST_ASSERT;
+@@ -64,15 +72,10 @@
+                         sd_sector <= qlsd_sector;
+                         state <= ST_ASSERT;
+                     end else if (mdv_read_start || mdv_write_start) begin
+-                        owner <= 3'd2;
++                        owner <= 3'd0;
+                         owner_write <= mdv_write_start;
+                         sd_sector <= mdv_sector;
+                         state <= ST_ASSERT;
+-                    end else if (qsound_read_start) begin
+-                        owner <= 3'd3;
+-                        owner_write <= 1'b0;
+-                        sd_sector <= qsound_sector;
+-                        state <= ST_ASSERT;
+                     end
+                 end
+ 

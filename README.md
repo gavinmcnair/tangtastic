@@ -1,0 +1,157 @@
+# Tangtastic
+
+**Twenty-five classic computers, consoles and arcade machines on one small box, chosen from a menu on your TV.**
+
+Plug in a **Sipeed Tang Nano 20K** (an FPGA board) and a **Raspberry Pi Pico 2 W**, set Wi-Fi once, and the
+menu lists every system and game on a web server you run. Pick one: the box downloads the game and
+that machine's hardware design, loads it into the FPGA and starts it. Games are kept on the SD card
+after the first download, so the second start is quick.
+
+The wiring is small: five signal wires between the two boards, using the pins of
+[MiSTle's diagram](https://github.com/MiSTle-Dev/FPGA-Companion/blob/main/src/rp2040/pico_tn20k.png)
+but **without its +5V wire**, and the Tang's USB-C plugged into the Pico's USB socket, which powers the
+Tang and loads each machine into it. **No JTAG wires are needed**, and a separate ground wire is probably
+unnecessary because the USB cable shares ground. Anything else you plug in (joysticks, keyboards, memory
+cards) needs a USB hub between the Pico and the Tang.
+
+![The menu](docs/images/menu-systems.png)
+
+## One protocol for every machine
+
+**Every system here speaks the MiSTle FPGA Companion protocol**, so every one works with the menu in the
+same way. The Pico is the companion: over one SPI link it gives each machine its keyboard and gamepads,
+mounts the disk, tape and cartridge images from the card, draws the F12 settings overlay on top of the
+picture, and takes the machine's settings back. The machines you download from other projects
+(Amiga, Atari ST, C64 and the rest) are MiSTle's own Companion cores; the others were ported or written to
+the same protocol. That is why one menu, one set of controls and one folder layout cover all 25.
+
+I have tried nearly all of the 25 on real hardware and the menus work on them.
+What each game does is another matter: see "On the board" in the table.
+
+It also means a new machine only has to speak the same protocol to join: see
+[adding your own core](docs/building.md#adding-your-own-core).
+
+## What it does
+
+- **Everything comes from your server**: the menu, the machines and the games are plain files in a folder.
+  Add a file and it appears in the menu. Home network without a password, or HTTPS with one.
+- **Set up on screen**: Wi-Fi, server address and login, with an on-screen keyboard or a real one.
+- **Controllers**: USB and Bluetooth gamepads and keyboards. Pairing is done in the menu. I have tested wireless controllers over Bluetooth: the 8BitDo SF30, the
+  Stadia controller and the Xbox 360 controller. Holding
+  Select on a gamepad for 5 seconds returns to the menu.
+- **Two menus while playing**: F12 is the running machine's own settings (screen, disks, sound options
+  vary by machine); F11 is the system menu (back to the menu, restart, troubleshooting).
+- **Saves**: battery saves for NES, Game Boy, Master System, Game Gear and Mega Drive are written to the card.
+- **Disks and tapes**: disk images, tapes, cartridges and ROMs are chosen from the menu; two-disk
+  games insert both disks; folders become categories.
+- **System ROMs in flash**: machines that need a ROM (Kickstart, TOS, the Mac ROM and so on) have it
+  written to the board's flash once, after the menu asks you.
+- **Menu extras**: optional music from your own files and idle visualisations.
+- **Open**: the system software, the menu and most machines are built from source in this repository,
+  with the exact upstream commits pinned.
+
+It builds on the [MiSTle](https://github.com/MiSTle-Dev) projects: their FPGA Companion software, their
+SD card modules and several of their cores. The software here is changed to suit this menu, so it is not
+interchangeable with theirs.
+
+## Start here
+
+1. [Getting started](docs/getting-started.md): parts, wiring, first start
+2. [Setting up a server](docs/server.md)
+3. [Your own games, software and ROMs](docs/your-files.md)
+4. [Building](docs/building.md)
+
+**No games and no system ROMs are included.** You bring your own.
+
+**Using an AI agent?** Point it at [AGENTS.md](AGENTS.md) and tell it where your ROMs and games are.
+
+## The 25 systems
+
+All 25 speak the Companion protocol described above. "Ready-made" cores are in `release/`. "Upstream release" cores are downloaded from their own project
+and checked by `server/make_folder.py --upstream`. "Build it" cores need Gowin's free EDA and
+your own ROMs, because their licence or built-in ROMs do not allow a ready-made file.
+**No games and no system ROMs are included.** Files go in each system's `disk/` folder
+([your files](docs/your-files.md)). "On the board" is what has been seen on real hardware, not in
+simulation; each core's README gives detail.
+
+| System | Files it takes | A ROM you supply | Core | On the board |
+|---|---|---|---|---|
+| [Amiga 500](cores/amiga500/README.md) | `.adf` | Kickstart 1.3 | upstream release | works |
+| [Amstrad CPC](cores/cpc/README.md) | `.dsk` `.cdt` `.tzx` | built from upstream files | build it | reaches BASIC, keyboard used; discs not reported |
+| [Apple II](cores/apple2/README.md) | `.nib` |  | upstream release | boots a game; picture repeats vertically |
+| [Arcade (Galaxian, Frogger)](cores/arcade/README.md) | `.arc` made from your MAME sets |  | build it | not reported |
+| [Atari 2600](cores/a2600/README.md) | `.bin` `.a26` |  | upstream release | not reported |
+| [Atari ST](cores/atarist/README.md) | `.st` | TOS 1.04 | upstream release | works |
+| [BBC Micro](cores/bbc/README.md) | `.ssd` `.dsd` | built from upstream files | build it | works, including the second processor |
+| [Commodore 16](cores/c16/README.md) | `.d64` `.crt` `.bin` `.prg` `.tap` |  | upstream release | not reported |
+| [Commodore 64](cores/c64/README.md) | `.d64` `.crt` `.prg` `.tap` | 1541 drive ROM | upstream release | not reported |
+| [Donkey Kong](cores/arcade/README.md) | `.arc` made from your MAME set |  | build it | loaded; what was tried works |
+| [Game Boy / Color](cores/gb/README.md) | `.gb` `.gbc` |  | **ready-made** | works; saves proven |
+| [Game Gear](cores/sms/README.md) | `.gg` |  | build it (same core as Master System) | not reported |
+| [Mac (Plus)](cores/mac/README.md) | `.vhd`, floppy images | Mac Plus ROM | upstream release | not reported |
+| [Master System](cores/sms/README.md) | `.sms` |  | build it | works |
+| [Mega Drive / Genesis](cores/genesis/README.md) | `.md` `.bin` |  | **ready-made** | works |
+| [MSX2+](cores/msx/README.md) | `.rom` `.mx2` `.dsk` | Nextor disk ROM | build it | BASIC works; games not reported |
+| [NES](cores/nes/README.md) | `.nes` |  | **ready-made** | an earlier build ran a game; this one not reported |
+| [PC 286](cores/pc286/README.md) | `.hdd` `.vhd` `.img` |  | **ready-made** | an earlier build ran DOS games; this build not tried |
+| [PC Engine / TurboGrafx-16](cores/pce/README.md) | `.pce` |  | build it | works (one game) |
+| [Sinclair QL](cores/ql/README.md) | `.ql` `.rom` |  | **ready-made** | no board test recorded |
+| [SNES](cores/snes/README.md) | `.sfc` `.smc` |  | upstream release | a game has been seen running |
+| [Uzebox](cores/uzebox/README.md) | `.uze` |  | **ready-made** | no board test recorded |
+| [VIC-20](cores/vic20/README.md) | `.d64` `.crt` `.prg` `.tap` |  | upstream release | not reported |
+| [ZX Spectrum](cores/spectrum/README.md) | `.tap` |  | upstream release, or build it (fast tape loading) | earlier builds loaded some games |
+| [ZX81 / ZX80](cores/zx81/README.md) | `.p` |  | build it | ran a program |
+
+Also in the repository, source only and not yet tried on hardware:
+[Vectrex](cores/vectrex/README.md), [Pac-Man](cores/pacman/README.md),
+[Data East (Karnov)](cores/nanodeco/README.md) and [PDP-11](cores/pdp11/README.md).
+The menu itself is [cores/loader](cores/loader/README.md).
+
+## Quick version
+
+For someone who has built a MiSTle machine before:
+
+    git submodule update --init --depth 1
+    system/setup-sdk.sh && system/build.sh          # or release/system.uf2
+    tar xzf release/tang-cores.tar.gz
+    openFPGALoader -b tangnano20k -f tang-cores/loader.fs    # once
+    python3 server/make_folder.py --upstream
+    python3 server/core_server.py 18090
+
+Then set Wi-Fi and the server's address on the box.
+
+## Screenshots
+
+Drawn in simulation from these cores and the menu, using free software only.
+
+| | |
+|---|---|
+| ![Game Boy](docs/images/gameboy.png) | ![Uzebox](docs/images/uzebox.png) |
+| µCity (AntonioND, GPL-3.0) and Libbet (Damian Yerrick, zlib) | Bugz and Laser Puzzle (Matt Pandina, GPL-3.0) |
+| ![PC 286](docs/images/pc286.png) | ![Sinclair QL](docs/images/ql.png) |
+| FreeDOS | Minerva and our SuperBASIC demos |
+| ![Mega Drive](docs/images/megadrive.png) | ![NES](docs/images/nes.png) |
+| our test cartridge | our test cartridge |
+
+## What is where
+
+| Folder | |
+|---|---|
+| `cores/` | one folder per core; `loader/` is the menu |
+| `system/` | the system software for the Pico |
+| `server/` | tools for your server |
+| `shared/` | build helpers and the source fetcher |
+| `release/` | ready-made cores and system software |
+| `docs/` | the guides |
+
+## Safety
+
+- The card holds your Wi-Fi and server passwords in readable form.
+- Network services (FTP, telnet) are off unless you build them in; they have no
+  protection.
+- Step 4 of getting started replaces the Tang's flash.
+
+## Licences
+
+Different parts have different licences, and several cores may not be passed on
+in built form: [licences](docs/licences.md).

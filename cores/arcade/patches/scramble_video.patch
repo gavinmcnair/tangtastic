@@ -1,0 +1,336 @@
+--- a/scramble_video.vhd
++++ b/scramble_video.vhd
+@@ -40,6 +40,87 @@
+ --
+ -- version 001 initial release
+ --
++------------------------------------------------------------------------------
++-- FPGA STARS
++--
++-- Version : 2.00
++--
++-- Copyright(c) 2004 Katsumi Degawa , All rights reserved
++--
++-- Important !
++--
++-- This program is freeware for non-commercial use.
++-- The author does not guarantee this program.
++-- You can use this at your own risk.
++--
++------------------------------------------------------------------------------
++library ieee;
++	use ieee.std_logic_1164.all;
++	use ieee.numeric_std.all;
++
++entity MC_STARS is
++	port (
++		I_CLK         : in  std_logic;
++		I_H_FLIP      : in  std_logic;
++		I_V_SYNC      : in  std_logic;
++		I_8HF         : in  std_logic;
++		I_256HnX      : in  std_logic;
++		I_1VF         : in  std_logic;
++		I_STARSON     : in  std_logic;
++
++		O_RGB         : out std_logic_vector(5 downto 0)
++	);
++end;
++
++architecture RTL of MC_STARS is
++	signal CLK_1C    : std_logic := '0';
++	signal CLK_1C_r  : std_logic := '0';
++	signal W_2D_Qn   : std_logic := '0';
++	signal CLK_1AB   : std_logic := '0';
++	signal CLK_1AB_r : std_logic := '0';
++	signal W_1AB_Q   : std_logic_vector(15 downto 0) := (others => '0');
++	signal W_1C_Q    : std_logic := '0';
++	signal DIV       : unsigned( 1 downto 0);
++begin
++	O_RGB <= W_1AB_Q(13 downto 8) when (W_1AB_Q(7 downto 0) = x"ff") and ((I_8HF xor I_1VF) and W_2D_Qn and I_256HnX) = '1' else (others => '0');
++
++	CLK_1C  <= not (DIV(0) and (not DIV(1) )and (not I_V_SYNC) and I_256HnX);
++	CLK_1AB <= not (CLK_1C or (not (I_H_FLIP or W_1C_Q)));
++
++	process(I_CLK)
++	begin
++		if rising_edge(I_CLK) then
++			CLK_1C_r <= CLK_1C;
++			CLK_1AB_r <= CLK_1AB;
++			DIV <= DIV + 1;
++		end if;
++	end process;
++
++	process(I_CLK, I_V_SYNC)
++	begin
++		if(I_V_SYNC = '1') then
++			W_1C_Q <= '0';
++		elsif rising_edge(I_CLK) then
++			if CLK_1C_r = '0' and CLK_1C = '1' then
++				W_1C_Q <= '1';
++			end if;
++		end if;
++	end process;
++
++	process(I_CLK, I_STARSON)
++	begin
++		if(I_STARSON = '0') then
++			W_1AB_Q <= (others => '0');
++			W_2D_Qn <= '1';
++		elsif rising_edge(I_CLK) then
++			if CLK_1AB_r = '0' and CLK_1AB = '1' then
++				W_1AB_Q <= W_1AB_Q(14 downto 0) & (W_2D_Qn xor W_1AB_Q(4));
++				W_2D_Qn <= not W_1AB_Q(15);
++			end if;
++		end if;
++	end process;
++end RTL;
++
+ library ieee;
+   use ieee.std_logic_1164.all;
+   use ieee.std_logic_arith.all;
+@@ -62,6 +143,7 @@
+     I_CPU_ADDR            : in  std_logic_vector(15 downto 0);
+     I_CPU_DATA            : in  std_logic_vector(7 downto 0);
+     O_VRAM_DATA           : out std_logic_vector(7 downto 0);
++    O_OBJRAM_DATA         : out std_logic_vector(7 downto 0);
+     -- note, looks like the real hardware cannot read from object ram
+     --
+     I_VRAMWR_L            : in  std_logic;
+@@ -347,7 +429,7 @@
+      end if;
+   end process;
+ 
+-	u_vram : work.dpram generic map (10,8)
++	u_vram : entity work.dpram generic map (10,8)
+ 	port map
+ 	(
+ 		clk_a_i  => clk,
+@@ -362,6 +444,7 @@
+ 		data_b_o => vram_dout
+ 	);
+   O_VRAM_DATA <= vram_dout;
++  O_OBJRAM_DATA <= hpla;
+   
+   p_object_ram_addr : process(h256, I_HCMA, objdata, I_HCNT, hcnt_f, I_CPU_ADDR, I_OBJEN_L)
+   begin
+@@ -399,7 +482,7 @@
+     end if;
+   end process;
+ 
+-	u_object_ram : work.dpram generic map (8,8)
++	u_object_ram : entity work.dpram generic map (8,8)
+ 	port map
+ 	(
+ 		clk_a_i  => clk,
+@@ -484,39 +567,39 @@
+ 
+   end process;
+ 
+-	obj_rom0 : work.dpram generic map (13,8) --5H
++	obj_rom0 : entity work.dpram generic map (11,8) --5H
+ 	port map
+ 	(
+ 		clk_a_i  => clk,
+ 		en_a_i   => '1',
+ 		we_i     => obj_rom_0_wr,
+ 		
+-		addr_a_i => dl_addr(12 downto 0),
++		addr_a_i => dl_addr(10 downto 0),
+ 		data_a_i => dl_data,
+ 		
+ 		clk_b_i  => clk,
+-		addr_b_i => obj_rom_addr,
++		addr_b_i => obj_rom_addr(10 downto 0),
+ 		data_b_o => obj_rom_0_dout
+ 	);
+ 
+-	obj_rom_0_wr <= '1' when dl_wr = '1' and dl_addr(15 downto 13) = "101" else '0'; -- A000-BFFF
++	obj_rom_0_wr <= '1' when dl_wr = '1' and dl_addr(15 downto 11) = "10100" else '0'; -- A000-A7FF
+ 
+-	obj_rom1 : work.dpram generic map (13,8) --5F
++	obj_rom1 : entity work.dpram generic map (11,8) --5F
+ 	port map
+ 	(
+ 		clk_a_i  => clk,
+ 		en_a_i   => '1',
+ 		we_i     => obj_rom_1_wr,
+ 
+-		addr_a_i => dl_addr(12 downto 0),
++		addr_a_i => dl_addr(10 downto 0),
+ 		data_a_i => dl_data,
+ 
+ 		clk_b_i  => clk,
+-		addr_b_i => obj_rom_addr,
++		addr_b_i => obj_rom_addr(10 downto 0),
+ 		data_b_o => obj_rom_1_dout
+ 	);
+ 
+-	obj_rom_1_wr <= '1' when dl_wr = '1' and dl_addr(15 downto 13) = "110" else '0'; -- C000-DFFF
++	obj_rom_1_wr <= '1' when dl_wr = '1' and dl_addr(15 downto 11) = "11000" else '0'; -- C000-C7FF
+ 
+ 
+ 	p_obj_rom_shift : process
+@@ -717,7 +800,7 @@
+     end if;
+   end process;
+ 
+-	u_sprite_ram : work.dpram generic map (11,8)
++	u_sprite_ram : entity work.dpram generic map (11,8)
+ 	port map
+ 	(
+ 		clk_a_i  => clk,
+@@ -776,7 +859,7 @@
+   end process;
+ 
+ 	-- BRAM Version
+-	col_rom : work.dpram generic map (5,8)
++	col_rom : entity work.dpram generic map (5,8)
+ 	port map
+ 	(
+ 		clk_a_i  => clk,
+@@ -792,23 +875,8 @@
+ 	);
+ 	col_rom_wr <= '1' when dl_wr = '1' and (dl_addr(15 downto 5) = (x"E0"&"000")) else '0'; -- E000-E01F
+ 
+-	-- 10K
+-	col_rom2 : work.dpram generic map (5,8)
+-	port map
+-	(
+-      clk_a_i  => clk,
+-      en_a_i   => '1',
+-      we_i     => col_rom2_wr,
++	obj_lut_out2 <= (others => '0'); -- Strategy X's second PROM: not built
+ 
+-      addr_a_i => dl_addr(4 downto 0),
+-      data_a_i => dl_data,
+-
+-      clk_b_i  => clk,
+-      addr_b_i => cntr_addr_xor(7 downto 3),
+-      data_b_o => obj_lut_out2
+-	);
+-	col_rom2_wr <= '1' when dl_wr = '1' and (dl_addr(15 downto 5) = (x"E0"&"001")) else '0'; -- E020-E03F
+-
+   p_col_rom_ce : process
+     variable video : array_3x5;
+     variable bgc_dis: std_logic_vector(2 downto 0);
+@@ -844,7 +912,7 @@
+         end if;
+       end if;
+ 
+-      if I_HWSEL /= I_HWSEL_FROGGER then
++      if I_HWSEL /= I_HWSEL_FROGGER and I_GALAXIAN = '0' then
+         video(1) := video(1) + ("00" & shell_reg & "00");
+         video(2) := video(2) + ("00" & shell_reg & "00");
+       end if;
+@@ -861,8 +929,15 @@
+       end if;
+ 
+       if I_GALAXIAN = '1' then
+-			video(0) := video(0) + ("00" & missile_reg & "00");
+-			video(2) := video(2) + ("00" & missile_reg & "00");
++        if shell_reg = '1' then      -- white
++          video(0) := "00111";
++          video(1) := "00111";
++          video(2) := "00111";
++        end if;
++        if missile_reg = '1' then    -- yellow
++          video(1) := "00111";
++          video(2) := "00111";
++        end if;
+       end if;
+ 
+       if I_HWSEL = I_HWSEL_STRATGYX then
+@@ -916,7 +991,7 @@
+     end if;
+   end process;
+ 
+-	stars : work.MC_STARS
++	stars : entity work.MC_STARS
+ 	port map (
+ 		I_CLK     => CLK,
+ 		I_H_FLIP  => I_HCMA,
+@@ -1001,84 +1076,3 @@
+   end process;
+ 
+ end RTL;
+-
+-------------------------------------------------------------------------------
+--- FPGA STARS
+---
+--- Version : 2.00
+---
+--- Copyright(c) 2004 Katsumi Degawa , All rights reserved
+---
+--- Important !
+---
+--- This program is freeware for non-commercial use.
+--- The author does not guarantee this program.
+--- You can use this at your own risk.
+---
+-------------------------------------------------------------------------------
+-library ieee;
+-	use ieee.std_logic_1164.all;
+-	use ieee.numeric_std.all;
+-
+-entity MC_STARS is
+-	port (
+-		I_CLK         : in  std_logic;
+-		I_H_FLIP      : in  std_logic;
+-		I_V_SYNC      : in  std_logic;
+-		I_8HF         : in  std_logic;
+-		I_256HnX      : in  std_logic;
+-		I_1VF         : in  std_logic;
+-		I_STARSON     : in  std_logic;
+-
+-		O_RGB         : out std_logic_vector(5 downto 0)
+-	);
+-end;
+-
+-architecture RTL of MC_STARS is
+-	signal CLK_1C    : std_logic := '0';
+-	signal CLK_1C_r  : std_logic := '0';
+-	signal W_2D_Qn   : std_logic := '0';
+-	signal CLK_1AB   : std_logic := '0';
+-	signal CLK_1AB_r : std_logic := '0';
+-	signal W_1AB_Q   : std_logic_vector(15 downto 0) := (others => '0');
+-	signal W_1C_Q    : std_logic := '0';
+-	signal DIV       : unsigned( 1 downto 0);
+-begin
+-	O_RGB <= W_1AB_Q(13 downto 8) when (W_1AB_Q(7 downto 0) = x"ff") and ((I_8HF xor I_1VF) and W_2D_Qn and I_256HnX) = '1' else (others => '0');
+-
+-	CLK_1C  <= not (DIV(0) and (not DIV(1) )and (not I_V_SYNC) and I_256HnX);
+-	CLK_1AB <= not (CLK_1C or (not (I_H_FLIP or W_1C_Q)));
+-
+-	process(I_CLK)
+-	begin
+-		if rising_edge(I_CLK) then
+-			CLK_1C_r <= CLK_1C;
+-			CLK_1AB_r <= CLK_1AB;
+-			DIV <= DIV + 1;
+-		end if;
+-	end process;
+-
+-	process(I_CLK, I_V_SYNC)
+-	begin
+-		if(I_V_SYNC = '1') then
+-			W_1C_Q <= '0';
+-		elsif rising_edge(I_CLK) then
+-			if CLK_1C_r = '0' and CLK_1C = '1' then
+-				W_1C_Q <= '1';
+-			end if;
+-		end if;
+-	end process;
+-
+-	process(I_CLK, I_STARSON)
+-	begin
+-		if(I_STARSON = '0') then
+-			W_1AB_Q <= (others => '0');
+-			W_2D_Qn <= '1';
+-		elsif rising_edge(I_CLK) then
+-			if CLK_1AB_r = '0' and CLK_1AB = '1' then
+-				W_1AB_Q <= W_1AB_Q(14 downto 0) & (W_2D_Qn xor W_1AB_Q(4));
+-				W_2D_Qn <= not W_1AB_Q(15);
+-			end if;
+-		end if;
+-	end process;
+-end RTL;

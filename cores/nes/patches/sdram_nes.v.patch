@@ -1,0 +1,189 @@
+--- a/src/sdram_nes.v
++++ b/src/sdram_nes.v
+@@ -12,6 +12,15 @@
+ // CPU/PPU requests have to be issued on clkref==1, or they get lost.
+ // RISC-V requests use req/ack interface, so they can be issued anytime.
+ //
++// 2026, companion port: the RISC-V port (bank 2 only, for nand2mario's menu
++// processor) is replaced by a "DMA" port that shares the CPU/PPU slot. It has
++// the lowest priority and is granted only in a slot nothing else asks for, so
++// it can read and write any address - the cartridge RAM included - while the
++// game runs, with the NES seeing the same timing as before. Its handshake:
++// change dma_req, wait until dma_ack equals it; dma_dout is then valid and
++// stays until the next DMA read. It stands aside while a refresh is due and
++// in the slot after one.
++//
+ // For both Nano 20K (32-bit total 8MB) and Primer 25K (16-bit total 32MB)
+ 
+ import configPackage::*;
+@@ -55,14 +64,13 @@
+ 	input             oeB,        // cpu requests data
+ 	output reg [7:0]  doutB,      // data output to ppu
+ 
+-    // RISC-V softcore
+-    input      [20:1] rv_addr,      // 2MB RV memory space, bank 2
+-    input      [15:0] rv_din,       // 16-bit accesses
+-    input      [1:0]  rv_ds,
+-    output reg [15:0] rv_dout,
+-    input             rv_req,
+-    output reg        rv_req_ack,   // ready for new requests. read data available on NEXT mclk
+-    input             rv_we
++    // DMA port (cartridge RAM clearing, loading and saving)
++    input      [21:0] dma_addr,
++    input      [7:0]  dma_din,
++    input             dma_we,
++    input             dma_req,
++    output reg        dma_ack,
++    output reg [7:0]  dma_dout
+ );
+ 
+ localparam DQM_SIZE = SDRAM_DATA_WIDTH / 8;
+@@ -111,7 +119,7 @@
+ localparam PORT_A     = 2'd1;   // PPU
+ localparam PORT_B     = 2'd2;   // CPU
+ 
+-localparam PORT_RV    = 2'd1;
++localparam PORT_DMA   = 2'd3;
+ 
+ reg  [1:0] port[0:1];
+ reg  [1:0] next_port[0:1];
+@@ -121,6 +129,10 @@
+ reg  [2:0] next_we;
+ reg  [2:0] next_oe;
+ 
++reg        dma_taken;               // dma_req value of the access in hand
++reg        refreshed;               // a refresh was issued in the last slot
++wire       reqDMA = (dma_req != dma_ack) && !need_refresh && !refreshed;
++
+ reg oeA_d, oeB_d, weA_d, weB_d;
+ wire reqA = (~oeA_d & oeA) || (~weA_d & weA);
+ wire reqB = (~oeB_d & oeB) || (~weB_d & weB);
+@@ -160,27 +172,16 @@
+ 		next_ds[0] = {addrA[0], ~addrA[0]};
+ 		next_we[0] = weA;
+ 		next_oe[0] = oeA;
++	end else if (reqDMA) begin
++		next_port[0] = PORT_DMA;
++		next_addr[0] = dma_addr;
++		next_din[0] = {dma_din, dma_din};
++		next_ds[0] = {dma_addr[0], ~dma_addr[0]};
++		next_we[0] = dma_we;
++		next_oe[0] = ~dma_we;
+ 	end 
+ end
+ 
+-// RV: bank 2
+-always @* begin
+-	next_port[1] = PORT_NONE;
+-	next_addr[1] = 0;
+-	next_we[1] = 0;
+-	next_oe[1] = 0;
+-	next_ds[1] = 0;
+-	next_din[1] = 0;
+-    if (rv_req ^ rv_req_ack) begin
+-		next_port[1] = PORT_RV;
+-		next_addr[1] = {rv_addr, 1'b0};
+-		next_we[1] = rv_we;
+-		next_oe[1] = ~rv_we;
+-		next_din[1] = rv_din;
+-		next_ds[1] = rv_ds;
+-	end 
+-end
+-
+ //
+ // SDRAM state machine
+ //
+@@ -191,6 +192,12 @@
+         SDRAM_DQM <= {DQM_SIZE{1'b1}};
+         normal <= 0;
+         setup <= 0;
++        dma_ack <= 0;
++        dma_taken <= 0;
++        refreshed <= 0;
++        we_latch <= 0;
++        oe_latch <= 0;
++        port[0] <= PORT_NONE;
+     end else begin
+         // defaults
+         dq_oen <= 1'b1;
+@@ -260,21 +267,15 @@
+                 ds[0] <= next_ds[0];
+                 if (next_port[0] != PORT_NONE) cmd <= CMD_BankActivate;
+ 	    		a <= next_addr[0][20:10];
++                if (next_port[0] == PORT_DMA) dma_taken <= dma_req;
+             end
+ 
+-            // bank 1 - RV
++            // refresh in a slot with no access
+             if (cycle[2]) begin
+-                port[1] <= next_port[1];
+-                { we_latch[1], oe_latch[1] } <= { next_we[1], next_oe[1] };
+-                addr_latch[1] <= next_addr[1];
+-                a <= next_addr[1][20:10];
+-                SDRAM_BA <= 2'd2;
+-                din_latch[1] <= next_din[1];
+-                ds[1] <= next_ds[1];
+-                if (next_port[1] != PORT_NONE) begin 
+-                    cmd <= CMD_BankActivate; 
+-                end else if (!we_latch[0] && !oe_latch[0] && !we_latch[1] && !oe_latch[1] && need_refresh) begin
++                refreshed <= 0;
++                if (!we_latch[0] && !oe_latch[0] && need_refresh) begin
+                     refresh_cnt <= 0;
++                    refreshed <= 1;
+                     cmd <= CMD_AutoRefresh;
+                 end
+             end
+@@ -303,30 +304,6 @@
+                     SDRAM_DQM <= 0;
+             end
+ 
+-            // RV
+-            if (cycle[4] && (oe_latch[1] || we_latch[1])) begin
+-                cmd <= we_latch[1]?CMD_Write:CMD_Read;
+-			    SDRAM_BA <= 2'd2;
+-`ifdef NANO
+-                a <= addr_latch[1][9:2];  
+-`else
+-                a <= addr_latch[1][9:1];  
+-`endif
+-                a[10] <= 1'b1;// auto precharge
+-                if (we_latch[1]) begin
+-                    dq_oen <= 0;
+-`ifdef NANO
+-                    SDRAM_DQM <= addr_latch[1][1] ? {~ds[1], 2'b11} : {2'b11, ~ds[1]};
+-                    dq_out <= {din_latch[1], din_latch[1]};
+-`else
+-                    SDRAM_DQM <= ~ds[1];
+-                    dq_out <= din_latch[1];
+-`endif
+-                end else
+-                    SDRAM_DQM <= 0;
+-                rv_req_ack <= rv_req;       // ack request
+-            end
+-
+             // read
+             // CPU, PPU
+             if (cycle[4] && oe_latch[0]) begin
+@@ -345,17 +322,15 @@
+                 case (port[0])
+                 PORT_A: doutA <= dq_byte;
+                 PORT_B: doutB <= dq_byte;
++                PORT_DMA: dma_dout <= dq_byte;
+                 default: ;
+                 endcase
+             end
+ 
+-            // RV
+-            if (cycle[1] && oe_latch[1]) 
+-`ifdef NANO
+-                rv_dout <= addr_latch[1][1] ? dq_in[31:16] : dq_in[15:0];
+-`else
+-                rv_dout <= dq_in;
+-`endif
++            // DMA finished (reads and writes alike)
++            if (cycle[4] && (oe_latch[0] || we_latch[0]) && port[0] == PORT_DMA)
++                dma_ack <= dma_taken;
++
+         end
+     end
+ end

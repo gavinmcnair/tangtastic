@@ -1,0 +1,13 @@
+--- a/t48/opc_decoder.vhd
++++ b/t48/opc_decoder.vhd
+@@ -73,6 +73,10 @@
+     multi_cycle_o : out boolean
+   );
+ 
++
++  -- keep the opcode tables out of block RAM
++  attribute syn_romstyle : string;
++  attribute syn_romstyle of t48_opc_decoder : entity is "logic";
+ end t48_opc_decoder;
+ 
+ 

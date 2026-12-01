@@ -1,0 +1,9 @@
+--- a/scramble_pack.vhd
++++ b/scramble_pack.vhd
+@@ -17,5 +17,6 @@
+     constant I_HWSEL_TURTLES  : integer := 11; -- Turtles
+     constant I_HWSEL_MIMONKEY : integer := 12; -- Mighty Monkey (use mimonscr bootleg ROMs to avoid writing the ROM decryptor)
+     constant I_HWSEL_CAVELON  : integer := 13; -- Cavelon
++    constant I_HWSEL_GALAXIAN : integer := 14; -- Galaxian (added)
+ 
+ end;

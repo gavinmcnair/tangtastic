@@ -1,0 +1,20 @@
+100 REMark Demo cartridge for the Sinclair QL core. GPL-3.0-only
+110 MODE 4: WINDOW 512,256,0,0: PAPER 0: CLS
+120 WINDOW 448,184,32,12: PAPER 0: INK 4: BORDER 2,2: CLS
+130 CSIZE 3,1: PRINT "Sinclair QL": CSIZE 0,0: INK 7
+140 PRINT
+150 PRINT "1  Snake     (cursor keys or pad)"
+160 PRINT "2  Colours"
+170 PRINT "3  Keys and pads test"
+180 PRINT "0  SuperBASIC"
+190 PRINT
+200 PRINT "Press a number. On a pad, A starts Snake."
+210 REPeat choose
+220   k$=INKEY$(-1)
+230   IF k$="1" OR k$=" " THEN LRUN mdv1_snake_bas
+240   IF k$="2" THEN LRUN mdv1_colours_bas
+250   IF k$="3" THEN LRUN mdv1_keys_bas
+260   IF k$="0" THEN EXIT choose
+270 END REPeat choose
+280 WINDOW 512,206,0,0: BORDER 0: PAPER 0: INK 7: CLS
+290 PRINT "SuperBASIC. DIR mdv1_ lists the cartridge."

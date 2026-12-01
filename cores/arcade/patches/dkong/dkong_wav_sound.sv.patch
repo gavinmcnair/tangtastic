@@ -1,0 +1,42 @@
+--- a/dkong_wav_sound.sv
++++ b/dkong_wav_sound.sv
+@@ -73,6 +73,11 @@
+ wire   foot_rq = I_SW[2];
+ wire   jump_rq = I_SW[1];
+ wire   step_rq = I_SW[0];
++// as the original's blocking assignments saw them: the first two edges in the
++// same clock, the third a clock later
++wire   e_foot = ~old_foot_rq & foot_rq;
++wire   e_step = ~old_step_rq & step_rq;
++wire   [2:0]status_now = {status0[2], e_step, e_foot};
+ 
+ always@(posedge I_CLK or negedge I_RSTn)
+ begin
+@@ -83,19 +88,19 @@
+     ad_cnt  <= 0;
+     steps_cnt <= 2'b01;
+   end else begin
+-    status0[0] = ~old_foot_rq & foot_rq;
+-    old_foot_rq = foot_rq;
+-	 status0[1] = ~old_step_rq & step_rq;
+-	 old_step_rq = step_rq;
++    status0[0] <= e_foot;
++    old_foot_rq <= foot_rq;
++    status0[1] <= e_step;
++    old_step_rq <= step_rq;
+     status0[2] <= ~old_jump_rq & jump_rq;
+-    old_jump_rq = jump_rq;
+-    if(status0 > status1)begin
+-      if(status0[2])begin
++    old_jump_rq <= jump_rq;
++    if(status_now > status1)begin
++      if(status_now[2])begin
+         status1 <= 3'b111;
+         ad_cnt <= Jump_adr;
+         end_cnt <= Jump_cnt;
+         steps_cnt <= 2'b01;
+-      end else if(status0[1])begin
++      end else if(status_now[1])begin
+         status1 <= 3'b011;
+         case (steps_cnt)
+             2'b01: begin

@@ -1,0 +1,12 @@
+# What the keyboard sends: every key's character and code.
+10 CLS
+20 PRINT "KEYBOARD TEST"
+30 PRINT "SPACE ENDS"
+40 PRINT AT 6,0;"KEY:"
+50 PRINT AT 8,0;"CODE:"
+60 LET K$=INKEY$
+70 IF K$="" THEN GOTO 60
+80 IF K$=" " THEN STOP
+90 PRINT AT 6,6;K$;"   "
+100 PRINT AT 8,6;CODE K$;"   "
+110 GOTO 60

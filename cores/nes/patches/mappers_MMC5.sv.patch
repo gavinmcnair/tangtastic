@@ -1,0 +1,34 @@
+--- a/src/mappers/MMC5.sv
++++ b/src/mappers/MMC5.sv
+@@ -164,13 +164,6 @@
+ 	// Mode 0/1 - Not readable (returns open bus), can only be written while the PPU is rendering (otherwise, 0 is written)
+ 	// Mode 2 - Readable and writable
+ 	// Mode 3 - Read-only
+-	if (extended_ram_mode != 3) begin
+-		if (ppu_ce && !ppu_in_frame && !extended_ram_mode[1] && chr_write && (mirrbits == 2) && chr_ain[13])
+-			expansion_ram[chr_ain[9:0]] <= chr_din;
+-		else if (ce && prg_write && prg_ain[15:10] == 6'b010111) // $5C00-$5FFF
+-			expansion_ram[prg_ain[9:0]] <= (extended_ram_mode[1] || ppu_in_frame) ? prg_din : 8'd0;
+-	end
+-
+ 	if (~enable) begin
+ 		prg_bank_3 <= 7'h7F;
+ 		prg_mode <= 3;
+@@ -304,6 +297,17 @@
+ // 2 - Use as ordinary RAM
+ // 3 - Use as ordinary RAM, write protected
+ wire [9:0] exram_read_addr = extended_ram_mode[1] ? prg_ain[9:0] : insplit ? split_addr : chr_ain[9:0];
++
++// Expansion RAM written through ONE write port (address, data and enable
++// chosen beforehand, same priority as the original if / else if) so that the
++// synthesis tool infers block RAM; as it was written (two writes in the big
++// register block) Gowin built 1024 x 8 registers and the core no longer fitted.
++wire exram_we_chr = ppu_ce && !ppu_in_frame && !extended_ram_mode[1] && chr_write && (mirrbits == 2) && chr_ain[13];
++wire exram_we_prg = ce && prg_write && prg_ain[15:10] == 6'b010111; // $5C00-$5FFF
++wire        exram_we    = (extended_ram_mode != 3) && (exram_we_chr || exram_we_prg);
++wire [9:0]  exram_waddr = exram_we_chr ? chr_ain[9:0] : prg_ain[9:0];
++wire [7:0]  exram_wdata = exram_we_chr ? chr_din : ((extended_ram_mode[1] || ppu_in_frame) ? prg_din : 8'd0);
++always @(posedge clk) if (exram_we) expansion_ram[exram_waddr] <= exram_wdata;
+ 
+ always @(posedge clk) begin
+ 	last_read_ram <= expansion_ram[exram_read_addr];

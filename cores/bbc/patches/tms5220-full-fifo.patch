@@ -1,0 +1,24 @@
+--- a/src/common/TMS5220.vhd
++++ b/src/common/TMS5220.vhd
+@@ -759,8 +759,10 @@
+ 			if (m_RST = '1') or ((m_DDIS = '0') and (m_SXT_cmd <= '1')) then
+ 				m_FIFO_ptr        <= FIFO_bits;
+ 				m_FIFO            <= (others => '0');
+-			-- if write select and speak external mode and there is room in FIFO
+-			elsif (m_DDIS = '1') and (m_WSn_last = '1') and (m_WSn = '0') and (m_RSn = '1') and (m_FIFO_ptr > 7) then
++				m_WR_pending      <= '0';
++			-- if write select and speak external mode: take the byte, and keep it
++			-- until there is room in the FIFO (READY is held off until then)
++			elsif (m_DDIS = '1') and (m_WSn_last = '1') and (m_WSn = '0') and (m_RSn = '1') then
+ 				m_WR_reg <= m_DBI(0)&m_DBI(1)&m_DBI(2)&m_DBI(3)&m_DBI(4)&m_DBI(5)&m_DBI(6)&m_DBI(7);
+ 				m_WR_pending <= '1';
+ 			end if;
+@@ -875,7 +877,7 @@
+ 					when others => null;
+ 				end case;
+ 			-- insert data into FIFO
+-			elsif (m_WR_pending = '1') then
++			elsif (m_WR_pending = '1') and (m_FIFO_ptr > 7) then
+ 				m_WR_pending <= '0';
+ 				m_FIFO(m_FIFO_ptr - 1 downto m_FIFO_ptr - 8) <= m_WR_reg;
+ 				m_FIFO_ptr <= m_FIFO_ptr - 8; -- update counter of empty bits in FIFO

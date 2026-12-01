@@ -1,0 +1,85 @@
+--- a/dkong_vram.v
++++ b/dkong_vram.v
+@@ -72,23 +72,16 @@
+ wire CLK_2M = ~(&I_H_CNT[3:1]) /* synthesis keep */;
+ wire CLK_2M_EN = CLK_EN & I_H_CNT[3:0] == 4'b1111/* synthesis keep */;
+ 
+-ram_1024_8_8 U_2PR(
+-
+-.I_CLKA(CLK_24M),
+-.I_ADDRA(W_vram_AB),
+-.I_DA(WI_DB),
+-.I_CEA(~W_vram_CS),
+-.I_WEA(~I_VRAM_WRn),
+-.O_DA(WO_DB),
+-
+-.I_CLKB(CLK_24M),
+-.I_ADDRB(hs_address[9:0]),
+-.I_DB(hs_data_in),
+-.I_CEB(1'b1),
+-.I_WEB(hs_write),
+-.O_DB(hs_data_out)
+-
++// (one port: the second only served the high score logic, which is not here)
++ram_1024_8 U_2PR(
++.I_CLK(CLK_24M),
++.I_ADDR(W_vram_AB),
++.I_D(WI_DB),
++.I_CE(~W_vram_CS),
++.I_WE(~I_VRAM_WRn),
++.O_D(WO_DB)
+ );
++assign hs_data_out = 8'h00;
+ 
+ wire   [3:0]W_2N_DO;
+ /*
+@@ -99,6 +92,10 @@
+ 	);
+ */
+ dpram #(8,4) col3 (
++	.enable_a(1'b1),
++	.wren_a(1'b0),
++	.data_a(4'd0),
++	.enable_b(1'b1),
+ 	.clock_a(CLK_24M),
+ 	.address_a({W_vram_AB[9:7],W_vram_AB[4:0]}),
+ 	.q_a(W_2N_DO),
+@@ -112,6 +109,8 @@
+ //    Parts  2M
+ always@(posedge CLK_24M) if (CLK_2M_EN) O_COL[3:0] <= W_2N_DO[3:0];
+ 
++// declared above its first use (Gowin and use before declaration)
++wire   [7:0] W_3P_DO, W_3N_DO;
+ wire   ROM_3PN_CE = ~I_H_CNT[9];
+ 
+ 
+@@ -186,7 +185,6 @@
+       W_ESBLK <= ~I_H_CNT[7];
+ end
+ 
+-wire [7:0] W_3P_DO, W_3N_DO;
+ /*
+ vid1 vid1 (
+ 	.clk(CLK_24M),
+@@ -195,6 +193,10 @@
+ 	);
+ */
+ dpram #(12,8) vid1 (
++	.enable_a(1'b1),
++	.wren_a(1'b0),
++	.data_a(8'd0),
++	.enable_b(1'b1),
+ 	.clock_a(CLK_24M),
+ 	.address_a({I_4H_Q0,WO_DB[7:0],I_VF_CNT[2:0]}),
+ 	.q_a(W_3P_DO),
+@@ -212,6 +214,10 @@
+ 	);
+ */
+ dpram #(12,8) vid2 (
++	.enable_a(1'b1),
++	.wren_a(1'b0),
++	.data_a(8'd0),
++	.enable_b(1'b1),
+ 	.clock_a(CLK_24M),
+ 	.address_a({I_4H_Q0,WO_DB[7:0],I_VF_CNT[2:0]}),
+ 	.q_a(W_3N_DO),

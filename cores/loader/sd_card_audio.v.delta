@@ -1,0 +1,93 @@
+@ 0 0 14
+//
+// The menu's copy of NanoMig's src/misc/sd_card.v (commit 55628ba), with a
+// second user of the card beside the core's drives: the music player, which
+// gives absolute sector numbers on the card (a_*), so that the system software
+// takes no part in its reads.  The changes, all marked "audio":
+//  - a_start with a_sector reads one sector; a_taken from acceptance to the
+//    end, a_done with the last clock, a_error then if the data's CRC was wrong
+//  - the core's own busy, done and bytes are hidden during those reads
+//  - the system software's sector number for a core request (command 2) waits
+//    if one of those reads is in progress, instead of replacing it
+//  - a drive request goes first, then the software's own, then the player's,
+//    which is taken only while the card is idle
+//  - the status byte's "core busy" does not include the player's reads (the
+//    software would wait a millisecond or more each time it saw it)
+@ 36 37 1
+module sd_card_audio # (
+@ 92 92 8
+
+    // audio: sector reads by absolute number
+    input			  a_start,
+    input [31:0]	  a_sector,
+    output			  a_taken,
+    output			  a_done,
+    output			  a_error,
+    output			  a_outen,
+@ 154 156 13
+// audio: who the request in core_request belongs to, and a sector number from
+// the software that waits for its turn
+reg        audio_owner;
+reg        relay_pending, relay_write;
+reg [31:0] relay_sector;
+wire       rd_err_int;   // sd_rw: the read that just ended had a bad CRC
+
+assign rbusy = (core_in_progress && !audio_owner)?busy_int:1'b0;
+assign rdone = (core_in_progress && !audio_owner)?done_int:1'b0;
+assign a_taken = audio_owner && core_request != CORE_REQ_IDLE;
+assign a_done = audio_owner && core_request == CORE_READING && done_int;
+assign a_error = rd_err_int;
+assign a_outen = (audio_owner && core_request == CORE_READING)?louten:1'b0;
+@ 158 159 1
+assign outen = (core_request == CORE_READING && !audio_owner)?louten:1'b0;   
+@ 365 365 5
+	  audio_owner <= 1'b0;
+	  relay_pending <= 1'b0;
+	  relay_write <= 1'b0;
+	  relay_sector <= 32'd0;
+	  core_sector <= 32'd0;
+@ 502 502 18
+	  // audio: a waiting software sector number goes first, then the player
+	  if(core_request == CORE_REQ_IDLE) begin
+		 if(relay_pending) begin
+			core_sector <= relay_sector;
+			core_request <= relay_write ? CORE_REQ_WRITE : CORE_REQ_READ;
+			audio_owner <= 1'b0;
+			relay_pending <= 1'b0;
+		 end else if(a_start && !data_strobe && !(start_any && direct_enable) &&
+		             !busy_int && !done_int && mcu_request != MCU_REQ_READ &&
+		             mcu_request != MCU_READY2WRITE) begin
+			core_sector <= a_sector;
+			core_request <= CORE_REQ_READ;
+			audio_owner <= 1'b1;
+		 end
+	  end
+
+`endif
+`ifndef NO_COMPANION
+@ 507 508 1
+		 if(start_any && direct_enable && core_request == CORE_REQ_IDLE && !relay_pending) begin
+@ 511 511 1
+			audio_owner <= 1'b0;
+@ 515 515 2
+
+
+@ 537 538 3
+			// audio: the player's reads do not count as "core busy": the
+			// software then asks at once, and its request goes next
+			data_out <= { card_stat, card_type, (relay_pending || (core_request != CORE_REQ_IDLE && !audio_owner)), mcu_wr_err };
+@ 564 567 3
+               if(byte_cnt == 4'd0) relay_sector[31:24] <= data_in;
+               if(byte_cnt == 4'd1) relay_sector[23:16] <= data_in;
+               if(byte_cnt == 4'd2) relay_sector[15: 8] <= data_in;
+@ 568 570 2
+                  relay_sector[ 7: 0] <= data_in;
+				  $display("sd_card.v: Core request %0d/%0d sector %0d/%8x", rstart, wstart, {relay_sector[31:8], data_in}, {relay_sector[31:8], data_in});
+@ 572 574 2
+				  if(start_any) relay_pending <= 1'b1;
+				  relay_write <= wstart_any;
+@ 806 807 2
+   .wr_err(wr_err_int),
+   .rd_err(rd_err_int)
+@ 809 810 1
+endmodule // sd_card_audio

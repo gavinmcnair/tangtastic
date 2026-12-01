@@ -1,0 +1,223 @@
+--- a/dkong_top.v
++++ b/dkong_top.v
+@@ -97,6 +97,9 @@
+ 
+ );
+ 
++// declared above its first use (Gowin and use before declaration)
++wire   W_H_BLANKn;
++wire   W_V_BLANKn;
+ assign O_H_BLANK = ~W_H_BLANKn;
+ assign O_V_BLANK = ~W_V_BLANKn;
+ 
+@@ -131,6 +134,11 @@
+ 
+ wire   [1:0]W_4H_Q;
+ wire   [7:0]W_5H_Q;
++// declared here, before their first use: Gowin silently disconnects a signal
++// used before its declaration (it removed the sprite DMA)
++wire         W_DREQ;
++wire         W_2PSL;
++wire   [2:0] W_AREF;
+ wire   [7:0]W_6H_Q;
+ wire   [4:0]W_3D_Q;
+ 
+@@ -146,8 +154,6 @@
+ //  H&V COUNTER
+ wire   [9:0]W_H_CNT;
+ //wire   [7:0]W_V_CNT;
+-wire   W_H_BLANKn;
+-wire   W_V_BLANKn;
+ wire   W_C_BLANKn;
+ 
+ 
+@@ -249,22 +255,16 @@
+ 
+ //========   INT RAM Interface  ==================================================
+ 
+-ram_1024_8_8 U_3C4C
+-(
+-	.I_CLKA(I_CLK_24576M),
+-	.I_ADDRA(W_CPU_A[9:0]),
+-	.I_DA(WI_D),
+-	.I_CEA(~W_RAM1_CSn),
+-	.I_WEA(~W_CPU_WRn),
+-	.O_DA(W_RAM1_DO),
+-
+-	.I_CLKB(I_CLK_24576M),
+-	.I_ADDRB(hs_address[9:0]),
+-	.I_DB(hs_data_in),
+-	.I_CEB(hs_cs_RAM1),
+-	.I_WEB(hs_write),
+-	.O_DB(hs_data_out_RAM1)
+-);
++ram_1024_8 U_3C4C
++(
++	.I_CLK(I_CLK_24576M),
++	.I_ADDR(W_CPU_A[9:0]),
++	.I_D(WI_D),
++	.I_CE(~W_RAM1_CSn),
++	.I_WE(~W_CPU_WRn),
++	.O_D(W_RAM1_DO)
++);
++assign hs_data_out_RAM1 = 8'h00;
+ 
+ ram_1024_8 U_3B4B
+ (
+@@ -276,22 +276,9 @@
+ 	.O_D(W_RAM2_DO)
+ );
+ 
+-ram_1024_8_8 U_DK3BRAM
+-(
+-	.I_CLKA(I_CLK_24576M),
+-	.I_ADDRA(W_CPU_A[9:0]),
+-	.I_DA(WI_D),
+-	.I_CEA(~W_RAMDK3B_CSn),
+-	.I_WEA(~W_CPU_WRn),
+-	.O_DA(W_RAMDK3B_DO),
+-
+-	.I_CLKB(I_CLK_24576M),
+-	.I_ADDRB(hs_address[9:0]),
+-	.I_DB(hs_data_in),
+-	.I_CEB(hs_cs_RAMDK3),
+-	.I_WEB(hs_write),
+-	.O_DB(hs_data_out_RAMDK3)
+-);
++// (the 1 KB of the DK3B bootleg is not built)
++assign W_RAMDK3B_DO = 8'h00;
++assign hs_data_out_RAMDK3 = 8'h00;
+ 
+ //=============== Sprite DMA ======================
+ 
+@@ -314,23 +301,22 @@
+ assign W_RAM3_DO = ~hs_access_RAM3 ? RAM3_DOUT : 8'b0;
+ assign hs_data_out_RAM3 = hs_access_RAM3 ? RAM3_DOUT : 8'b0;
+ 
+-ram_1024_8_8 U_3A4A
+-(
+-	//   A Port
+-	.I_CLKA(I_CLK_24576M),
+-	.I_ADDRA(RAM3_ADDR),
+-	.I_DA(RAM3_DIN),
+-	.I_CEA(RAM3_CE),
+-	.I_WEA(RAM3_WE),
+-	.O_DA(RAM3_DOUT),
+-	//   B Port
+-	.I_CLKB(I_CLK_24576M),
+-	.I_ADDRB(W_DMA_A),
+-	.I_DB(8'h00),
+-	.I_CEB(W_DMA_CE),
+-	.I_WEB(1'b0),
+-	.O_DB(W_DMA_D)
+-);
++// The sprite DMA reads this RAM while the processor is off its bus, so one
++// port serves both (as the two port RAM Gowin gave it a write mode this chip
++// does not have).
++wire       W_DMA_OWNS = ~W_CPU_BUSAKn;
++wire [7:0] W_RAM3_Q;
++ram_1024_8 U_3A4A
++(
++	.I_CLK(I_CLK_24576M),
++	.I_ADDR(W_DMA_OWNS ? W_DMA_A : RAM3_ADDR),
++	.I_D(RAM3_DIN),
++	.I_CE(W_DMA_OWNS ? W_DMA_CE : RAM3_CE),
++	.I_WE(!W_DMA_OWNS && RAM3_WE),
++	.O_D(W_RAM3_Q)
++);
++assign RAM3_DOUT = W_DMA_OWNS ? 8'h00 : W_RAM3_Q;
++assign W_DMA_D = W_RAM3_Q;
+ 
+ dkong_dma sprite_dma
+ (
+@@ -348,23 +334,16 @@
+ 	.O_DMA_CED(W_DMA_CEB)
+ );
+ 
+-ram_1024_8_8 U_6PR
+-(
+-	//   A Port
+-	.I_CLKA(I_CLK_24576M),
+-	.I_ADDRA(W_DMA_AB),
+-	.I_DA(W_DMA_DB),
+-	.I_CEA(W_DMA_CEB),
+-	.I_WEA(1'b1),
+-	.O_DA(),
+-	//   B Port
+-	.I_CLKB(I_CLK_24576M),
+-	.I_ADDRB(W_OBJ_AB[9:0]),
+-	.I_DB(8'h00),
+-	.I_CEB(1'b1),
+-	.I_WEB(1'b0),
+-	.O_DB(W_OBJ_DI)
+-);
++// The sprite RAM (U 6PR): the DMA only writes, the video only reads. Written
++// out as such: as the general two port RAM Gowin gave it a write mode this chip
++// does not have.
++reg [7:0] sprite_ram [0:1023];
++reg [7:0] sprite_q;
++always @(posedge I_CLK_24576M) begin
++	if (W_DMA_CEB) sprite_ram[W_DMA_AB] <= W_DMA_DB;
++	sprite_q <= sprite_ram[W_OBJ_AB[9:0]];
++end
++assign W_OBJ_DI = sprite_q;
+ 
+ //=========== SW Interface ========================================================
+ wire        W_SACK;
+@@ -422,8 +401,8 @@
+ 
+ wire   W_DISPLAY = W_5H_Q[1]; // radar enable
+ wire   W_FLIPn = I_PESTPLCE ^ W_5H_Q[2];
+-wire   W_2PSL  = W_5H_Q[3];
+-wire   W_DREQ  = W_5H_Q[5]; // DMA Trigger
++assign W_2PSL  = W_5H_Q[3];
++assign W_DREQ  = W_5H_Q[5]; // DMA Trigger
+ 
+ //===========   VIDEO MODULE ( Donkey Kong )   ===================================
+ //========  Assign Wire  =========================================================
+@@ -468,7 +447,7 @@
+ 	.CLK_12M_EN(W_CLK_12288M_EN),
+ 	.I_PESTPLCE(I_PESTPLCE),
+ 	.I_AB(),
+-	.I_DB(/*W_2N_DO*/),
++	
+ 	.I_OBJ_D(W_OBJ_DI),
+ 	.I_OBJ_WRn(1'b1),
+ 	.I_OBJ_RDn(1'b1),
+@@ -527,31 +506,16 @@
+ wire W_NOISE;
+ wire W_DISPLAY_O;
+ 
+-radarscp_stars rstars
+-(
+-	.CLK_24M(W_CLK_24576M),
+-	.CLK_EN(W_CLK_12288M),
+-	.RESETn(W_RESETn),
+-	.O_RADARn(W_RADARn),
+-	.O_STARn(W_STARn),
+-	.O_NOISE(W_NOISE),
+-	.O_DISPLAY(W_DISPLAY_O),
+-	.I_DISPLAY(W_DISPLAY),
+-	.I_VBLKn(W_V_BLANKn),
+-	.I_H_CNT(W_H_CNT),
+-	.I_FLIPn(W_FLIPn),
+-	.I_SOU2(W_6H_Q[2]),
+-
+-	.DL_ADDR(DL_ADDR),
+-	.DL_WR(DL_WR),
+-	.DL_DATA(DL_DATA)
+-);
++// (Radar Scope's star field and grid are not built)
++assign W_RADARn = 1'b1;
++assign W_STARn = 1'b1;
++assign W_NOISE = 1'b0;
++assign W_DISPLAY_O = 1'b0;
+ 
+ assign O_PIX = W_H_CNT[0];
+ wire [3:0] W_RED;
+ wire [3:0] W_GREEN;
+ wire [3:0] W_BLUE;
+-wire [2:0] W_AREF;
+ wire [2:0] W_GRID = {3{W_L_CMPBLKn & W_DISPLAY_O & ~W_RADARn & I_RADARSCP}} & W_AREF;
+ wire       W_STAR = W_L_CMPBLKn & W_NOISE & ~W_STARn & I_RADARSCP;
+ wire [4:0] W_RED_TOTAL = W_RED + {W_GRID[0] | W_STAR, 3'b000};

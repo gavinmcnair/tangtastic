@@ -1,0 +1,14 @@
+--- a/companion_rom_loader.v	2026-11-26 21:40:38
++++ b/companion_rom_loader.v	2026-11-26 21:40:38
+@@ -63,8 +63,9 @@
+     assign sd_rstart = state == REQUEST;
+     assign sd_active = state == REQUEST || state == TRANSFER || dirty;
+ 
+-    // the sector buffer, one block RAM
+-    reg [7:0] sector_buf [0:511];
++    // the sector buffer. This core has no block RAM left: it is built from
++    // look-up table RAM.
++    reg [7:0] sector_buf [0:511] /* synthesis syn_ramstyle = "distributed_ram" */;
+     reg [7:0] buf_q;
+     wire      buf_we = sd_outen && (state == REQUEST || state == TRANSFER) && !dirty;
+     always @(posedge clk) begin

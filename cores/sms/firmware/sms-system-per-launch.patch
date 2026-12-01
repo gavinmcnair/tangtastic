@@ -1,0 +1,35 @@
+Master System / Game Gear: choose the console from the file name at a launch.
+
+Written by the SMS core agent on 2026-11-28; NOT applied, NOT compiled, never
+run. Apply from the project root:  git apply sms/firmware/sms-system-per-launch.patch
+
+diff --git a/pico/firmware/src/main.c b/pico/firmware/src/main.c
+index 3f61a67..1662170 100644
+--- a/pico/firmware/src/main.c
++++ b/pico/firmware/src/main.c
+@@ -5,6 +5,7 @@
+ 
+ #include <stdio.h>
+ #include <string.h>
++#include <strings.h>
+ #include "../mcu_hw.h"
+ 
+ #include "../config.h"
+@@ -249,6 +250,17 @@ bool core_session_start(void) {
+     if(model >= 0) menu_set_value('Y', model);
+   }
+ 
++  // Master System / Game Gear: a cartridge header cannot always tell the two
++  // apart ("Prince of Persia.sms" carries a Game Gear region and starts as
++  // one), the file name can. For this launch a .sms file in the cartridge drive
++  // is a Master System ('M' = 1); anything else goes back to Auto, so that an
++  // 'M' = 1 kept in sms.ini cannot turn a .gg cartridge into a Master System.
++  // The settings file is not written; F12 "System" still changes it afterwards.
++  if(cfg && cfg->name && !strcmp(cfg->name, "SMS") && pending_applied) {
++    const char *dot = strrchr(pending[0], '.');   // empty unless drive 0 got one
++    menu_set_value('M', dot && !strcasecmp(dot, ".sms") ? 1 : 0);
++  }
++
+ #ifdef ENABLE_CORE_SWITCH
+   mcu_hw_guard_feed();
+ #endif

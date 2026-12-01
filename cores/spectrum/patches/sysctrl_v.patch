@@ -1,0 +1,32 @@
+--- a/src/mistle/sysctrl.v
++++ b/src/mistle/sysctrl.v
+@@ -21,6 +21,8 @@
+   output 	    system_reset,
+   output reg	    system_joystick_type,
+   output reg	    system_tape_autoload,
++  output reg	    system_fast_load,
++  output reg [2:0]  system_sound,
+ 		
+   input [1:0]	    buttons, // S0 and S1 buttons on Tang Nano 20k
+ 
+@@ -70,6 +72,8 @@
+       main_reset <= 1'b1;
+       system_joystick_type <= 1'b0;  // default joystick interface II      
+       system_tape_autoload <= 1'b0;  // default tape autoload off
++      system_fast_load <= 1'b1;      // default tape loading fast
++      system_sound <= 3'd0;          // default sound original
+   
+       buttons_irq_enable <= 1'b1;  // allow buttons irq
+       int_ack <= 8'h00;
+@@ -142,6 +146,11 @@
+                    if(id == "J") system_joystick_type <= data_in[0];
+                    // Value "A": Tape autoload off(0) or on(1)
+                    if(id == "A") system_tape_autoload <= data_in[0];
++                   // Value "L": Tape loading Slow(0) or Fast(1)
++                   if(id == "L") system_fast_load <= data_in[0];
++                   // Value "S": Sound Original(0), Clean(1), Wide(2),
++                   // Hollow(3), Echo(4) or Bass(5)
++                   if(id == "S") system_sound <= data_in[2:0];
+                 end
+             end
+ 

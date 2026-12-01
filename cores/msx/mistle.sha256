@@ -1,0 +1,3 @@
+e51ae13000f7f16adf65e968032d521fb417937d0c3d8e130f7b2cb105aaaa83  vendor/mistle/sd_card.v  cores/amiga500/upstream/src/misc/sd_card.v
+a2995014bb0b58394005f04113e91add2a47c40f945cad23da8d5fe09a2e9e0b  vendor/mistle/sd_rw.v  cores/amiga500/upstream/src/misc/sd_rw.v
+326c978137b9ac80cef0d6b1349382d8f12e7620befc2dd8826957a11767086b  vendor/mistle/sdcmd_ctrl.v  cores/amiga500/upstream/src/misc/sdcmd_ctrl.v

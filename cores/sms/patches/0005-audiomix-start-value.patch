@@ -1,0 +1,14 @@
+diff --color -ruN a/engine/audiomix.v b/engine/audiomix.v
+--- a/engine/audiomix.v	2026-11-26 00:20:48
++++ b/engine/audiomix.v	2026-11-26 00:20:48
+@@ -17,7 +17,9 @@
+    wire signed [16:0]   sum;
+    wire                 overflow;
+    wire signed [16:0]   clipped;
+-   reg                  toggle;
++   // tang-sms: given its power-up value (a simulator starts it unknown,
++   // and it only ever inverts itself)
++   reg                  toggle = 1'b0;
+    
+    assign in1 = (toggle == 1'b0) ? audio_in_l1 : audio_in_r1;
+    assign in2 = (toggle == 1'b0) ? audio_in_l2 : audio_in_r2;

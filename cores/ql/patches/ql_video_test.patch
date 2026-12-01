@@ -1,0 +1,39 @@
+--- a/src/ql_video_test.sv
++++ b/rtl/ql_video_test.sv
+@@ -1,9 +1,12 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_video_test(
+     input  wire        clk_bus,
+     input  wire        clk_pixel,
+     input  wire        reset,
++    input  wire        reset_pixel,     // reset, synchronised to clk_pixel
+     input  wire        core_reset,
+     input  wire [2:0]  video_mode,
++    input  wire        small_screen,
+     input  wire        snapshot_valid,
+     input  wire [21:0] snapshot_base,
+     input  wire        snapshot_buffer_select,
+@@ -49,10 +52,11 @@
+ 
+     ql_hdmi_window hdmi_window (
+         .clk(clk_pixel),
+-        .reset(reset),
++        .reset(reset_pixel),
+         .x(x),
+         .y(y),
+         .video_mode(video_mode),
++        .small_screen(small_screen),
+         .visible(visible_now),
+         .ql_area(ql_area_now),
+         .ql_fetch_start(ql_fetch_start_now),
+@@ -61,8 +65,9 @@
+         .ql_y(ql_y_now)
+     );
+ 
++    // The HDMI encoder counts the same raster: both start from reset_pixel.
+     always @(posedge clk_pixel) begin
+-        if (reset) begin
++        if (reset_pixel) begin
+             x <= 11'd0;
+             y <= 10'd0;
+         end else begin

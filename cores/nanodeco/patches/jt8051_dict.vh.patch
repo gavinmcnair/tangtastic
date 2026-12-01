@@ -1,0 +1,13 @@
+--- a/inc/jt8051_dict.vh	2026-11-29 15:17:38
++++ b/inc/jt8051_dict.vh	2026-11-29 15:17:38
+@@ -355,8 +355,8 @@
+ 
+ wire [11:0] pidx_a = ucode_base + {6'd0, nx_uaddr[5:0]};
+ always @(posedge clk) pidx_hi <= pidx_a[11];
+-nd_rom9x1 #(.FILE("pidx9_0.hex")) u_pidx0( .clk(clk), .a(pidx_a[10:0]), .q(pidx_q0) );
+-nd_rom9x1 #(.FILE("pidx9_1.hex")) u_pidx1( .clk(clk), .a(pidx_a[10:0]), .q(pidx_q1) );
++nd_rom9x1 #(.FILE("pidx9_0.uc")) u_pidx0( .clk(clk), .a(pidx_a[10:0]), .q(pidx_q0) );
++nd_rom9x1 #(.FILE("pidx9_1.uc")) u_pidx1( .clk(clk), .a(pidx_a[10:0]), .q(pidx_q1) );
+ assign ucode_iq = pidx_hi ? pidx_q1[7:0] : pidx_q0[7:0];
+ always @(posedge clk) ucode_q <= ucode_dict[ ucode_iq ];
+ assign ucode_data = ucode_q;

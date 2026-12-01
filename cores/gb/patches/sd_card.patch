@@ -1,0 +1,18 @@
+--- a/vendor/nanomig/src/misc/sd_card.v
++++ b/vendor/nanomig/src/misc/sd_card.v
+@@ -88,6 +88,7 @@
+     input [7:0]		  wstart, 
+     input [31:0]	  rsector,
+ 	output reg [2:0]  rsrc, // source currently being process and for which 
++	output wire		  core_active, // a request of the core is held or in progress
+     output			  rbusy, //        busy and done are valid
+     output			  rdone,
+ 
+@@ -152,6 +153,7 @@
+ // handled. This will prevent the core from seeing external MCU transfers and assuming
+ // its own request is being handled
+ wire core_in_progress = (core_request == CORE_READING) || (core_request == CORE_WRITING);   
++assign core_active = core_request != CORE_REQ_IDLE;
+ assign rbusy = core_in_progress?busy_int:1'b0;
+ assign rdone = core_in_progress?done_int:1'b0;   
+    

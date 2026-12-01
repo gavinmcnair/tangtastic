@@ -1,0 +1,29 @@
+--- a/fx68kAlu.sv	2026-11-29 15:18:33
++++ b/fx68kAlu.sv	2026-11-29 15:18:33
+@@ -642,7 +642,10 @@
+ 		endcase
+ 	end
+ 
++	// NanoDeco: declared here and given a value on every path, so no latch
++	reg [1:0] stype;
+ 	always_comb begin
++		stype = ird[ 4:3];
+ 		unique case( ird[15:12])
+ 
+ 		'h4:  begin
+@@ -718,7 +721,6 @@
+ 				row = `ALU_ROW_02;			// add/adda
+ 		'he:
+ 			begin
+-				reg [1:0] stype;
+ 				
+ 				if( size11)					// memory shift/rotate
+ 					stype = ird[ 10:9];
+@@ -778,6 +780,7 @@
+ 	logic [MASK_NBITS-1:0] ccrMask1;
+ 
+ 	always_comb begin
++		ccrMask = CUNUSED;	// NanoDeco: no latch for the unused cells
+ 		unique case( col)
+ 		1:			ccrMask = ccrMask1;
+ 		

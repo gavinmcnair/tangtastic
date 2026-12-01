@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config name="QL" version="0">
+  <actions>
+    <action name="init">
+      <load file="ql.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="ql.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="20"/>
+      <set id="R" value="0"/>
+      <hide/>
+    </action>
+    <action name="save_reset">
+      <save file="ql.ini"/>
+      <set id="R" value="1"/>
+      <delay ms="20"/>
+      <set id="R" value="0"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+  <menu label="Sinclair QL">
+    <fileselector label="Microdrive 1:" ext="mdv;ql" index="0" action="hide"/>
+    <button label="Reset QL" action="reset"/>
+    <menu label="System">
+      <list label="RAM:" id="M" default="1" action="save_reset">
+        <listentry label="128 KiB" value="0"/>
+        <listentry label="640 KiB" value="1"/>
+        <listentry label="896 KiB" value="2"/>
+      </list>
+      <list label="CPU:" id="C" default="0">
+        <listentry label="QL" value="0"/>
+        <listentry label="16 MHz" value="1"/>
+        <listentry label="24 MHz" value="2"/>
+      </list>
+      <list label="Drive speed:" id="T" default="0">
+        <listentry label="Authentic" value="0"/>
+        <listentry label="Turbo" value="1"/>
+      </list>
+      <list label="Pause:" id="P" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <fileselector label="QL ROM:" ext="rom;bin" index="2" action="save_reset"/>
+      <fileselector label="IPC ROM:" ext="hex;bin;rom" index="3" action="save_reset"/>
+      <fileselector label="QL-SD image:" ext="win;qxl" index="1" action="save"/>
+    </menu>
+    <menu label="Display">
+      <list label="Screen:" id="Z" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x600" value="1"/>
+      </list>
+      <list label="Video mode:" id="A" default="3">
+        <listentry label="60 Hz Sharp" value="3"/>
+        <listentry label="60 Hz Large" value="4"/>
+        <listentry label="60 Hz Fit" value="5"/>
+        <listentry label="50 Hz Sharp" value="0"/>
+        <listentry label="50 Hz Large" value="1"/>
+        <listentry label="50 Hz Fit" value="2"/>
+      </list>
+    </menu>
+    <menu label="Keys and pads">
+      <list label="Keyboard:" id="H" default="0">
+        <listentry label="QWERTY" value="0"/>
+        <listentry label="AZERTY" value="1"/>
+      </list>
+      <list label="QL ROM keys:" id="K" default="0">
+        <listentry label="English" value="0"/>
+        <listentry label="French" value="1"/>
+      </list>
+      <list label="First pad:" id="J" default="0">
+        <listentry label="CTL1 cursor" value="0"/>
+        <listentry label="CTL2 F keys" value="1"/>
+      </list>
+    </menu>
+    <button label="Save settings" action="save"/>
+  </menu>
+</config>

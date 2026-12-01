@@ -1,0 +1,26 @@
+--- a/pico/firmware/src/cpc_autotype.h
++++ b/pico/firmware/src/cpc_autotype.h
+@@ -8,6 +8,8 @@
+ //     Old Game [464][run=disc].dsk   runs it on the CPC 464
+ //     Any other.dsk                   types  run"disc  and Return
+ //     Data Disk [noauto].dsk          types nothing
++//     Some Tape.cdt / .tzx            types  |tape, run"  and two Returns
++//                                     ([464] in the name: run" and two Returns)
+ // Without a model tag the model of cpc.ini is kept.
+ //
+ // Plain C with no dependencies, so cpc/sim/run.sh can test it on the Mac and
+@@ -83,6 +85,14 @@
+     strcpy(out, "|cpm\n");
+     return true;
+   }
++  // a tape (slot 2): select the tape drive (|tape, AMSDOS machines only), then
++  // run" and one more Return for "Press PLAY then any key": the keyboard buffer
++  // holds it until BASIC asks. The 464 has no AMSDOS without a disk: no |tape.
++  size_t tl = strlen(plain);
++  if(tl > 4 && (!strcmp(plain + tl - 4, ".cdt") || !strcmp(plain + tl - 4, ".tzx")) && cap >= 16) {
++    strcpy(out, strstr(plain, "[464]") ? "run\"\n\n" : "|tape\nrun\"\n\n");
++    return true;
++  }
+   // most disks start this way (a tape or the BASIC prompt gets nothing)
+   size_t length = strlen(plain);
+   if(length > 4 && !strcmp(plain + length - 4, ".dsk") && cap >= 10) {

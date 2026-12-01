@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Data East (NanoDeco) core: menu shown by the system over the picture -->
+<config name="NanoDeco" version="0">
+  <actions>
+    <action name="init">
+      <load file="nanodeco.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="nanodeco.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="Data East">
+    <fileselector label="Game" ext="deco" index="0" action="hide"/>
+    <menu label="Game settings">
+      <list label="Lives:" id="L" default="0">
+        <listentry label="Default" value="0"/>
+        <listentry label="1" value="1"/>
+        <listentry label="3" value="2"/>
+        <listentry label="5" value="3"/>
+        <listentry label="Infinite" value="4"/>
+      </list>
+      <list label="Difficulty:" id="D" default="0">
+        <listentry label="Default" value="0"/>
+        <listentry label="Easy" value="1"/>
+        <listentry label="Normal" value="2"/>
+        <listentry label="Hard" value="3"/>
+        <listentry label="Hardest" value="4"/>
+      </list>
+      <button label="Apply and reset" action="reset_hide"/>
+    </menu>
+    <list label="Volume:" id="A" default="3">
+      <listentry label="Mute" value="0"/>
+      <listentry label="25%" value="1"/>
+      <listentry label="50%" value="2"/>
+      <listentry label="100%" value="3"/>
+    </list>
+    <button label="Save settings" action="save"/>
+    <button label="Reset" action="reset_hide"/>
+  </menu>
+</config>

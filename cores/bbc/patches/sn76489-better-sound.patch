@@ -1,0 +1,25 @@
+--- a/sn76489.vhd
++++ b/sn76489.vhd
+@@ -134,6 +134,9 @@
+    ; mix_audio_o        : out    unsigned(13 downto 0)
+    ; pcm14s_o           : out    unsigned(13 downto 0)
+    ; strobe_o           : out    std_logic
++                        -- the registers as they stand, for rtl/bbc_sound.v:
++                        -- periods, levels after the volume table, noise output
++   ; regs_o             : out    std_logic_vector(78 downto 0)
+ );
+ end sn76489_audio;
+ 
+@@ -294,6 +297,12 @@
+ 
+ begin
+ 
++   regs_o <= noise_lfsr_r(0)
++           & std_logic_vector(noise_level_r) & std_logic_vector(ch_c_level_r)
++           & std_logic_vector(ch_b_level_r) & std_logic_vector(ch_a_level_r)
++           & std_logic_vector(ch_c_period_r) & std_logic_vector(ch_b_period_r)
++           & std_logic_vector(ch_a_period_r);
++
+    -- Output strobe
+    strobe_o <= en_cnt_r;
+ 

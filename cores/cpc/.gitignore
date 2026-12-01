@@ -1,0 +1,5 @@
+upstream/
+build/
+sim/out/
+build.log
+build_gowin.log

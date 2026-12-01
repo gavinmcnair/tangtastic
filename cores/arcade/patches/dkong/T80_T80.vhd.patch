@@ -1,0 +1,20 @@
+--- a/T80/T80.vhd
++++ b/T80/T80.vhd
+@@ -126,6 +126,8 @@
+ 		DIRSet     : in  std_logic := '0';
+ 		DIR        : in  std_logic_vector(211 downto 0) := (others => '0') -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
+ 	);
++	attribute syn_romstyle : string;
++	attribute syn_romstyle of T80 : entity is "logic";
+ end T80;
+ 
+ architecture rtl of T80 is
+@@ -674,7 +676,7 @@
+ 						F(Flag_N) <= DI_Reg(7);
+ 						F(Flag_C) <= ioq(8);
+ 						F(Flag_H) <= ioq(8);
+-						ioq := (ioq and x"7") xor ('0'&BusA);
++						ioq := (ioq and "000000111") xor ('0'&BusA);
+ 						F(Flag_P) <= not (ioq(0) xor ioq(1) xor ioq(2) xor ioq(3) xor ioq(4) xor ioq(5) xor ioq(6) xor ioq(7));
+ 					end if;
+ 

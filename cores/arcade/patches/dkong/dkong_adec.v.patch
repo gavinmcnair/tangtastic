@@ -1,0 +1,26 @@
+--- a/dkong_adec.v
++++ b/dkong_adec.v
+@@ -132,14 +132,20 @@
+ //  CPU NMI
+ wire  W_VBLK = ~I_VBLK_n;
+ reg   O_NMI_n;
++// The board's flip-flop is clocked by VBLK itself and held clear while the NMI
++// is masked, so only an edge that happens while it is enabled sets it. The edge
++// detector's memory must therefore follow VBLK all the time: when it stood
++// still while masked, enabling the NMI during blanking gave a false edge and an
++// NMI at once (the game enables it there during its start-up).
++reg   W_VBLK_D;
++always@(posedge I_CLK24M)
++	W_VBLK_D <= W_VBLK;
++
+ always@(posedge I_CLK24M or negedge W_5H_Q[4])
+ begin
+-	reg W_VBLK_D;
+-
+ 	if(~W_5H_Q[4])
+ 		O_NMI_n <= 1'b1;
+ 	else begin
+-		W_VBLK_D <= W_VBLK;
+ 		if (!W_VBLK_D & W_VBLK)	O_NMI_n <= 1'b0;
+ 	end
+ end

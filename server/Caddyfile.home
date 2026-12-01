@@ -1,0 +1,69 @@
+# A server for the games box on a home network only: HTTPS signed by this
+# computer's own certificate authority. docs/server.md. The box is given
+# that authority's certificate as a file on its SD card (export_root.sh).
+#
+# Change one thing: tangserver.local below, to the name the box will use for this
+# computer (or set TANG_NAME). A name, not a number.
+# The files:      /srv/tang                  (TANG_ROOT)
+# The password:   /etc/caddy/tang-auth/*.users   made by set_password.sh
+#                 (TANG_AUTH_DIR). With no such file everything is refused.
+# The router must NOT forward anything to this computer.
+{
+	# never put a certificate into this computer's own trust store
+	skip_install_trust
+	# only the HTTPS port is opened
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{$TANG_NAME:tangserver.local} {
+	tls internal
+	# >>> tang files (the same in every Caddyfile here: the tests compare them)
+	root * "{$TANG_ROOT:/srv/tang}"
+	log {
+		output stdout
+		format json
+	}
+	header {
+		# keep what you fetch, ask whether it changed; a proxy in between
+		# must neither keep a copy for others nor repack the bytes
+		Cache-Control "private, no-cache, no-transform"
+		X-Content-Type-Options nosniff
+		# the box has room for 1024 bytes of reply headers
+		-Server
+		-Alt-Svc
+	}
+	route {
+		# first: nothing at all without the password
+		basic_auth {
+			import "{$TANG_AUTH_DIR:/etc/caddy/tang-auth}/*.users"
+		}
+		@writes not method GET HEAD
+		header @writes Allow "GET, HEAD"
+		respond @writes 405
+		# hidden files and folders, and the tags kept beside the files
+		@hidden path_regexp (^|/|\\)\.
+		respond @hidden 404
+		@tags path *.etag
+		respond @tags 404
+		# never add "encode": the box needs the length of every reply
+		# Through a proxy or CDN, whole files: one that asks for gzip itself
+		# and unpacks it for the box takes the length off the reply (Cloudflare,
+		# 1 Dec), and the box needs the length. The header only picks the packing.
+		@proxied header X-Forwarded-For *
+		file_server @proxied {
+			index .index.html
+			etag_file_extensions .etag
+			hide *.etag
+		}
+		file_server {
+			index .index.html
+			precompressed gzip
+			etag_file_extensions .etag
+			hide *.etag
+		}
+	}
+	# <<< tang files
+}

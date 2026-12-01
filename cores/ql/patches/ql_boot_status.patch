@@ -1,0 +1,93 @@
+--- a/src/ql_boot_status.sv
++++ b/rtl/ql_boot_status.sv
+@@ -1,3 +1,4 @@
++// Modified from NanoQL v0.3.9 for this system, 2026-11-29: see patches/.
+ module ql_boot_status (
+     input  wire        clk,
+     input  wire        reset,
+@@ -30,40 +31,40 @@
+         begin
+             text = {32{8'h20}};
+             if (line == 3'd0) begin
+-                text = {"NANOQL STARTUP", {18{8'h20}}};
++                text = {"SINCLAIR QL", {21{8'h20}}};
+             end else begin
+                 case (message_status)
+                     STATUS_MEMORY: begin
+                         if (line == 3'd1)
+-                            text = {"INITIALIZING SDRAM", {14{8'h20}}};
++                            text = {"CHECKING MEMORY", {17{8'h20}}};
+                         else if (line == 3'd2)
+                             text = {"PLEASE WAIT", {21{8'h20}}};
+                     end
+                     STATUS_WAIT: begin
+                         if (line == 3'd1)
+-                            text = {"WAITING FOR BL616", {15{8'h20}}};
++                            text = {"WAITING FOR THE SYSTEM", {10{8'h20}}};
+                         else if (line == 3'd2)
+-                            text = {"AUTOMATIC RETRY ACTIVE", {10{8'h20}}};
++                            text = {"PLEASE WAIT", {21{8'h20}}};
+                     end
+                     STATUS_BL616: begin
+                         if (line == 3'd1)
+-                            text = {"BL616 COMPANION NOT READY", {7{8'h20}}};
++                            text = {"THE SYSTEM IS NOT READY", {9{8'h20}}};
+                         else if (line == 3'd2)
+-                            text = {"SELECT NORMAL MODE", {14{8'h20}}};
++                            text = {"PLEASE WAIT", {21{8'h20}}};
+                         else if (line == 3'd3)
+-                            text = {"DISCONNECT PC DATA USB", {10{8'h20}}};
++                            text = {32{8'h20}};
+                     end
+                     STATUS_ROM_MISSING: begin
+                         if (line == 3'd1)
+-                            text = {"SELECT QL AND IPC ROM", {11{8'h20}}};
++                            text = {"NO QL ROM LOADED", {16{8'h20}}};
+                         else if (line == 3'd2)
+-                            text = {"OPEN MENU WITH F12", {14{8'h20}}};
++                            text = {"START QL BASIC FROM THE LIST", {4{8'h20}}};
+                         else if (line == 3'd3)
+-                            text = {"THEN CHOOSE BOTH FILES", {10{8'h20}}};
++                            text = {"OR F12 THEN SYSTEM, QL ROM", {6{8'h20}}};
+                     end
+                     STATUS_LOADING: begin
+                         if (line == 3'd1)
+-                            text = {"LOADING QL.ROM", {18{8'h20}}};
++                            text = {"LOADING THE QL ROM", {14{8'h20}}};
+                     end
+                     STATUS_ROM_FAILED: begin
+                         if (line == 3'd1)
+@@ -73,9 +74,9 @@
+                     end
+                     STATUS_RESET_HELD: begin
+                         if (line == 3'd1)
+-                            text = {"BL616 IS HOLDING RESET", {10{8'h20}}};
++                            text = {"HELD IN RESET", {19{8'h20}}};
+                         else if (line == 3'd2)
+-                            text = {"SELECT NORMAL MODE", {14{8'h20}}};
++                            text = {"PLEASE WAIT", {21{8'h20}}};
+                     end
+                     STATUS_QSOUND_FAIL: begin
+                         if (line == 3'd1)
+@@ -89,11 +90,11 @@
+                     end
+                     STATUS_IPC_MISSING: begin
+                         if (line == 3'd1)
+-                            text = {"SELECT QL AND IPC ROM", {11{8'h20}}};
++                            text = {"NO QL ROM LOADED", {16{8'h20}}};
+                         else if (line == 3'd2)
+                             text = {"OPEN MENU WITH F12", {14{8'h20}}};
+                         else if (line == 3'd3)
+-                            text = {"THEN CHOOSE BOTH FILES", {10{8'h20}}};
++                            text = {"THEN SYSTEM AND QL ROM", {10{8'h20}}};
+                     end
+                     STATUS_IPC_LOADING: begin
+                         if (line == 3'd1)
+@@ -157,6 +158,7 @@
+                 "7": glyph = {5'b11111,5'b00001,5'b00010,5'b00100,5'b01000,5'b01000,5'b01000};
+                 "8": glyph = {5'b01110,5'b10001,5'b10001,5'b01110,5'b10001,5'b10001,5'b01110};
+                 "9": glyph = {5'b01110,5'b10001,5'b10001,5'b01111,5'b00001,5'b00001,5'b01110};
++                ",": glyph = {5'b00000,5'b00000,5'b00000,5'b00000,5'b00110,5'b00100,5'b01000};
+                 ".": glyph = {5'b00000,5'b00000,5'b00000,5'b00000,5'b00000,5'b00110,5'b00110};
+                 default: glyph = 35'd0;
+             endcase

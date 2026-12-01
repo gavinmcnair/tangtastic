@@ -1,0 +1,43 @@
+--- a/bbc_micro_core.vhd
++++ b/bbc_micro_core.vhd
+@@ -147,6 +147,10 @@
+         -- Discrete PSG Audio
+         psg_audio      : out   signed(17 downto 0);
+         psg_strobe     : out   std_logic;
++        -- for rtl/bbc_sound.v: the sound chip's registers, and leave the
++        -- chip itself out of the mix
++        psg_regs       : out   std_logic_vector(78 downto 0);
++        psg_mute       : in    std_logic := '0';
+         psg_spdif      : out   std_logic;
+ 
+         -- Discrete M5K Audio
+@@ -1747,7 +1751,8 @@
+             ce_n_i => '0',
+             mix_audio_o => open,
+             pcm14s_o => psg_ao_pcm, -- 14 bit signed
+-            strobe_o => psg_strobe_raw
++            strobe_o => psg_strobe_raw,
++            regs_o => psg_regs
+             );
+ 
+     -- Standard 18-bit signed audio
+@@ -1956,6 +1961,7 @@
+         signal mixer_l         : signed(19 downto 0);
+         signal mixer_r         : signed(19 downto 0);
+         signal channel1        : signed(17 downto 0);
++        signal chip_in         : signed(17 downto 0);
+         signal mixer_strobe    : std_logic;
+         signal clip_l          : std_logic;
+         signal clip_r          : std_logic;
+@@ -1972,8 +1978,9 @@
+         -- first. This works acceptably because PSG sample rate is
+         -- 250KHz and Speech sample rate is 7.8125KHz, which is a
+         -- factor of 32 slower.
+-        channel1 <= psg_audio_int + speech_audio_int when IncludeSpeech else
+-                    psg_audio_int;
++        chip_in <= (others => '0') when psg_mute = '1' else psg_audio_int;
++        channel1 <= chip_in + speech_audio_int when IncludeSpeech else
++                    chip_in;
+ 
+         -- Order: 3, 2, 1, 0
+         channel_clken <= "1111";

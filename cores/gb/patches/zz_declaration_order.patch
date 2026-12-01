@@ -1,0 +1,476 @@
+--- a/vendor/opgbc/rtl/sys/memsys.sv
++++ b/vendor/opgbc/rtl/sys/memsys.sv
+@@ -42,6 +42,9 @@
+     input       [7:0] lb_raddr,
+     output reg [31:0] lb_q
+ );
++
++// declarations moved up: they are used before their old place
++reg [1:0] rd_owner;
+ 
+ // ------------------------------------------------------------ line request sync
+ reg [2:0] lr_sync;
+@@ -99,7 +102,7 @@
+ // Only one read is in flight at a time (the controller returns the data before it
+ // accepts the next access), so the owner of the last accepted read gets lp_rvalid.
+ reg       we_q;
+-reg [1:0] rd_owner;
++// declared above: rd_owner
+ always @(posedge clk) begin
+     sel_q <= sel;
+     we_q  <= lp_we;
+--- a/vendor/opgbc/rtl/gb/cart.v
++++ b/vendor/opgbc/rtl/gb/cart.v
+@@ -77,6 +77,31 @@
+ 	output [15:0] Savestate_CRAM_Q,
+ 	output        rumbling
+ );
++
++// declarations moved up: they are used before their old place
++reg [7:0] cart_mbc_type;
++wire [3:0] ram_mask;
++reg [8:0] rom_mask;
++wire mbc1;
++wire mbc2;
++wire mbc3;
++wire mbc30;
++wire mbc5;
++wire mbc6;
++wire mbc7;
++wire rocket;
++wire megaduck_en;
++wire gb_camera;
++wire tama;
++wire HuC3;
++wire HuC1;
++wire wisdom_tree;
++wire mani161;
++wire cart_rumbling;
++reg mbc1m, mmm01;
++reg sachen, sachen_t1, sachen_t2;
++reg [2:0] mapper_sel_r;
++wire [7:0] cram_q;
+ ///////////////////////////////////////////////////
+ 
+ 
+@@ -194,7 +219,7 @@
+ 
+ // extract header fields extracted from cartridge
+ // during download
+-reg [7:0] cart_mbc_type;
++// declared above: cart_mbc_type
+ reg [7:0] cart_rom_size;
+ reg [7:0] cart_ram_size;
+ reg       cart_cgb_flag;
+@@ -203,7 +228,7 @@
+ reg [15:0] cart_logo_data[0:7];
+ 
+ // RAM size
+-wire [3:0] ram_mask =                  // 0 - no ram
++assign ram_mask =                  // 0 - no ram
+ 	   (ram_size == 1)?4'b0000:   // 1 - 2k, 1 bank
+ 	   (ram_size == 2)?4'b0000:   // 2 - 8k, 1 bank
+ 	   (ram_size == 3)?4'b0011:   // 3 - 32k, 4 banks
+@@ -228,35 +253,35 @@
+                             9'b001111111;  //$54 - 96 banks = 1.5M
+ */
+ 
+-reg [8:0] rom_mask; // get mask from file size
+-
+-wire mbc1 = (mapper_sel_r == 3'd3) || (cart_mbc_type == 1) || (cart_mbc_type == 2) || (cart_mbc_type == 3);
+-wire mbc2 = (cart_mbc_type == 5) || (cart_mbc_type == 6);
++// declared above: rom_mask // get mask from file size
++
++assign mbc1 = (mapper_sel_r == 3'd3) || (cart_mbc_type == 1) || (cart_mbc_type == 2) || (cart_mbc_type == 3);
++assign mbc2 = (cart_mbc_type == 5) || (cart_mbc_type == 6);
+ //wire mmm01 = (cart_mbc_type == 11) || (cart_mbc_type == 12) || (cart_mbc_type == 13) || (cart_mbc_type == 14);
+-wire mbc3 = (mapper_sel_r == 3'd4) || (cart_mbc_type == 15) || (cart_mbc_type == 16) || (cart_mbc_type == 17) || (cart_mbc_type == 18) || (cart_mbc_type == 19);
+-wire mbc30 = mbc3 && ( (cart_rom_size == 7) || (ram_size == 5) );
++assign mbc3 = (mapper_sel_r == 3'd4) || (cart_mbc_type == 15) || (cart_mbc_type == 16) || (cart_mbc_type == 17) || (cart_mbc_type == 18) || (cart_mbc_type == 19);
++assign mbc30 = mbc3 && ( (cart_rom_size == 7) || (ram_size == 5) );
+ //wire mbc4 = (cart_mbc_type == 21) || (cart_mbc_type == 22) || (cart_mbc_type == 23);
+-wire mbc5 = (cart_mbc_type == 25) || (cart_mbc_type == 26) || (cart_mbc_type == 27) || (cart_mbc_type == 28) || (cart_mbc_type == 29) || (cart_mbc_type == 30);
+-wire mbc6 = (cart_mbc_type == 32);
+-wire mbc7 = (cart_mbc_type == 34);
+-wire rocket = (cart_mbc_type == 151) || (cart_mbc_type == 153);
+-wire megaduck_en = (cart_mbc_type == 250); // Use a wire to ensure enable is low while loading
++assign mbc5 = (cart_mbc_type == 25) || (cart_mbc_type == 26) || (cart_mbc_type == 27) || (cart_mbc_type == 28) || (cart_mbc_type == 29) || (cart_mbc_type == 30);
++assign mbc6 = (cart_mbc_type == 32);
++assign mbc7 = (cart_mbc_type == 34);
++assign rocket = (cart_mbc_type == 151) || (cart_mbc_type == 153);
++assign megaduck_en = (cart_mbc_type == 250); // Use a wire to ensure enable is low while loading
+ wire duck_md0_cart = megaduck_en && duck_md0_mode;
+ 
+ // MD0 system ROM/laptop carts expose the 32KB external memory cart.
+ assign ram_size = duck_md0_cart ? 8'd3 : cart_ram_size;
+ 
+-wire gb_camera = (cart_mbc_type == 252);
+-wire tama = (cart_mbc_type == 253);
+-
+-wire HuC3 = (cart_mbc_type == 254);
+-wire HuC1 = (cart_mbc_type == 255);
+-
+-wire wisdom_tree = (mapper_sel_r == 3'd1);
+-wire mani161     = (mapper_sel_r == 3'd2);
++assign gb_camera = (cart_mbc_type == 252);
++assign tama = (cart_mbc_type == 253);
++
++assign HuC3 = (cart_mbc_type == 254);
++assign HuC1 = (cart_mbc_type == 255);
++
++assign wisdom_tree = (mapper_sel_r == 3'd1);
++assign mani161 = (mapper_sel_r == 3'd2);
+ 
+ wire has_rumble = (cart_mbc_type[7:2] == 6'b0001_11);
+-wire cart_rumbling;
++// declared above: cart_rumbling
+ assign rumbling = has_rumble & cart_rumbling;
+ 
+ assign isGBC_game = (cart_cgb_flag);
+@@ -266,17 +291,17 @@
+ // MBC1M detect
+ reg [7:0] cart_logo_check;
+ reg [2:0] cart_logo_idx;
+-reg mbc1m, mmm01;
++// declared above: mbc1m, mmm01
+ reg mbc1m_check_end, mmm01_check_end;
+ 
+-reg sachen, sachen_t1, sachen_t2;
++// declared above: sachen, sachen_t1, sachen_t2
+ 
+ wire mbc1m_bank = (~|ioctl_addr[24:20] && ioctl_addr[19:12] == 8'h40); // $40000
+ wire mmm01_bank = (ioctl_addr[18:12] == 7'h78); // $78000+
+ wire cart_logo_match = &cart_logo_check;
+ 
+ reg old_cart_download;
+-reg [2:0] mapper_sel_r;
++// declared above: mapper_sel_r
+ always @(posedge clk_sys) begin
+ 
+ 	old_cart_download <= cart_download;
+@@ -401,7 +426,7 @@
+ assign cart_do = cart_do_r;
+ 
+ wire [7:0] cram_q_h, cram_q_l;
+-wire [7:0] cram_q = cram_addr[0] ? cram_q_h : cram_q_l;
++assign cram_q = cram_addr[0] ? cram_q_h : cram_q_l;
+ 
+ assign is_cram_addr = ~nCS & ~cart_addr[14];
+ assign cram_rd = cart_rd & is_cram_addr;
+--- a/vendor/opgbc/rtl/gb/gb.v
++++ b/vendor/opgbc/rtl/gb/gb.v
+@@ -130,6 +130,13 @@
+ 	input         rewind_on,
+ 	input         rewind_active
+ );
++
++// declarations moved up: they are used before their old place
++wire hdma_read_ext_bus;
++
++// declarations moved up: they are used before their old place
++wire hdma_rd;
++wire hdma_read_wram_bus;
+ 
+ // savestates
+ wire [63:0] SaveStateBus_Din;
+@@ -817,7 +824,7 @@
+ // total 8k/16k (CGB) vram from $8000 to $9fff
+ wire cpu_wr_vram = sel_vram && !cpu_wr_n && vram_cpu_allow;
+ 
+-wire hdma_rd;
++// declared above: hdma_rd
+ 
+ wire [7:0] vram_di = (hdma_read_wram_bus) ? wram_do :
+                         (hdma_read_ext_bus) ? ext_bus_di :
+@@ -937,7 +944,7 @@
+ // --------------------------------------------------------------------
+ 
+ // Separate WRAM bus on GBC.
+-wire hdma_read_wram_bus = (isGBC & hdma_rd & hdma_sel_wram);
++assign hdma_read_wram_bus = (isGBC & hdma_rd & hdma_sel_wram);
+ wire dma_read_wram_bus = (dma_rd & dma_sel_wram);
+ 
+ wire wram_wren = ~isGBC ? (ext_bus_wram_sel & ext_bus_wr) :
+@@ -1031,7 +1038,8 @@
+ 
+ reg [7:0] boot_do_gba;
+ 
+-always begin
++// "always @*": a plain "always" is an endless loop to a simulator
++always @* begin
+ 	case (boot_addr)
+ 		12'h0F2: boot_do_gba = 8'h00;
+ 		12'h0F3: boot_do_gba = 8'h00;
+@@ -1082,7 +1090,7 @@
+ 
+ assign cart_di = cpu_do;
+ 
+-wire hdma_read_ext_bus = (isGBC & hdma_rd & hdma_sel_ext_bus);
++assign hdma_read_ext_bus = (isGBC & hdma_rd & hdma_sel_ext_bus);
+ wire dma_read_ext_bus = (dma_rd & dma_sel_ext_bus);
+ 
+ assign nCS = ~( hdma_read_ext_bus ? hdma_sel_cram : dma_read_ext_bus ? dma_sel_ext_ram : (sel_cram | sel_wram) );
+--- a/vendor/opgbc/rtl/gb/timer.v
++++ b/vendor/opgbc/rtl/gb/timer.v
+@@ -25,6 +25,17 @@
+ 	input         SaveStateBus_rst, 
+ 	output [63:0] SaveStateBus_Dout
+ );
++
++// declarations moved up: they are used before their old place
++reg clk_sound_r;
++wire clk_sound;
++reg [15:0] clk_div;
++wire [7:0] div;
++reg [7:0] tma;
++reg [2:0] tac;
++reg clk_tac_r;
++reg [7:0] tima;
++reg [4:0] tima_overflow_buffer;
+ 	assign cpu_do = 
+ 		(cpu_addr == 2'b00) ? div  : 
+ 		(cpu_addr == 2'b01) ? tima :
+@@ -35,8 +46,8 @@
+ 	// Falling-edge of selected counter
+ 	assign apu_framecount_en = clk_sound_r && !clk_sound;
+ 
+-	reg clk_sound_r;
+-	wire clk_sound = cpu_speed ? div[5] : div[4]; 
++	// declared above: clk_sound_r
++	assign clk_sound = cpu_speed ? div[5] : div[4]; 
+ 
+ 	// Use 4 MiHz clock to generate APU trigger to enforce alignment.
+ 	always @(posedge clk_sys) begin : CLK_SOUND_BLK
+@@ -60,8 +71,8 @@
+ 	assign SS_Timer_BACK[38] 	= clk_tac_r;
+ 	assign SS_Timer_BACK[46:42]	= tima_overflow_buffer;
+ 
+-	reg [15:0] clk_div;
+-	wire [7:0] div = clk_div[15:8];
++	// declared above: clk_div
++	assign div = clk_div[15:8];
+ 
+ 	always @(posedge clk_sys) begin : CLK_DIV_BLK
+ 		if (reset)
+@@ -72,7 +83,7 @@
+ 			clk_div <= clk_div + 16'd1;
+ 	end
+ 
+-	reg [7:0] tma;
++	// declared above: tma
+ 
+ 	always @(posedge clk_sys) begin : TMA_BLK
+ 		if (reset)
+@@ -83,7 +94,7 @@
+ 		end
+ 	end
+ 
+-	reg [2:0] tac;
++	// declared above: tac
+ 	// Disabling TAC can create a clock event to TIMA
+ 	wire clk_tac =  tac[2] &&  (
+ 						(tac[1:0] == 2'b00) ? clk_div[9]:
+@@ -91,7 +102,7 @@
+ 						(tac[1:0] == 2'b10) ? clk_div[5]:
+ 											  clk_div[7]
+ 					);
+-	reg  clk_tac_r;
++	// declared above: clk_tac_r
+ 	always @(posedge clk_sys) begin : TAC_BLK
+ 		if (reset) begin
+ 			tac 	  <= SS_Timer[28:26]; // 0
+@@ -121,8 +132,8 @@
+ 	If TMA is written at the same time TMA is loaded into TIMA (tick 5), the new value is also loaded into TIMA.
+ 	*/
+ 
+-	reg [7:0] tima;
+-	reg [4:0] tima_overflow_buffer;
++	// declared above: tima
++	// declared above: tima_overflow_buffer
+ 	assign irq = tima_overflow_buffer[4];
+ 	always @(posedge clk_sys) begin : TIMA_BLK
+ 		if(reset) begin
+--- a/vendor/opgbc/rtl/gb/video.v
++++ b/vendor/opgbc/rtl/gb/video.v
+@@ -84,6 +84,13 @@
+ 	input         SaveStateBus_rst, 
+ 	output [63:0] SaveStateBus_Dout
+ );
++
++// declarations moved up: they are used before their old place
++reg win_first_fetch;
++reg [2:0] bg_shift_cnt;
++wire [7:0] spr_extra_tile[0:1];
++wire [3:0] spr_extra_index;
++wire tile_obj_extra_rd;
+ 
+ // savestates
+ localparam SAVESTATE_MODULES    = 19;
+@@ -602,7 +609,7 @@
+ 
+ reg [7:0] pcnt;
+ reg bg_first_fetch_done;
+-reg win_first_fetch;
++// declared above: win_first_fetch
+ reg bg_scroll_done;
+ 
+ wire bg_paused = ~bg_first_fetch_done | win_first_fetch | sprite_found | mode3_end;
+@@ -837,7 +844,7 @@
+ assign bg_fetch_done = (bg_fetch_cycle >= 3'd5);
+ wire sprite_fetch_done = (sprite_found && sprite_fetch_cycle >= 3'd5);
+ 
+-reg [2:0] bg_shift_cnt;
++// declared above: bg_shift_cnt
+ 
+ wire bg_shift_end = &bg_shift_cnt;
+ 
+@@ -871,12 +878,12 @@
+ 	end
+ end
+ 
+-wire [7:0] spr_extra_tile[0:1];
++// declared above: spr_extra_tile[0:1]
+ wire [7:0] spr_extra_tile0_w, spr_extra_tile1_w;   // ports go to plain wires (Verilator: no tristate on array elements)
+ assign spr_extra_tile[0] = spr_extra_tile0_w;
+ assign spr_extra_tile[1] = spr_extra_tile1_w;
+ wire [2:0] spr_extra_cgb_pal;
+-wire [3:0] spr_extra_index;
++// declared above: spr_extra_index
+ wire spr_extra_pal;
+ wire spr_extra_prio;
+ wire spr_extra_found;
+@@ -1047,7 +1054,7 @@
+ //GBC: check if flipped y
+ wire [2:0] tile_line_flip = (isGBC && isGBC_mode && bg_tile_attr_new[6]) ? ~tile_line : tile_line;
+ 
+-wire tile_obj_extra_rd;
++// declared above: tile_obj_extra_rd
+ wire [11:0] sprite_extra_addr;
+ 
+ assign vram_addr =
+--- a/vendor/opgbc/rtl/gb/mappers/mappers.v
++++ b/vendor/opgbc/rtl/gb/mappers/mappers.v
+@@ -90,6 +90,9 @@
+ 	output        rumbling
+ 
+ );
++
++// declarations moved up: they are used before their old place
++wire no_mapper_multi_bank;
+ 
+ // tri-state buses replaced by wired-OR (tools/fix_mappers.py)
+ wire [7:0] cram_do_b__map_mbc1;
+@@ -231,7 +234,7 @@
+ wire ce = speed ? ce_cpu2x : ce_cpu;
+ wire no_mapper = ~(mbc1 | mbc2 | mbc3 | mbc5 | mbc6 | mbc7 | mmm01 | huc1 | huc3 | gb_camera | tama | rocket | sachen | wisdom_tree | mani161 | megaduck);
+ wire no_mapper_single_bank = no_mapper & ~rom_mask[1];
+-wire no_mapper_multi_bank  = no_mapper &  rom_mask[1]; // size > 32KB
++assign no_mapper_multi_bank = no_mapper &  rom_mask[1]; // size > 32KB
+ wire rom_override = (rocket);
+ wire cart_oe_override = (mbc3 | mbc7 | huc1 | huc3 | gb_camera | tama);
+ 
+--- a/vendor/opgbc/rtl/gb/mappers/mbc1.v
++++ b/vendor/opgbc/rtl/gb/mappers/mbc1.v
+@@ -29,6 +29,11 @@
+ 	output         ram_enabled_b,
+ 	output         has_battery_b
+ );
++
++// declarations moved up: they are used before their old place
++reg mbc1_mode;
++reg [4:0] mbc_rom_bank_reg;
++reg [1:0] mbc_ram_bank_reg;
+ 
+ wire [22:0] mbc_addr;
+ wire ram_enabled;
+@@ -68,9 +73,9 @@
+ 
+ // --------------------- CPU register interface ------------------
+ reg mbc_ram_enable;
+-reg mbc1_mode;
+-reg [4:0] mbc_rom_bank_reg;
+-reg [1:0] mbc_ram_bank_reg;
++// declared above: mbc1_mode
++// declared above: mbc_rom_bank_reg
++// declared above: mbc_ram_bank_reg
+ 
+ assign savestate_back[ 4: 0] = mbc_rom_bank_reg;
+ assign savestate_back[ 8: 5] = 0;
+--- a/vendor/opgbc/rtl/gb/mappers/mbc2.v
++++ b/vendor/opgbc/rtl/gb/mappers/mbc2.v
+@@ -28,6 +28,9 @@
+ 	output        has_battery_b
+ );
+ 
++// declarations moved up: they are used before their old place
++reg [3:0] mbc_rom_bank_reg;
++
+ wire [22:0] mbc_addr;
+ wire [7:0] cram_do;
+ wire [16:0] cram_addr;
+@@ -51,7 +54,7 @@
+ 
+ // --------------------- CPU register interface ------------------
+ 
+-reg [3:0] mbc_rom_bank_reg;
++// declared above: mbc_rom_bank_reg
+ reg mbc_ram_enable;
+ 
+ assign savestate_back[ 3: 0] = mbc_rom_bank_reg;
+--- a/vendor/opgbc/rtl/gb/mappers/mbc3.v
++++ b/vendor/opgbc/rtl/gb/mappers/mbc3.v
+@@ -46,6 +46,12 @@
+ 	output             ram_enabled_b,
+ 	output             has_battery_b
+ );
++
++// declarations moved up: they are used before their old place
++reg [2:0] rtc_index;
++
++// declarations moved up: they are used before their old place
++wire [7:0] rtc_return;
+ 
+ wire [22:0] mbc_addr;
+ wire [7:0] cram_do;
+@@ -146,7 +152,7 @@
+ assign ram_enabled = mbc_ram_enable & ~mbc3_mode & has_ram;
+ 
+ /////////////////////////////  RTC  ///////////////////////////////
+-reg [2:0]  rtc_index;
++// declared above: rtc_index
+ 
+ reg [15:0] rtc_subseconds;
+ reg [5:0]  rtc_seconds, rtc_seconds_latch;
+@@ -156,7 +162,7 @@
+ reg        rtc_overflow, rtc_overflow_latch;
+ reg        rtc_halt;
+ 
+-wire [7:0] rtc_return;
++// declared above: rtc_return
+ wire       rtc_subseconds_end = (rtc_subseconds >= 32768-1);
+ 
+ wire        RTC_timestampNew = RTC_time[32];
+--- a/vendor/opgbc/rtl/gb/mappers/mbc5.v
++++ b/vendor/opgbc/rtl/gb/mappers/mbc5.v
+@@ -30,6 +30,10 @@
+ 	output       rumbling
+ );
+ 
++// declarations moved up: they are used before their old place
++reg [8:0] mbc_rom_bank_reg;
++reg [3:0] mbc_ram_bank_reg;
++
+ wire [22:0] mbc_addr;
+ wire ram_enabled;
+ wire [7:0] cram_do;
+@@ -56,8 +60,8 @@
+ 
+ // --------------------- CPU register interface ------------------
+ 
+-reg [8:0] mbc_rom_bank_reg;
+-reg [3:0] mbc_ram_bank_reg;
++// declared above: mbc_rom_bank_reg
++// declared above: mbc_ram_bank_reg
+ reg mbc_ram_enable;
+ 
+ assign savestate_back[ 8: 0] = mbc_rom_bank_reg;

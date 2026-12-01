@@ -1,0 +1,110 @@
+--- a/src/nes2hdmi.sv
++++ b/src/nes2hdmi.sv
+@@ -14,6 +14,15 @@
+     input [15:0] sample,
+     input aspect_8x7,       // 1: 8x7 pixel aspect ratio mode
+ 
++    // companion port: what the core is doing, shown as the side border colour
++    // 0 no cartridge, 1 loading, 2 running, 3 load failed, 4 writing saves
++    input [2:0] status,
++
++    // picture size for displays that show only the top left of the 1280x720
++    // frame (a 1024x600 screen here did): 0 1280x720 (picture 960x720),
++    // 1 1024x768 (960x720), 2 1024x600 (800x600), 3 800x480 (640x480)
++    input [1:0] screen,
++
+     // overlay interface
+     input overlay,
+     output [7:0] overlay_x,
+@@ -152,8 +161,20 @@
+ assign mem_portB_addr = yy * WIDTH + xx + 8*256;
+ assign overlay_x = xx;
+ assign overlay_y = yy;
+-localparam XSTART = (1280 - 960) / 2;   // 960:720 = 4:3
+-localparam XSTOP = (1280 + 960) / 2;
++// picture window of the chosen screen size, 4:3, from the top of the frame
++reg [1:0] screen_s1, screen_s2;
++reg [10:0] xstart, xstop, xwid;
++reg [9:0]  yhei;
++always @(posedge clk_pixel) begin
++    screen_s1 <= screen;
++    screen_s2 <= screen_s1;
++    case (screen_s2)
++        2'd1:    begin xstart <= 11'd32;  xstop <= 11'd992;  xwid <= 11'd960; yhei <= 10'd720; end
++        2'd2:    begin xstart <= 11'd112; xstop <= 11'd912;  xwid <= 11'd800; yhei <= 10'd600; end
++        2'd3:    begin xstart <= 11'd80;  xstop <= 11'd720;  xwid <= 11'd640; yhei <= 10'd480; end
++        default: begin xstart <= 11'd160; xstop <= 11'd1120; xwid <= 11'd960; yhei <= 10'd720; end
++    endcase
++end
+ 
+ // address calculation
+ // Assume the video occupies fully on the Y direction, we are upscaling the video by `720/height`.
+@@ -166,18 +187,18 @@
+     ycnt_next = ycnt + 224;
+ 
+     active_t = 0;
+-    if (cx == XSTART - 1) begin
++    if (cx == xstart - 1) begin
+         active_t = 1;
+         active <= 1;
+-    end else if (cx == XSTOP - 1) begin
++    end else if (cx == xstop - 1) begin
+         active_t = 0;
+         active <= 0;
+     end
+ 
+     if (active_t | active) begin        // increment xx
+         xcnt <= xcnt_next;
+-        if (xcnt_next >= 960) begin
+-            xcnt <= xcnt_next - 960;
++        if (xcnt_next >= xwid) begin
++            xcnt <= xcnt_next - xwid;
+             xx <= xx + 1;
+         end
+     end
+@@ -185,8 +206,8 @@
+     cy_r <= cy;
+     if (cy[0] != cy_r[0]) begin         // increment yy at new lines
+         ycnt <= ycnt_next;
+-        if (ycnt_next >= 720) begin
+-            ycnt <= ycnt_next - 720;
++        if (ycnt_next >= yhei) begin
++            ycnt <= ycnt_next - yhei;
+             yy <= yy + 1;
+         end
+     end
+@@ -203,16 +224,32 @@
+ 
+ end
+ 
++// side border colour (the status crosses from the NES clock; it changes rarely
++// and a single odd pixel would not matter)
++reg [2:0] status_s1, status_s2;
++reg [23:0] border;
++always @(posedge clk_pixel) begin
++    status_s1 <= status;
++    status_s2 <= status_s1;
++    case (status_s2)
++        3'd1:    border <= 24'h102060;      // loading: blue
++        3'd3:    border <= 24'h701010;      // load failed: red
++        3'd4:    border <= 24'h106010;      // writing saves: green
++        3'd2:    border <= 24'h000000;      // running
++        default: border <= 24'h303030;      // no cartridge: grey
++    endcase
++end
++
+ // calc rgb value to hdmi
+ reg [23:0] NES_PALETTE [0:63];
+ always @(posedge clk_pixel) begin
+-    if (active) begin
++    if (active && cy < yhei) begin
+         if (overlay)
+             rgb <= {overlay_color[4:0],3'b0,overlay_color[9:5],3'b0,overlay_color[14:10],3'b0};       // BGR5 to RGB8
+         else
+             rgb <= NES_PALETTE[mem_portB_rdata];
+     end else
+-        rgb <= 24'h303030;
++        rgb <= border;
+ end
+ 
+ // HDMI output.

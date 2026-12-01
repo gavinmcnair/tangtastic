@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vectrex core: menu shown by the FPGA Companion -->
+<config name="Vectrex" version="0">
+  <actions>
+    <action name="init">
+      <load file="vectrex.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="vectrex.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="Vectrex">
+    <fileselector label="Cartridge" ext="vec;bin;rom" index="0" action="hide"/>
+    <menu label="Picture">
+      <list label="Screen:" id="S" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x600" value="1"/>
+      </list>
+      <list label="Monitor:" id="O" default="0">
+        <listentry label="Upright" value="0"/>
+        <listentry label="Upside down" value="1"/>
+        <listentry label="On its side" value="2"/>
+      </list>
+      <list label="Brightness:" id="B" default="1">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Bright" value="1"/>
+        <listentry label="Brighter" value="2"/>
+        <listentry label="Brightest" value="3"/>
+      </list>
+      <list label="Line width:" id="W" default="0">
+        <listentry label="Thin" value="0"/>
+        <listentry label="Thick" value="1"/>
+      </list>
+      <list label="Persistence:" id="P" default="1">
+        <listentry label="Short" value="0"/>
+        <listentry label="Medium" value="1"/>
+        <listentry label="Long" value="2"/>
+        <listentry label="Very long" value="3"/>
+      </list>
+      <list label="Colour:" id="T" default="0">
+        <listentry label="White" value="0"/>
+        <listentry label="Green" value="1"/>
+      </list>
+    </menu>
+    <list label="Volume:" id="A" default="3">
+      <listentry label="Mute" value="0"/>
+      <listentry label="25%" value="1"/>
+      <listentry label="50%" value="2"/>
+      <listentry label="100%" value="3"/>
+    </list>
+    <button label="Save settings" action="save"/>
+    <button label="Reset" action="reset_hide"/>
+  </menu>
+</config>

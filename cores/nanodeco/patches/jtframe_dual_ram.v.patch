@@ -1,0 +1,23 @@
+--- a/jtframe_dual_ram.v	2026-11-29 15:15:10
++++ b/jtframe_dual_ram.v	2026-11-29 15:15:10
+@@ -200,14 +200,18 @@
+                 end
+             endgenerate
+ 
++            // NanoDeco: Gowin refuses its read-before-write mode on this
++            // device, so a write leaves the output as it was ("normal" mode)
+             always @(posedge clk0) if(cen0_m) begin
+-                qq0 <= mem[addr0_m];
+                 if(we0_m) mem[addr0_m] <= data0_m;
++                else qq0 <= mem[addr0_m];
+             end
+ 
++            // NanoDeco: Gowin refuses its read-before-write mode on this
++            // device, so a write leaves the output as it was ("normal" mode)
+             always @(posedge clk1) if(cen1_m) begin
+-                qq1 <= mem[addr1_m];
+                 if(we1_m) mem[addr1_m] <= data1_m;
++                else qq1 <= mem[addr1_m];
+             end
+ 
+             /* verilator lint_off WIDTH */

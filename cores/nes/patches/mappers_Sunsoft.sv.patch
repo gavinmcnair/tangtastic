@@ -1,0 +1,59 @@
+--- a/src/mappers/Sunsoft.sv
++++ b/src/mappers/Sunsoft.sv
+@@ -229,9 +229,7 @@
+ 
+ always_ff @(posedge clk)
+ if (~enable) begin
+-	internal <= '{
+-		8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0,
+-		8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0};
++	internal[0] <= 8'd0; internal[1] <= 8'd0; internal[2] <= 8'd0; internal[3] <= 8'd0; internal[4] <= 8'd0; internal[5] <= 8'd0; internal[6] <= 8'd0; internal[7] <= 8'd0; internal[8] <= 8'd0; internal[9] <= 8'd0; internal[10] <= 8'd0; internal[11] <= 8'd0; internal[12] <= 8'd0; internal[13] <= 8'd0; internal[14] <= 8'd0; internal[15] <= 8'd0;
+ 
+ 	{tone_a, tone_b, tone_c, envelope_a, envelope_b, envelope_c, cycles, noise_lfsr} <= 0;
+ 	{tone_a_cnt, tone_b_cnt, tone_c_cnt, noise_cnt} <= 0;
+@@ -313,12 +311,39 @@
+ 	{3'b0, output_c ? ss5b_amp_lut[envelope_c[4:0]] : 8'h0, 5'b0} ;
+ 
+ // Logarithmic amplification table in 1.5db steps
+-localparam [7:0] ss5b_amp_lut [0:31] = '{
+-	8'd0,  8'd0,  8'd1,  8'd1,  8'd1,   8'd1,   8'd2,   8'd2,
+-	8'd3,  8'd3,  8'd4,  8'd5,  8'd6,   8'd7,   8'd9,   8'd11,
+-	8'd13, 8'd15, 8'd18, 8'd22, 8'd26,  8'd31,  8'd37,  8'd44,
+-	8'd53, 8'd63, 8'd74, 8'd89, 8'd105, 8'd125, 8'd149, 8'd177
+-};
++wire [7:0] ss5b_amp_lut [0:31];
++assign ss5b_amp_lut[0] = 8'd0;
++assign ss5b_amp_lut[1] = 8'd0;
++assign ss5b_amp_lut[2] = 8'd1;
++assign ss5b_amp_lut[3] = 8'd1;
++assign ss5b_amp_lut[4] = 8'd1;
++assign ss5b_amp_lut[5] = 8'd1;
++assign ss5b_amp_lut[6] = 8'd2;
++assign ss5b_amp_lut[7] = 8'd2;
++assign ss5b_amp_lut[8] = 8'd3;
++assign ss5b_amp_lut[9] = 8'd3;
++assign ss5b_amp_lut[10] = 8'd4;
++assign ss5b_amp_lut[11] = 8'd5;
++assign ss5b_amp_lut[12] = 8'd6;
++assign ss5b_amp_lut[13] = 8'd7;
++assign ss5b_amp_lut[14] = 8'd9;
++assign ss5b_amp_lut[15] = 8'd11;
++assign ss5b_amp_lut[16] = 8'd13;
++assign ss5b_amp_lut[17] = 8'd15;
++assign ss5b_amp_lut[18] = 8'd18;
++assign ss5b_amp_lut[19] = 8'd22;
++assign ss5b_amp_lut[20] = 8'd26;
++assign ss5b_amp_lut[21] = 8'd31;
++assign ss5b_amp_lut[22] = 8'd37;
++assign ss5b_amp_lut[23] = 8'd44;
++assign ss5b_amp_lut[24] = 8'd53;
++assign ss5b_amp_lut[25] = 8'd63;
++assign ss5b_amp_lut[26] = 8'd74;
++assign ss5b_amp_lut[27] = 8'd89;
++assign ss5b_amp_lut[28] = 8'd105;
++assign ss5b_amp_lut[29] = 8'd125;
++assign ss5b_amp_lut[30] = 8'd149;
++assign ss5b_amp_lut[31] = 8'd177;
+ 
+ endmodule
+ 

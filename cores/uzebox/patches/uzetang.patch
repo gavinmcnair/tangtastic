@@ -1,0 +1,376 @@
+diff --color -ru vendor/uzetang/rtl/avr_soc.v gen/uzetang/rtl/avr_soc.v
+--- vendor/uzetang/rtl/avr_soc.v	2026-11-29 12:28:09
++++ gen/uzetang/rtl/avr_soc.v	2026-11-29 12:30:50
+@@ -30,6 +30,7 @@
+     input  wire [10:0] ee_ext_addr,
+     input  wire [7:0]  ee_ext_wdata,
+     output wire [7:0]  ee_ext_rdata,
++    output wire        ee_dirtied,
+ 
+     // SPI bus
+     output wire        spi_sck,
+@@ -237,9 +238,10 @@
+     // EEPROM 2 KB (port A: AVR, port B: external save/restore)
+     // ------------------------------------------------------------------
+     eeprom_ram eeprom (
+-        .clk(clk), .ce(ce), .addr(ee_addr), .we(ee_we), .d(ee_wdata), .q(ee_dout)
++        .clk(clk), .ce(ce), .addr(ee_addr), .we(ee_we), .d(ee_wdata), .q(ee_dout),
++        .xwe(ee_ext_we), .xaddr(ee_ext_addr), .xd(ee_ext_wdata), .xq(ee_ext_rdata)
+     );
+-    assign ee_ext_rdata = 8'hFF;      // external save / restore: not implemented yet
++    assign ee_dirtied = ce & ee_we & ~rst;
+ 
+ endmodule
+ 
+diff --color -ru vendor/uzetang/rtl/flash_bank.v gen/uzetang/rtl/flash_bank.v
+--- vendor/uzetang/rtl/flash_bank.v	2026-11-29 12:28:09
++++ gen/uzetang/rtl/flash_bank.v	2026-11-29 12:30:50
+@@ -149,7 +149,7 @@
+ endmodule
+ 
+ // ============================================================================
+-//  eeprom_ram.v - 2K x 8 EEPROM storage: one Gowin SP block, erased (0xFF)
++//  eeprom_ram.v - 2K x 8 EEPROM storage: one Gowin DPB block, erased (0xFF)
+ // ============================================================================
+ module eeprom_ram (
+     input  wire        clk,
+@@ -157,13 +157,21 @@
+     input  wire [10:0] addr,
+     input  wire        we,
+     input  wire [7:0]  d,
+-    output wire [7:0]  q
++    output wire [7:0]  q,
++    // second port: the save file
++    input  wire        xwe,
++    input  wire [10:0] xaddr,
++    input  wire [7:0]  xd,
++    output wire [7:0]  xq
+ );
+-    wire [31:0] dout;
+-    assign q = dout[7:0];
+-    SP #(
+-        .READ_MODE(1'b0), .WRITE_MODE(2'b00), .BIT_WIDTH(8),
+-        .BLK_SEL(3'b000), .RESET_MODE("SYNC"),
++    wire [15:0] dout, xout;
++    assign q  = dout[7:0];
++    assign xq = xout[7:0];
++    DPB #(
++        .READ_MODE0(1'b0), .READ_MODE1(1'b0),
++        .WRITE_MODE0(2'b00), .WRITE_MODE1(2'b00),
++        .BIT_WIDTH_0(8), .BIT_WIDTH_1(8),
++        .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC"),
+         .INIT_RAM_00({256{1'b1}}),
+         .INIT_RAM_01({256{1'b1}}),
+         .INIT_RAM_02({256{1'b1}}),
+@@ -229,8 +237,12 @@
+         .INIT_RAM_3E({256{1'b1}}),
+         .INIT_RAM_3F({256{1'b1}})
+     ) ram (
+-        .DO(dout), .DI({24'd0, d}), .BLKSEL(3'b000), .AD({addr, 3'b000}),
+-        .WRE(we), .CLK(clk), .CE(ce), .OCE(1'b1), .RESET(1'b0)
++        .DOA(dout), .DOB(xout),
++        .CLKA(clk), .OCEA(1'b1), .CEA(ce), .RESETA(1'b0), .WREA(we),
++        .CLKB(clk), .OCEB(1'b1), .CEB(1'b1), .RESETB(1'b0), .WREB(xwe),
++        .BLKSELA(3'b000), .BLKSELB(3'b000),
++        .ADA({addr, 3'b000}), .DIA({8'd0, d}),
++        .ADB({xaddr, 3'b000}), .DIB({8'd0, xd})
+     );
+ endmodule
+ // ============================================================================
+diff --color -ru vendor/uzetang/rtl/uzebox_core.v gen/uzetang/rtl/uzebox_core.v
+--- vendor/uzetang/rtl/uzebox_core.v	2026-11-29 12:28:09
++++ gen/uzetang/rtl/uzebox_core.v	2026-11-29 12:30:50
+@@ -37,11 +37,21 @@
+     input  wire [15:0] pad2_buttons,
+     input  wire        pad2_connected,
+ 
+-    // SD card (SPI mode)
+-    output wire        sd_sck,
+-    output wire        sd_mosi,
++    // reset vector: 0x0000 (game) or 0x7800 (bootloader)
++    input  wire [15:0] rst_vec,
++
++    // EEPROM second port (save file)
++    input  wire        ee_ext_we,
++    input  wire [10:0] ee_ext_addr,
++    input  wire [7:0]  ee_ext_wdata,
++    output wire [7:0]  ee_ext_rdata,
++    output wire        ee_dirtied,    // the AVR wrote the EEPROM
++
++    // SD card, seen byte by byte on the SPI bus (emulated outside)
+     output wire        sd_cs_n,
+-    input  wire        sd_miso,
++    output wire        sd_xfer,       // a transfer starts
++    output wire [7:0]  sd_tx,
++    input  wire [7:0]  sd_rx,         // the card's byte for that transfer
+ 
+     // SPI RAM backing store
+     output wire        mem_req,
+@@ -76,7 +86,7 @@
+     output wire [15:0] dbg_pc
+ );
+     wire [7:0] porta, ddra, portb, ddrb, portc, ddrc, portd, ddrd;
+-    wire       spi_sck, spi_mosi, spi_miso;
++    wire       spi_sck, spi_mosi;
+     wire       spi_xfer_start;
+     wire [7:0] spi_xfer_tx;
+     wire [7:0] spiram_rx;
+@@ -94,11 +104,13 @@
+     assign esp_rst_n = ~(ddrd[3] & ~portd[3]);   // as the Uzebox: PD3 driven low resets the ESP
+ 
+     avr_soc soc (
+-        .clk(clk), .ce(ce), .rst(rst), .rst_vec(16'h7800), .wd_seed(wd_seed),
++        .clk(clk), .ce(ce), .rst(rst), .rst_vec(rst_vec), .wd_seed(wd_seed),
+         .ld_we(ld_we), .ld_addr(ld_addr), .ld_data(ld_data),
+-        .ee_ext_we(1'b0), .ee_ext_addr(11'd0), .ee_ext_wdata(8'd0), .ee_ext_rdata(),
+-        .spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(spi_miso),
+-        .spi_int_rx(ram_cs_n ? 8'hFF : spiram_rx),
++        .ee_ext_we(ee_ext_we), .ee_ext_addr(ee_ext_addr),
++        .ee_ext_wdata(ee_ext_wdata), .ee_ext_rdata(ee_ext_rdata),
++        .ee_dirtied(ee_dirtied),
++        .spi_sck(spi_sck), .spi_mosi(spi_mosi), .spi_miso(1'b1),
++        .spi_int_rx((ram_cs_n ? 8'hFF : spiram_rx) & (sdc_cs_n ? 8'hFF : sd_rx)),
+         .spi_xfer_start(spi_xfer_start), .spi_xfer_tx(spi_xfer_tx),
+         .pad1_data(pad1_data), .pad2_data(pad2_data),
+         .uart_tx(uart_tx), .uart_rx(uart_rx),
+@@ -119,10 +131,9 @@
+     );
+ 
+     // ---------------- SPI bus ----------------
+-    assign sd_sck   = spi_sck;
+-    assign sd_mosi  = spi_mosi;
+     assign sd_cs_n  = sdc_cs_n;
+-    assign spi_miso = sdc_cs_n ? 1'b1 : sd_miso;
++    assign sd_xfer  = spi_xfer_start;
++    assign sd_tx    = spi_xfer_tx;
+ 
+     spiram_emu #(.ADDR_BITS(SPIRAM_BITS)) spiram (
+         .clk(clk), .ce(ce), .rst(rst | wdt_reset), .cs_n(ram_cs_n),
+diff --color -ru vendor/uzetang/rtl/uzebox_hdmi.v gen/uzetang/rtl/uzebox_hdmi.v
+--- vendor/uzetang/rtl/uzebox_hdmi.v	2026-11-29 12:28:09
++++ gen/uzetang/rtl/uzebox_hdmi.v	2026-11-29 12:30:50
+@@ -37,12 +37,14 @@
+     output wire [2:0]  tmds,
+     output wire        tmds_clock,
+ 
+-    // 1-bit sigma-delta DAC of the same sample, for analog audio out
+-    // (UzeTang Board: 1k + 10n low pass and a DC-blocking cap per RCA jack)
+-    output wire        audio_dac
++    input  wire        show,        // the console sends a picture (AVR domain)
++    input  wire [1:0]  volume,      // 0 off, 1 quarter, 2 half, 3 full
++
++    output wire [9:0]  cx,
++    output wire [9:0]  cy,
++    output wire [23:0] rgb_core,    // the console's picture at pixel cx - 1
++    input  wire [23:0] rgb_final    // what is sent (with the overlay)
+ );
+-    wire [9:0] cx;
+-    wire [9:0] cy;
+ 
+     // ---------------- video ----------------
+     // Pipeline (the encoder expects rgb of pixel cx-1):
+@@ -64,7 +66,11 @@
+     wire [2:0] pr = pix_q[2:0];
+     wire [2:0] pg = pix_q[5:3];
+     wire [1:0] pb = pix_q[7:6];
+-    wire [23:0] rgb = act_q3 ? {pr, pr, pr[2:1], pg, pg, pg[2:1], pb, pb, pb, pb} : 24'd0;
++    // black while the console is in reset, rather than stale lines
++    reg [1:0] show_s;
++    always @(posedge clk_pixel) show_s <= {show_s[0], show};
++    assign rgb_core = (act_q3 && show_s[1]) ?
++                      {pr, pr, pr[2:1], pg, pg, pg[2:1], pb, pb, pb, pb} : 24'd0;
+ 
+     // frame marker for the AVR pause logic
+     always @(posedge clk_pixel) begin
+@@ -90,26 +96,30 @@
+         tog_s <= {tog_s[1:0], snd_tog};
+         if (tog_s[2] != tog_s[1]) smp <= snd_val;
+     end
+-    // First-order sigma-delta at the 27 MHz pixel clock: the density of
+-    // ones follows the 8-bit sample, like the Uzebox's PWM audio pin.
+-    reg [8:0] dac_acc;
+-    always @(posedge clk_pixel) begin
+-        if (rst) dac_acc <= 9'd0;
+-        else     dac_acc <= {1'b0, dac_acc[7:0]} + {1'b0, smp};
+-    end
+-    assign audio_dac = dac_acc[8];
+-
+-    // one-pole low pass (~5 kHz) at 48 kHz, 16 bit signed output
+-    reg  signed [15:0] filt;
++    // one-pole low pass (~5 kHz) at 48 kHz, 16 bit signed output. All in
++    // the pixel clock domain: the words change on the falling edge of the
++    // audio clock and are taken by the encoder on its rising edge.
+     wire signed [15:0] x16 = {smp ^ 8'h80, 8'h00};
++    reg  signed [15:0] level;
++    always @(posedge clk_pixel)
++        case (volume)
++            2'd0:    level <= 16'sd0;
++            2'd1:    level <= x16 >>> 2;
++            2'd2:    level <= x16 >>> 1;
++            default: level <= x16;
++        endcase
++    reg  signed [15:0] filt = 16'sd0;
+     reg  [15:0] audio_word [1:0];
+     // the difference needs 17 bits: in 16 it wraps when the sample jumps by
+     // more than half the range, and the output then jumps the wrong way
+-    wire signed [16:0] fdiff = {x16[15], x16} - {filt[15], filt};
+-    always @(posedge clk_audio) begin
+-        filt <= filt + fdiff[16:1];
+-        audio_word[0] <= filt;
+-        audio_word[1] <= filt;
++    wire signed [16:0] fdiff = {level[15], level} - {filt[15], filt};
++    wire aud_fall = clk_audio && (aud_acc >= 11'd1125 - 11'd4);
++    always @(posedge clk_pixel) begin
++        if (aud_fall) begin
++            filt <= filt + fdiff[16:1];
++            audio_word[0] <= filt;
++            audio_word[1] <= filt;
++        end
+     end
+ 
+ `ifdef UZETANG_HDMI_LITE
+@@ -117,7 +127,7 @@
+     // (rtl/hdmi/hdmi_lite.v), as yosys cannot read hdl-util's SystemVerilog
+     hdmi hdmi_i (
+         .clk_pixel_x5(clk_pixel_x5), .clk_pixel(clk_pixel), .clk_audio(clk_audio),
+-        .reset(rst), .rgb(rgb),
++        .reset(rst), .rgb(rgb_final),
+         .audio_sample_word0(audio_word[0]), .audio_sample_word1(audio_word[1]),
+         .tmds(tmds), .tmds_clock(tmds_clock), .cx(cx), .cy(cy),
+         .frame_width(), .frame_height(), .screen_width(), .screen_height()
+@@ -137,7 +147,7 @@
+         .clk_pixel(clk_pixel),
+         .clk_audio(clk_audio),
+         .reset(rst),
+-        .rgb(rgb),
++        .rgb(rgb_final),
+         .audio_sample_word(audio_word),
+         .tmds(tmds),
+         .tmds_clock(tmds_clock),
+diff --color -ru vendor/uzetang/rtl/uzebox_system.v gen/uzetang/rtl/uzebox_system.v
+--- vendor/uzetang/rtl/uzebox_system.v	2026-11-29 12:28:09
++++ gen/uzetang/rtl/uzebox_system.v	2026-11-29 12:30:50
+@@ -18,7 +18,9 @@
+     input  wire        clk,
+     input  wire        clk_pix,
+     input  wire        clk_pix5,
+-    input  wire        rst,          // AVR domain reset (power-on / reset button)
++    input  wire        rst,          // AVR domain reset (power on)
++    input  wire        avr_hold,     // console reset (menu, game load)
++    input  wire [15:0] rst_vec,
+     input  wire        rst_pix,      // pixel domain reset
+     input  wire        lock_en,      // frame lock enable
+     input  wire [31:0] wd_seed,
+@@ -34,11 +36,19 @@
+     input  wire [15:0] pad2_buttons,
+     input  wire        pad2_connected,
+ 
+-    // SD card
+-    output wire        sd_sck,
+-    output wire        sd_mosi,
++    // EEPROM second port
++    input  wire        ee_ext_we,
++    input  wire [10:0] ee_ext_addr,
++    input  wire [7:0]  ee_ext_wdata,
++    output wire [7:0]  ee_ext_rdata,
++    output wire        ee_dirtied,
++
++    // emulated SD card, byte level
+     output wire        sd_cs_n,
+-    input  wire        sd_miso,
++    output wire        sd_xfer,
++    output wire [7:0]  sd_tx,
++    input  wire [7:0]  sd_rx,
++    output wire        avr_reset,    // the console is in reset
+ 
+     // SDRAM
+     output wire        sdram_cke,
+@@ -56,7 +66,12 @@
+     // HDMI
+     output wire [2:0]  tmds,
+     output wire        tmds_clock,
+-    output wire        audio_dac,    // 1-bit audio DAC (pixel clock domain)
++    // overlay, mixed outside (pixel clock domain)
++    output wire [9:0]  cx,
++    output wire [9:0]  cy,
++    output wire [23:0] rgb_core,     // belongs to pixel cx - 1
++    input  wire [23:0] rgb_final,
++    input  wire [1:0]  volume,       // 0 off, 1 quarter, 2 half, 3 full
+ 
+     // status
+     output wire        uart_tx,      // USART0 (Uzenet ESP-12F)
+@@ -88,7 +103,10 @@
+     assign cpu_ce = ce;
+ 
+     // hold the AVR in reset until the SDRAM is initialised
+-    wire core_rst = rst | ~sdram_ready;
++    reg  hold_q = 1'b1;
++    always @(posedge clk) hold_q <= rst | ~sdram_ready | avr_hold;
++    wire core_rst = hold_q;
++    assign avr_reset = hold_q;
+ 
+     uzebox_core #(
+         .SPIRAM_BITS(SPIRAM_BITS)
+@@ -97,7 +115,10 @@
+         .ld_we(ld_we), .ld_addr(ld_addr), .ld_data(ld_data),
+         .pad1_buttons(pad1_buttons), .pad1_connected(pad1_connected),
+         .pad2_buttons(pad2_buttons), .pad2_connected(pad2_connected),
+-        .sd_sck(sd_sck), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs_n), .sd_miso(sd_miso),
++        .rst_vec(rst_vec),
++        .ee_ext_we(ee_ext_we), .ee_ext_addr(ee_ext_addr),
++        .ee_ext_wdata(ee_ext_wdata), .ee_ext_rdata(ee_ext_rdata), .ee_dirtied(ee_dirtied),
++        .sd_cs_n(sd_cs_n), .sd_xfer(sd_xfer), .sd_tx(sd_tx), .sd_rx(sd_rx),
+         .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),
+         .mem_rvalid(mem_rvalid), .mem_rdata(mem_rdata),
+         .lb_we(lb_we), .lb_addr(lb_waddr), .lb_data(lb_wdata),
+@@ -124,7 +145,9 @@
+         .lb_addr(lb_raddr), .lb_data(lb_rdata),
+         .snd_val(snd_val), .snd_tog(snd_tog),
+         .frame_tog(frame_tog),
+-        .tmds(tmds), .tmds_clock(tmds_clock), .audio_dac(audio_dac)
++        .show(video_locked), .volume(volume),
++        .cx(cx), .cy(cy), .rgb_core(rgb_core), .rgb_final(rgb_final),
++        .tmds(tmds), .tmds_clock(tmds_clock)
+     );
+ 
+     sdram_ctl #(.FREQ(SDRAM_FREQ), .AW(SPIRAM_BITS)) sdram (
+diff --color -ru vendor/uzetang/sim/gowin_prims.v gen/uzetang/sim/gowin_prims.v
+--- vendor/uzetang/sim/gowin_prims.v	2026-11-29 12:28:09
++++ gen/uzetang/sim/gowin_prims.v	2026-11-29 12:30:50
+@@ -151,15 +151,28 @@
+         default: ir = 256'h0;
+         endcase
+         for (k = 0; k < 16; k = k + 1) mem[r * 16 + k] = ir[k * 16 +: 16];
++        for (k = 0; k < 32; k = k + 1) bmem[r * 32 + k] = ir[k * 8 +: 8];
+     end
+-    always @(posedge CLKA) if (CEA) begin
+-        if (WREA) mem[ADA[13:4]] <= DIA;
+-        DOA <= mem[ADA[13:4]];
+-    end
+-    always @(posedge CLKB) if (CEB) begin
+-        if (WREB) mem[ADB[13:4]] <= DIB;
+-        DOB <= mem[ADB[13:4]];
+-    end
++    reg [7:0] bmem [0:2047];
++    generate if (BIT_WIDTH_0 == 8) begin : bytes
++        always @(posedge CLKA) if (CEA) begin
++            if (WREA) bmem[ADA[13:3]] <= DIA[7:0];
++            else DOA <= {8'd0, bmem[ADA[13:3]]};
++        end
++        always @(posedge CLKB) if (CEB) begin
++            if (WREB) bmem[ADB[13:3]] <= DIB[7:0];
++            else DOB <= {8'd0, bmem[ADB[13:3]]};
++        end
++    end else begin : words
++        always @(posedge CLKA) if (CEA) begin
++            if (WREA) mem[ADA[13:4]] <= DIA;
++            DOA <= mem[ADA[13:4]];
++        end
++        always @(posedge CLKB) if (CEB) begin
++            if (WREB) mem[ADB[13:4]] <= DIB;
++            DOB <= mem[ADB[13:4]];
++        end
++    end endgenerate
+ endmodule
+ 
+ module SP #(

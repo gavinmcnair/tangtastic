@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config name="ZX81" version="0">
+  <actions>
+    <action name="init">
+      <load file="zx81.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="zx81.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="40"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="reload_hide">
+      <set id="P" value="1"/>
+      <set id="P" value="0"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+  <menu label="ZX81">
+    <fileselector label="Tape:" ext="p;o" index="0" action="hide"/>
+    <button label="Load tape again" action="reload_hide"/>
+    <toggle label="Auto LOAD" id="A" default="1"/>
+    <button label="Reset" action="reset_hide"/>
+    <menu label="Machine">
+      <list label="Model:" id="M" default="0">
+        <listentry label="ZX81" value="0"/>
+        <listentry label="ZX80" value="1"/>
+      </list>
+      <list label="Main RAM:" id="G" default="0">
+        <listentry label="16KB" value="0"/>
+        <listentry label="32KB" value="1"/>
+        <listentry label="48KB" value="2"/>
+        <listentry label="1KB" value="3"/>
+      </list>
+      <list label="Low RAM:" id="L" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="8KB" value="1"/>
+      </list>
+      <list label="CHR$128/UDG:" id="C" default="0">
+        <listentry label="128 chars" value="0"/>
+        <listentry label="64 chars" value="1"/>
+        <listentry label="Off" value="2"/>
+      </list>
+      <list label="QS CHRS:" id="Q" default="0">
+        <listentry label="On (F1)" value="0"/>
+        <listentry label="Off" value="1"/>
+      </list>
+      <list label="CHROMA81:" id="K" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="SLOW speed:" id="T" default="0">
+        <listentry label="Original" value="0"/>
+        <listentry label="No wait" value="1"/>
+        <listentry label="x2" value="2"/>
+        <listentry label="x8" value="3"/>
+      </list>
+      <fileselector label="Colour .col:" ext="col" index="1"/>
+      <fileselector label="Chars .chr:" ext="chr" index="2"/>
+      <fileselector label="ROM:" ext="rom" index="3"/>
+    </menu>
+    <menu label="Picture and sound">
+      <list label="TV system:" id="V" default="0">
+        <listentry label="50Hz" value="0"/>
+        <listentry label="60Hz" value="1"/>
+      </list>
+      <list label="HDMI:" id="H" default="0">
+        <listentry label="720p60" value="0"/>
+        <listentry label="720p50" value="1"/>
+      </list>
+      <list label="Size:" id="S" default="0">
+        <listentry label="3x" value="0"/>
+        <listentry label="2x" value="1"/>
+        <listentry label="1024x600" value="2"/>
+      </list>
+      <toggle label="Inverse video" id="I" default="0"/>
+      <toggle label="Black border" id="B" default="0"/>
+      <toggle label="Mono sound" id="U" default="0"/>
+    </menu>
+    <menu label="Controls">
+      <list label="Joystick:" id="J" default="0">
+        <listentry label="Cursor" value="0"/>
+        <listentry label="Sinclair" value="1"/>
+        <listentry label="ZX81" value="2"/>
+      </list>
+      <toggle label="Key ghosting" id="Y" default="0"/>
+    </menu>
+    <button label="Save settings" action="save"/>
+  </menu>
+</config>

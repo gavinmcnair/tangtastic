@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config name="Uzebox" version="0">
+  <actions>
+    <action name="init"><load file="uzebox.ini"/><set id="R" value="1"/><set id="M" value="0"/></action>
+    <action name="ready"><set id="R" value="0"/></action>
+    <action name="save"><save file="uzebox.ini"/></action>
+    <action name="reset"><set id="R" value="1"/><set id="M" value="0"/><delay ms="20"/><set id="R" value="0"/></action>
+    <action name="selector"><set id="R" value="1"/><set id="M" value="1"/><delay ms="20"/><set id="R" value="0"/></action>
+    <action name="reset_hide"><link action="reset"/><hide/></action>
+    <action name="selector_hide"><link action="selector"/><hide/></action>
+    <action name="hide"><hide/></action>
+  </actions>
+  <menu label="Uzebox">
+    <fileselector label="Game" ext="uze;img" index="0" action="hide"/>
+    <fileselector label="EEPROM file" ext="sav" index="1"/>
+    <list label="Volume" id="A" default="3">
+      <listentry label="Off" value="0"/><listentry label="25%" value="1"/>
+      <listentry label="50%" value="2"/><listentry label="100%" value="3"/>
+    </list>
+    <list label="Pad buttons" id="B" default="0">
+      <listentry label="By name" value="0"/><listentry label="By place" value="1"/>
+    </list>
+    <button label="Reset" action="reset_hide"/>
+    <button label="Card game list" action="selector_hide"/>
+    <button label="Save settings" action="save"/>
+  </menu>
+</config>

@@ -1,0 +1,10 @@
+upstream/
+impl/
+gen/
+sim/out/
+build.log
+sim/sound/test*/
+sim/sound/*.log
+sim/game/out_*/
+sim/game/*.log
+sim/game/local/

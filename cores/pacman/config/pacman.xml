@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pac-Man core: menu shown by the FPGA Companion -->
+<config name="PacMan" version="0">
+  <actions>
+    <action name="init">
+      <load file="pacman.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="pacman.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="Pac-Man">
+    <fileselector label="Game" ext="arc" index="0" action="hide"/>
+    <menu label="Picture">
+      <list label="Screen:" id="S" default="0">
+        <listentry label="1280x720" value="0"/>
+        <listentry label="1024x600" value="1"/>
+      </list>
+      <list label="Size:" id="P" default="0">
+        <listentry label="Sharp" value="0"/>
+        <listentry label="Full height" value="1"/>
+      </list>
+      <list label="Monitor:" id="O" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Upside down" value="1"/>
+        <listentry label="On its side" value="2"/>
+      </list>
+    </menu>
+    <menu label="Game settings">
+      <list label="Lives:" id="L" default="2">
+        <listentry label="1" value="0"/>
+        <listentry label="2" value="1"/>
+        <listentry label="3" value="2"/>
+        <listentry label="5" value="3"/>
+      </list>
+      <list label="Bonus life:" id="B" default="0">
+        <listentry label="10000" value="0"/>
+        <listentry label="15000" value="1"/>
+        <listentry label="20000" value="2"/>
+        <listentry label="None" value="3"/>
+      </list>
+      <list label="Difficulty:" id="D" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Hard" value="1"/>
+      </list>
+      <list label="Coins:" id="C" default="0">
+        <listentry label="1 per game" value="0"/>
+        <listentry label="2 per game" value="1"/>
+        <listentry label="2 games" value="2"/>
+        <listentry label="Free play" value="3"/>
+      </list>
+      <list label="Ghost names:" id="G" default="0">
+        <listentry label="Normal" value="0"/>
+        <listentry label="Alternate" value="1"/>
+      </list>
+      <list label="Cabinet:" id="K" default="0">
+        <listentry label="Upright" value="0"/>
+        <listentry label="Table" value="1"/>
+      </list>
+    </menu>
+    <list label="Volume:" id="A" default="3">
+      <listentry label="Mute" value="0"/>
+      <listentry label="25%" value="1"/>
+      <listentry label="50%" value="2"/>
+      <listentry label="100%" value="3"/>
+    </list>
+    <button label="Save settings" action="save"/>
+    <button label="Reset" action="reset_hide"/>
+  </menu>
+</config>

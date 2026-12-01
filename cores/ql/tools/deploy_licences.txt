@@ -1,0 +1,19 @@
+Sinclair QL for the Tang Nano 20K
+
+The core (boot.core) is a port of NanoQL 0.3.9 by pR-0000,
+https://github.com/pR-0000/NanoQL (commit 3f8e88c87844), GNU GPL version 3,
+with changes for this system. NanoQL builds on the QL_MiSTer and MiST QL cores
+(Till Harbaum, Daniele Terdina, Marcel Kilgus and others), MiSTeryNano and
+NanoMig. The core contains FX68K by Jorge Cwik (GPL 3), the T48 microcontroller
+core by Arnim Laeuger (notice in licences/T48.txt), hdl-util/hdmi by Sameer
+Puri (MIT or Apache 2.0), QL-SD logic after Adrian Ives and Peter Graf, a
+virtual SD card by Till Harbaum and Sorgelig (LGPL 3 or later), and SD and SPI
+modules of the MiSTle project.
+
+The core contains no QL ROM. The files in disk/ carry one, Minerva 1.98a1,
+GNU GPL version 2, not part of the core: see licences/Minerva.txt.
+
+disk/Demos.ql also holds small SuperBASIC programs written for this system,
+GPL version 3; the programs are text files inside the cartridge image.
+
+No Sinclair ROM or firmware is included.

@@ -1,0 +1,10 @@
+--- a/jt8051.v
++++ b/jt8051.v
+@@ -84,6 +84,7 @@
+ );
+ 
+ jt8051_alu u_alu(
++    .clk       ( clk            ),
+     .alu_sel   ( alu_sel        ),
+     .lhs       ( lhs            ),
+     .rhs       ( rhs            ),

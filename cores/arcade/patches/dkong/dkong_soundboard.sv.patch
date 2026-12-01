@@ -1,0 +1,11 @@
+--- a/dkong_soundboard.sv
++++ b/dkong_soundboard.sv
+@@ -44,7 +44,7 @@
+ localparam I8035_CLK_FRACTION = 6000000.0 / W_CLK_24576M_RATE;
+ 
+ always @(posedge W_CLK_24576M) begin
+-	count <= {1'b0, count[increment_width - 1:0]} + (increment_width + 1)'(fraction_mutliplier * I8035_CLK_FRACTION);
++	count <= {1'b0, count[increment_width - 1:0]} + 18'd32000 /* = 131072 * 6000000 / 24576000 */;
+ end
+ assign I8035_CLK_EN = count[increment_width];
+ 

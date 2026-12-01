@@ -1,0 +1,90 @@
+diff --color -ru a/src/rtl/sdram.vhd b/src/rtl/sdram.vhd
+--- a/src/rtl/sdram.vhd	2026-11-29 11:46:55
++++ b/src/rtl/sdram.vhd	2026-11-29 15:51:46
+@@ -80,6 +80,9 @@
+ signal dram_addr_bit1 : std_logic;
+ 
+ signal dram_counter : integer range 0 to 32767;
++-- dram_counter = 0, a cycle late: the compare and the state decoding did not
++-- fit in one clk_100 cycle together. Used in the power-up states only.
++signal dram_counter_zero : std_logic := '0';
+ signal dram_wait : integer range 0 to 15;
+ 
+ type dram_fsm_type is (
+@@ -187,6 +190,12 @@
+    process(c0)
+    begin
+       if rising_edge(c0) then
++         if dram_counter = 0 then
++            dram_counter_zero <= '1';
++         else
++            dram_counter_zero <= '0';
++         end if;
++
+          if fsm_reset = '1' or fsm_run = '0' then
+             dram_fsm <= dram_init;
+             dram_cs_n <= '0';
+@@ -218,6 +227,7 @@
+                   cpureset <= '1';
+                   cpuresetlength <= 63;
+                   dram_counter <= 32767;
++                  dram_counter_zero <= '0';
+                   dram_fsm <= dram_poweron;
+ 
+                when dram_poweron =>
+@@ -230,7 +240,7 @@
+ 
+                   O_sdram_ba <= "00";
+ 
+-                  if dram_counter = 0 then
++                  if dram_counter_zero = '1' then
+                      dram_fsm <= dram_pwron_pre;
+                   else
+                      dram_counter <= dram_counter - 1;
+@@ -275,7 +285,7 @@
+                when dram_pwron_refw =>
+                   dram_cs_n <= '1';
+                   if dram_wait = 0 then
+-                     if dram_counter = 0 then
++                     if dram_counter_zero = '1' then
+                         dram_fsm <= dram_pwron_mrs;
+                      else
+                         dram_counter <= dram_counter - 1;
+diff --color -ru a/src/rtl/top.vhd b/src/rtl/top.vhd
+--- a/src/rtl/top.vhd	2026-11-29 15:51:46
++++ b/src/rtl/top.vhd	2026-11-29 15:51:46
+@@ -197,6 +197,7 @@
+ signal ext_reset_s1 : std_logic := '1';
+ signal ext_reset_s2 : std_logic := '1';
+ signal mmu_ready : std_logic;
++signal mmu_ready_r : std_logic := '0';
+ 
+ begin
+ 
+@@ -326,6 +327,17 @@
+       clk => cpuclk
+    );
+ 
++   -- The memory controller sees "ready" one clk_100 cycle after the MMU says
++   -- it. This ends the lookup's compare at a register, and means the address and
++   -- protection signals are at least two cycles old when the controller first
++   -- acts on them (pdp11nano.sdc relies on this).
++   mmu_ready_register : process(clk_100)
++   begin
++      if rising_edge(clk_100) then
++         mmu_ready_r <= mmu_ready;
++      end if;
++   end process;
++
+    sdram0: entity work.sdram
+    generic map(
+       sdram_data_width => sdram_data_width
+@@ -338,7 +350,7 @@
+       control_dato => control_dato,
+       control_datob => control_datob,
+       dram_match => dram_match,
+-      mmu_ready => mmu_ready,
++      mmu_ready => mmu_ready_r,
+ 
+       dram_addr => dram_addr,
+       dram_dq => dram_dq,

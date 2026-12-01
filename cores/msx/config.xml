@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MSX2+ core. Every setting below is wired in rtl/ (see README section 5). -->
+<config name="MSX" version="0">
+  <actions>
+    <action name="init">
+      <load file="msx.ini"/>
+      <set id="R" value="1"/>
+    </action>
+    <action name="ready">
+      <set id="R" value="0"/>
+    </action>
+    <action name="save">
+      <save file="msx.ini"/>
+    </action>
+    <action name="reset">
+      <set id="R" value="1"/>
+      <delay ms="10"/>
+      <set id="R" value="0"/>
+    </action>
+    <action name="reset_hide">
+      <link action="reset"/>
+      <hide/>
+    </action>
+    <action name="hide">
+      <hide/>
+    </action>
+  </actions>
+
+  <menu label="MSX2+">
+    <fileselector label="Disk/Cartridge" ext="rom;mx1;mx2;dsk;img;hdd" index="0" action="reset_hide"/>
+    <list label="Mapper:" id="C" default="0">
+      <listentry label="Auto" value="0"/>
+      <listentry label="Konami" value="1"/>
+      <listentry label="Konami SCC" value="2"/>
+      <listentry label="ASCII 8K" value="3"/>
+      <listentry label="ASCII 16K" value="4"/>
+      <listentry label="Lode Runner" value="5"/>
+      <listentry label="None" value="6"/>
+    </list>
+    <menu label="Settings">
+      <list label="Scanlines:" id="L" default="0">
+        <listentry label="Off" value="0"/>
+        <listentry label="On" value="1"/>
+      </list>
+      <list label="Volume:" id="A" default="3">
+        <listentry label="Mute" value="0"/>
+        <listentry label="25%" value="1"/>
+        <listentry label="50%" value="2"/>
+        <listentry label="100%" value="3"/>
+      </list>
+      <list label="Mapper RAM:" id="P" default="0">
+        <listentry label="Slot 3-0" value="0"/>
+        <listentry label="Slot 1" value="1"/>
+        <listentry label="Slot 2" value="2"/>
+      </list>
+      <list label="MegaRAM:" id="G" default="0">
+        <listentry label="Slot 3-3" value="0"/>
+        <listentry label="Slot 1" value="1"/>
+        <listentry label="Slot 2" value="2"/>
+      </list>
+    </menu>
+    <button label="Reset" action="reset_hide"/>
+  </menu>
+</config>
