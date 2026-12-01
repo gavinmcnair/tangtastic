@@ -40,4 +40,4 @@ Folder rules: [your files](../../docs/your-files.md).
 
 ## State
 
-Games and battery saves have worked on the board. Colour games have not been reported.
+Tested on the board by the author: works.

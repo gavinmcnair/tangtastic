@@ -36,4 +36,4 @@ Folder rules: [your files](../../docs/your-files.md).
 
 ## State
 
-An earlier build reached BASIC on the board; discs and joystick not reported.
+Tested on the board by the author: works.

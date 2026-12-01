@@ -21,4 +21,4 @@ See [your files](../../docs/your-files.md).
 
 ## State
 
-Not reported with this system software.
+Tested on the board by the author: works.

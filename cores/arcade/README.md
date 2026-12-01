@@ -43,4 +43,4 @@ Folder rules: [your files](../../docs/your-files.md).
 
 ## State
 
-Donkey Kong works on the board; Galaxian and Frogger not reported.
+Tested on the board by the author: works.

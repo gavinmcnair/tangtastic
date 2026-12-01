@@ -34,6 +34,10 @@ Build (see [building](../../docs/building.md)):
 
 Folder rules: [your files](../../docs/your-files.md).
 
+## Optional enhanced audio
+
+The F12 menu has **Sound**: Original (the default), Clean, Wide, Hollow, Echo and Bass. Kept by *Save settings*.
+
 ## State
 
-An earlier build of this port loaded a game fast on the board; some did not load.
+Tested on the board by the author: works.

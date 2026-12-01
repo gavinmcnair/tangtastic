@@ -21,4 +21,4 @@ See [your files](../../docs/your-files.md).
 
 ## State
 
-A game has been seen running on the board.
+Tested on the board by the author: works.

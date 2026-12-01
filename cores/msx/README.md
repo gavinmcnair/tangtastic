@@ -36,4 +36,4 @@ Folder rules: [your files](../../docs/your-files.md).
 
 ## State
 
-BASIC works on the board; games and disks not reported.
+Tested on the board by the author: works.

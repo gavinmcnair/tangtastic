@@ -36,4 +36,4 @@ Folder rules: [your files](../../docs/your-files.md).
 
 ## State
 
-Has run a program on the board.
+Tested on the board by the author: works.

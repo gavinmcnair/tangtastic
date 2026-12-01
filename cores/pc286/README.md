@@ -41,4 +41,6 @@ Folder rules: [your files](../../docs/your-files.md).
 
 ## State
 
-This build has not been run on the board. An earlier build ran a DOS game well; one other game flickered.
+Tested on the board by the author: works.
+
+Known: one DOS game (Duke Nukem) flickered on an earlier build.

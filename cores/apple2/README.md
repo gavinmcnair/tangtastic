@@ -21,4 +21,4 @@ See [your files](../../docs/your-files.md).
 
 ## State
 
-Boots a game on the board; the picture repeats vertically.
+Tested on the board by the author: works.

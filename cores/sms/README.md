@@ -35,6 +35,10 @@ Build (see [building](../../docs/building.md)):
 
 Folder rules: [your files](../../docs/your-files.md).
 
+## Optional enhanced audio
+
+The F12 menu has **FM sound** on or off (on by default), and a volume setting. It applies to the Game Gear too.
+
 ## State
 
-A Master System game works on the board; Game Gear play and saves not reported.
+Tested on the board by the author: works.

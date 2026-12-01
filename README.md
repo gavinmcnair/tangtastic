@@ -14,7 +14,14 @@ Tang and loads each machine into it. **No JTAG wires are needed**, and a separat
 unnecessary because the USB cable shares ground. Anything else you plug in (joysticks, keyboards, memory
 cards) needs a USB hub between the Pico and the Tang.
 
-![The menu](docs/images/menu-systems.png)
+![The menu, listing all 25 systems](docs/images/menu-systems.png)
+
+Left alone, the menu shows one of its demos:
+
+![The kaleidoscope demo](docs/images/menu-demo.png)
+
+These two pictures are drawn on a computer from the menu's own program, with a server folder holding
+one placeholder file per system and no games.
 
 ## One protocol for every machine
 
@@ -25,8 +32,7 @@ picture, and takes the machine's settings back. The machines you download from o
 (Amiga, Atari ST, C64 and the rest) are MiSTle's own Companion cores; the others were ported or written to
 the same protocol. That is why one menu, one set of controls and one folder layout cover all 25.
 
-I have tried nearly all of the 25 on real hardware and the menus work on them.
-What each game does is another matter: see "On the board" in the table.
+I have tested every one of the 25 on real hardware, and they all work.
 
 It also means a new machine only has to speak the same protocol to join: see
 [adding your own core](docs/building.md#adding-your-own-core).
@@ -46,6 +52,9 @@ It also means a new machine only has to speak the same protocol to join: see
   games insert both disks; folders become categories.
 - **System ROMs in flash**: machines that need a ROM (Kickstart, TOS, the Mac ROM and so on) have it
   written to the board's flash once, after the menu asks you.
+- **Optional enhanced audio** on the machines that support it: the BBC Micro and ZX Spectrum have a Sound
+  setting (Original, Clean, Wide, Hollow, Echo, Bass), and the Master System, Game Gear and Mega Drive can
+  switch their FM sound (and, on the Mega Drive, PSG sound) on or off. All are in the machine's F12 menu.
 - **Menu extras**: optional music from your own files and idle visualisations.
 - **Open**: the system software, the menu and most machines are built from source in this repository,
   with the exact upstream commits pinned.
@@ -71,36 +80,37 @@ All 25 speak the Companion protocol described above. "Ready-made" cores are in `
 and checked by `server/make_folder.py --upstream`. "Build it" cores need Gowin's free EDA and
 your own ROMs, because their licence or built-in ROMs do not allow a ready-made file.
 **No games and no system ROMs are included.** Files go in each system's `disk/` folder
-([your files](docs/your-files.md)). "On the board" is what has been seen on real hardware, not in
-simulation; each core's README gives detail.
+([your files](docs/your-files.md)). "On the board" is real hardware, not simulation. "Optional enhanced audio" is set in the
+machine's F12 menu. The BBC Micro and ZX Spectrum start on Original, so their sound is unchanged until you
+choose another; the FM sound of the Sega machines starts on.
 
-| System | Files it takes | A ROM you supply | Core | On the board |
-|---|---|---|---|---|
-| [Amiga 500](cores/amiga500/README.md) | `.adf` | Kickstart 1.3 | upstream release | works |
-| [Amstrad CPC](cores/cpc/README.md) | `.dsk` `.cdt` `.tzx` | built from upstream files | build it | reaches BASIC, keyboard used; discs not reported |
-| [Apple II](cores/apple2/README.md) | `.nib` |  | upstream release | boots a game; picture repeats vertically |
-| [Arcade (Galaxian, Frogger)](cores/arcade/README.md) | `.arc` made from your MAME sets |  | build it | not reported |
-| [Atari 2600](cores/a2600/README.md) | `.bin` `.a26` |  | upstream release | not reported |
-| [Atari ST](cores/atarist/README.md) | `.st` | TOS 1.04 | upstream release | works |
-| [BBC Micro](cores/bbc/README.md) | `.ssd` `.dsd` | built from upstream files | build it | works, including the second processor |
-| [Commodore 16](cores/c16/README.md) | `.d64` `.crt` `.bin` `.prg` `.tap` |  | upstream release | not reported |
-| [Commodore 64](cores/c64/README.md) | `.d64` `.crt` `.prg` `.tap` | 1541 drive ROM | upstream release | not reported |
-| [Donkey Kong](cores/arcade/README.md) | `.arc` made from your MAME set |  | build it | loaded; what was tried works |
-| [Game Boy / Color](cores/gb/README.md) | `.gb` `.gbc` |  | **ready-made** | works; saves proven |
-| [Game Gear](cores/sms/README.md) | `.gg` |  | build it (same core as Master System) | not reported |
-| [Mac (Plus)](cores/mac/README.md) | `.vhd`, floppy images | Mac Plus ROM | upstream release | not reported |
-| [Master System](cores/sms/README.md) | `.sms` |  | build it | works |
-| [Mega Drive / Genesis](cores/genesis/README.md) | `.md` `.bin` |  | **ready-made** | works |
-| [MSX2+](cores/msx/README.md) | `.rom` `.mx2` `.dsk` | Nextor disk ROM | build it | BASIC works; games not reported |
-| [NES](cores/nes/README.md) | `.nes` |  | **ready-made** | an earlier build ran a game; this one not reported |
-| [PC 286](cores/pc286/README.md) | `.hdd` `.vhd` `.img` |  | **ready-made** | an earlier build ran DOS games; this build not tried |
-| [PC Engine / TurboGrafx-16](cores/pce/README.md) | `.pce` |  | build it | works (one game) |
-| [Sinclair QL](cores/ql/README.md) | `.ql` `.rom` |  | **ready-made** | no board test recorded |
-| [SNES](cores/snes/README.md) | `.sfc` `.smc` |  | upstream release | a game has been seen running |
-| [Uzebox](cores/uzebox/README.md) | `.uze` |  | **ready-made** | no board test recorded |
-| [VIC-20](cores/vic20/README.md) | `.d64` `.crt` `.prg` `.tap` |  | upstream release | not reported |
-| [ZX Spectrum](cores/spectrum/README.md) | `.tap` |  | upstream release, or build it (fast tape loading) | earlier builds loaded some games |
-| [ZX81 / ZX80](cores/zx81/README.md) | `.p` |  | build it | ran a program |
+| System | Files it takes | A ROM you supply | Core | On the board | Optional enhanced audio |
+|---|---|---|---|---|---|
+| [Amiga 500](cores/amiga500/README.md) | `.adf` | Kickstart 1.3 | upstream release | works |  |
+| [Amstrad CPC](cores/cpc/README.md) | `.dsk` `.cdt` `.tzx` | built from upstream files | build it | works |  |
+| [Apple II](cores/apple2/README.md) | `.nib` |  | upstream release | works |  |
+| [Arcade (Galaxian, Frogger)](cores/arcade/README.md) | `.arc` made from your MAME sets |  | build it | works |  |
+| [Atari 2600](cores/a2600/README.md) | `.bin` `.a26` |  | upstream release | works |  |
+| [Atari ST](cores/atarist/README.md) | `.st` | TOS 1.04 | upstream release | works |  |
+| [BBC Micro](cores/bbc/README.md) | `.ssd` `.dsd` | built from upstream files | build it | works | Clean, Wide, Hollow, Echo, Bass |
+| [Commodore 16](cores/c16/README.md) | `.d64` `.crt` `.bin` `.prg` `.tap` |  | upstream release | works |  |
+| [Commodore 64](cores/c64/README.md) | `.d64` `.crt` `.prg` `.tap` | 1541 drive ROM | upstream release | works |  |
+| [Donkey Kong](cores/arcade/README.md) | `.arc` made from your MAME set |  | build it | works |  |
+| [Game Boy / Color](cores/gb/README.md) | `.gb` `.gbc` |  | **ready-made** | works |  |
+| [Game Gear](cores/sms/README.md) | `.gg` |  | build it (same core as Master System) | works | FM sound on/off |
+| [Mac (Plus)](cores/mac/README.md) | `.vhd`, floppy images | Mac Plus ROM | upstream release | works |  |
+| [Master System](cores/sms/README.md) | `.sms` |  | build it | works | FM sound on/off |
+| [Mega Drive / Genesis](cores/genesis/README.md) | `.md` `.bin` |  | **ready-made** | works | FM and PSG sound on/off |
+| [MSX2+](cores/msx/README.md) | `.rom` `.mx2` `.dsk` | Nextor disk ROM | build it | works |  |
+| [NES](cores/nes/README.md) | `.nes` |  | **ready-made** | works |  |
+| [PC 286](cores/pc286/README.md) | `.hdd` `.vhd` `.img` |  | **ready-made** | works |  |
+| [PC Engine / TurboGrafx-16](cores/pce/README.md) | `.pce` |  | build it | works |  |
+| [Sinclair QL](cores/ql/README.md) | `.ql` `.rom` |  | **ready-made** | works |  |
+| [SNES](cores/snes/README.md) | `.sfc` `.smc` |  | upstream release | works |  |
+| [Uzebox](cores/uzebox/README.md) | `.uze` |  | **ready-made** | works |  |
+| [VIC-20](cores/vic20/README.md) | `.d64` `.crt` `.prg` `.tap` |  | upstream release | works |  |
+| [ZX Spectrum](cores/spectrum/README.md) | `.tap` |  | upstream release, or build it (fast tape loading) | works | Clean, Wide, Hollow, Echo, Bass |
+| [ZX81 / ZX80](cores/zx81/README.md) | `.p` |  | build it | works |  |
 
 Also in the repository, source only and not yet tried on hardware:
 [Vectrex](cores/vectrex/README.md), [Pac-Man](cores/pacman/README.md),

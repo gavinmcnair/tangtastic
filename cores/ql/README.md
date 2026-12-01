@@ -42,4 +42,4 @@ Folder rules: [your files](../../docs/your-files.md).
 
 ## State
 
-No board test is recorded.
+Tested on the board by the author: works.

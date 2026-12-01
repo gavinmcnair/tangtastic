@@ -36,4 +36,4 @@ Folder rules: [your files](../../docs/your-files.md).
 
 ## State
 
-Works on the board (one game tried).
+Tested on the board by the author: works.

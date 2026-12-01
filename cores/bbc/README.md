@@ -35,6 +35,10 @@ Build (see [building](../../docs/building.md)):
 
 Folder rules: [your files](../../docs/your-files.md).
 
+## Optional enhanced audio
+
+The F12 menu, *Picture and sound*, has **Sound**: Original (the default, the core's output unchanged), Clean, Wide, Hollow, Echo and Bass. Kept by *Save settings*.
+
 ## State
 
-Works on the board, including a disc that needs the 65C02 second processor (F12, Machine).
+Tested on the board by the author: works.

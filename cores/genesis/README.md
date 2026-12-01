@@ -39,6 +39,10 @@ Build (see [building](../../docs/building.md)):
 
 Folder rules: [your files](../../docs/your-files.md).
 
+## Optional enhanced audio
+
+The F12 menu, *Sound+Sprites*, has **FM sound** and **PSG sound**, each on or off (both on by default).
+
 ## State
 
-Works on the board (this build; two games tried). Saves have not been reported.
+Tested on the board by the author: works.

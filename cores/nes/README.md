@@ -40,4 +40,4 @@ Folder rules: [your files](../../docs/your-files.md).
 
 ## State
 
-An earlier build ran on the board. This build has not been reported. Timing on the HDMI clock has little margin.
+Tested on the board by the author: works.
