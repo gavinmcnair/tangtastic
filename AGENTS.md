@@ -46,7 +46,7 @@ Ask, or check, and write the answers down for the person at the end:
   password (`docs/server.md`). Which computer stays on to serve.
 - Whether they have the hardware wired already (`docs/getting-started.md`, step 1).
   The Pico-to-Tang wires are the five signals (a ground wire is optional: the USB cable already shares ground): **never tell them to connect the +5V wire
-  that MiSTle's diagram shows**, and no JTAG wires are used; the Tang is powered over USB.
+  that MiSTle's diagram shows**, and no JTAG wires are used; the Tang is powered over USB, from the 5 V of the Pico's VBUS pin (pin 40) through the USB-A socket.
 
 ## 1. Tools
 

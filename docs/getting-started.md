@@ -54,7 +54,7 @@ Tang (or a hub) plugs into that socket:
 | D+ | GP2 (4) |
 | D- | GP3 (5) |
 | GND | GND |
-| 5 V | a 5 V supply that can power the Tang (see below) |
+| 5 V (VBUS) | VBUS (40) |
 
 **The Tang's USB-C port plugs into this USB host on the Pico's GPIO pins, and it
 powers the Tang.** The Pico loads each core into the Tang over it, as USB
@@ -66,9 +66,11 @@ power everything on it. The Tang must stay on the Pico's side, not on your
 computer, or no core can be loaded.
 
 The Pico's own micro-USB port is not used for the Tang: it is for installing the system
-software (and can power the Pico). How the 5 V of the USB-A socket is supplied depends on your
-hardware; these documents do not prescribe it. The Pico, the Tang and the hub
-must share a ground, and two supplies must not be joined on the same 5 V line.
+software, and it is what powers the Pico. The socket's 5 V comes from the Pico's VBUS pin (pin 40),
+which carries the 5 V that arrives on that micro-USB port, so the Tang and everything on the hub
+are powered through the Pico: use a supply and a hub that can carry them all. The Pico, the Tang and
+the hub share a ground through the USB cables, and two supplies must not be joined on the same 5 V
+line (this is why MiSTle's separate +5V wire to the Tang is not fitted).
 
 The pin numbers come from `system/firmware/src/rp2040/mcu_hw.c` and
 `cores/loader/loader.cst`. Every core here uses the same Tang pins.
