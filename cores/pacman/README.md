@@ -66,7 +66,7 @@ See `LICENSE` in this folder. File headers take precedence.
 
 ## Getting it
 
-Source only: not yet tried on the board, so no ready-made file.
+Source only: no ready-made file is offered. Tried on the board by the repository owner (2 December 2026): it works.
 
 Build (see [building](../../docs/building.md)):
 

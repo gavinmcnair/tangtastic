@@ -63,6 +63,7 @@ systems specially by name.
 | `Commodore 16` | upstream release | `.d64`, `.crt`, `.bin`, `.prg`, `.tap` | |
 | `Commodore 64` | upstream release | `.d64`, `.crt`, `.prg`, `.tap` | `c1541_cbm_dos_0x200000.bin` (drive ROM) |
 | `Donkey Kong` | [build](../cores/arcade/README.md) | `.arc` | |
+| `Data East` | [build](../cores/nanodeco/README.md) | `.deco` (made from your MAME sets: [how](../cores/nanodeco/README.md)) | |
 | `Game Boy` | here | `.gb`, `.gbc` | |
 | `Game Gear` | [build](../cores/sms/README.md) | `.gg` | |
 | `Mac` | upstream release | `.vhd` hard disk, floppy images | `mac_plus_rom_0x480000.bin` |
@@ -70,18 +71,18 @@ systems specially by name.
 | `Mega Drive` | here | `.md`, `.bin` | |
 | `MSX` | [build](../cores/msx/README.md) | `.rom`, `.mx2`, `.dsk` | `nextor_wondertang_0x500000.bin` |
 | `NES` | here | `.nes` | |
+| `Pac-Man` | [build](../cores/pacman/README.md) | `.arc` (made from your MAME set: [how](../cores/pacman/README.md)) | |
 | `PC 286` | here | `.hdd`, `.vhd`, `.img` | |
 | `PC Engine` | [build](../cores/pce/README.md) | `.pce` | |
 | `Sinclair QL` | here | `.ql`, `.rom` ([how](../cores/ql/README.md)) | |
 | `SNES` | upstream release | `.sfc`, `.smc` | |
 | `Uzebox` | here | `.uze` (and its card image `.img`) | |
+| `Vectrex` | [build](../cores/vectrex/README.md) | `.bin`, `.vec`, `.rom` cartridges | `vectrex_system_0x680000.bin` (the 8 KB system ROM) |
 | `VIC-20` | upstream release | `.d64`, `.crt`, `.prg`, `.tap` | |
 | `ZX Spectrum` | upstream release or [build](../cores/spectrum/README.md) | `.tap` | |
 | `ZX81` | [build](../cores/zx81/README.md) | `.p` | |
 
-Experimental cores, not yet tried on hardware, are built the same way:
-[Data East](../cores/nanodeco/README.md), [Pac-Man](../cores/pacman/README.md),
-[PDP-11](../cores/pdp11/README.md) and [Vectrex](../cores/vectrex/README.md).
+[PDP-11](../cores/pdp11/README.md) is experimental, not yet tried on hardware, and is built the same way.
 
 - **here**: the core is in `release/tang-cores.tar.gz`.
 - **upstream release**: `python3 server/make_folder.py --upstream` fetches the
@@ -118,11 +119,12 @@ larger than 4 MB.
 | Mac | `0x480000` | `0x49FFFF` | 128 KB | `mac_plus_rom_0x480000` |
 | MSX | `0x500000` | `0x51FFFF` | 128 KB | `nextor_wondertang_0x500000` |
 | BBC Micro | `0x600000` | `0x63FFFF` | 256 KB | `beeb_mmfs_0x600000` |
+| Vectrex | `0x680000` | `0x68FFFF` | 64 KB (8 KB used) | `vectrex_system_0x680000` |
 
 Sizes are those of the files the cores here were tried with. The Amiga's file fills
 its space exactly up to the Mac's start address, so it must not grow; the others have
 room. To add a system of your own, pick a start address on a 64 KB boundary in a range
-that no row above uses (for example `0x680000` to `0x7FFFFF`), and name its file the
+that no row above uses (for example `0x690000` to `0x7FFFFF`), and name its file the
 same way. Check first that no core of yours keeps its own data there.
 
 ## Saves

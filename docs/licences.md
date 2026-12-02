@@ -23,7 +23,7 @@ advice.
 | Sinclair QL | GPL-3.0 | yes |
 | Uzebox | GPL-3.0-or-later | yes |
 | PC 286 | GPL-3.0-or-later, MIT | yes |
-| Vectrex, Pac-Man, Data East | GPL-3.0 and BSD parts | no: untried |
+| Vectrex, Pac-Man, Data East | GPL-3.0 and BSD parts | not offered ready-made (build it) |
 | ZX81 | upstream none; GPL and BSD file headers; Sinclair ROMs inside | no |
 | ZX Spectrum | upstream none; non-commercial file; Sinclair ROM inside | no |
 | MSX | GPL-3.0 upstream; Panasonic ROMs inside | no |

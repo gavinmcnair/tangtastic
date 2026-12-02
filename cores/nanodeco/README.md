@@ -54,7 +54,7 @@ Facts from the development README.md, project notes, LICENCES.md (dated 2026-11-
 
 ### Known limits
 - Untested on hardware; real-game behaviour unknown (see top).
-- Upstream's own caveats remain: runs 4.4 % faster than the arcade (60 Hz vs 57.44); Wonder Planet is displayed sideways and was untested upstream; Dragon Ninja and Robocop do not fit.
+- Upstream's own caveats remain: runs 4.4 % faster than the arcade (60 Hz vs 57.44); Wonder Planet is displayed sideways (confirmed on the owner's board, 2 December 2026; it was untested upstream) and has no rotation setting; Dragon Ninja and Robocop do not fit.
 
 ## Licence
 
@@ -63,7 +63,7 @@ See `LICENSE` in this folder. File headers take precedence.
 
 ## Getting it
 
-Source only: not yet tried on the board, so no ready-made file.
+Source only: no ready-made file is offered. Tried on the board by the repository owner (2 December 2026) with Karnov, Chelnov and Wonder Planet: all three work. Chelnov needs the World set (`chelnov.zip`, with its microcontroller file `ee-e.k14`).
 
 Build (see [building](../../docs/building.md)):
 

@@ -127,8 +127,9 @@ it, leave the system out and say so.
 | Commodore 64 | `c1541_cbm_dos_0x200000.bin` | 1541 drive ROM |
 | Mac | `mac_plus_rom_0x480000.bin` | Macintosh Plus ROM |
 | MSX | `nextor_wondertang_0x500000.bin` | Nextor disk ROM (from the MSXnano project) |
+| Vectrex | `vectrex_system_0x680000.bin` | the 8 KB Vectrex system ROM, made from a copy you own with `cores/vectrex/tools/make_bios_flash.py` |
 
-For the Spectrum, ZX81, MSX and Vectrex the system's own ROM is part of the core
+For the Spectrum, ZX81 and MSX the system's own ROM is part of the core
 build or the person's files; see the core's `README.md`. For arcade systems the
 person supplies their own MAME sets (`galaxian.zip`, `frogger.zip`, `dkong.zip`,
 `pacman.zip`, and so on), turned into game files by the core's tool.

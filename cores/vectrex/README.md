@@ -20,7 +20,7 @@ Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt
 
 They are offered to the project's owner to take, in whole or part, under the same licence as this core.
 
-Source: development README.md, project notes, LICENCES.md (dated 2026-11-28). **Nothing has run on the board.** Checks: whole-core Verilator run with a stand-in system ROM (39 of 39 checks), machine-only runs with the user's system ROM compared against MAME 0.289 screens (Mine Storm, Telengard, Neon Hawk, Vectorblade; the notes say on matching screens), and a Gowin build (907,418 bytes, 0 setup / 0 hold violations; 43 % logic, 11 of 46 block RAM).
+Source: development README.md, project notes, LICENCES.md (dated 2026-11-28). **Tried on the board by the repository owner (2 December 2026): it works.** Checks: whole-core Verilator run with a stand-in system ROM (39 of 39 checks), machine-only runs with the user's system ROM compared against MAME 0.289 screens (Mine Storm, Telengard, Neon Hawk, Vectorblade; the notes say on matching screens), and a Gowin build (907,418 bytes, 0 setup / 0 hold violations; 43 % logic, 11 of 46 block RAM).
 
 Compared with MiSTer's Vectrex core this is a smaller design for a 20K-LUT chip with one 8 MB SDRAM; items MiSTer has and this lacks are listed under Known limits.
 
@@ -53,7 +53,7 @@ Compared with MiSTer's Vectrex core this is a smaller design for a 20K-LUT chip 
 - Faults found and fixed in simulation 2026-11-28 (project notes): reset left the CPU running with a new cartridge; cartridge words lost on the way to SDRAM; beam pixels lost when line fetch had priority; VIA shift register double speed; "on its side" mirrored. Gowin router crash traced to `set_input_delay 0` on SDRAM data pins; replaced with real min/max delays in vectrex.sdc.
 
 ### Known limits
-- Not run on the board.
+- Run on the board (2 December 2026): it works.
 - Not implemented (MiSTer has them): bloom/halo, intra-frame decay, beam threshold, velocity-dependent brightness, dwell footprints, 480i/1080p, artwork overlays, SP0256 speech, flash-cart writes/.sav (Telengard and Vectorblade cannot save), serial EEPROM carts.
 - Picture look (brightness, line weight, persistence), stick feel not judged against a real console.
 
@@ -64,7 +64,7 @@ See `LICENSE` in this folder. File headers take precedence.
 
 ## Getting it
 
-Source only: not yet tried on the board, so no ready-made file.
+Source only: no ready-made file is offered.
 
 Build (see [building](../../docs/building.md)):
 

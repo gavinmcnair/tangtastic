@@ -1,6 +1,6 @@
 # Tangtastic
 
-**Twenty-five classic computers, consoles and arcade machines on one small box, chosen from a menu on your TV.**
+**Twenty-eight classic computers, consoles and arcade machines on one small box, chosen from a menu on your TV.**
 
 Plug in a **Sipeed Tang Nano 20K** (an FPGA board) and a **Raspberry Pi Pico 2 W**, set Wi-Fi once, and the
 menu lists every system and game on a web server you run. Pick one: the box downloads the game and
@@ -16,7 +16,7 @@ Pico's own micro-USB port. **No JTAG wires are needed**, and a separate ground w
 unnecessary because the USB cable shares ground. Anything else you plug in (joysticks, keyboards, memory
 cards) needs a USB hub between the Pico and the Tang.
 
-![The menu, listing all 25 systems](docs/images/menu-systems.png)
+![The menu, listing the systems](docs/images/menu-systems.png)
 
 Left alone, the menu shows one of its demos:
 
@@ -32,9 +32,9 @@ same way. The Pico is the companion: over one SPI link it gives each machine its
 mounts the disk, tape and cartridge images from the card, draws the F12 settings overlay on top of the
 picture, and takes the machine's settings back. The machines you download from other projects
 (Amiga, Atari ST, C64 and the rest) are MiSTle's own Companion cores; the others were ported or written to
-the same protocol. That is why one menu, one set of controls and one folder layout cover all 25.
+the same protocol. That is why one menu, one set of controls and one folder layout cover all 28.
 
-I have tested every one of the 25 on real hardware, and they all work.
+I have tested every one of the 28 on real hardware, and they all work (all three Data East games).
 
 It also means a new machine only has to speak the same protocol to join: see
 [adding your own core](docs/building.md#adding-your-own-core).
@@ -83,9 +83,9 @@ interchangeable with theirs.
 
 **Using an AI agent?** Point it at [AGENTS.md](AGENTS.md) and tell it where your ROMs and games are.
 
-## The 25 systems
+## The 28 systems
 
-All 25 speak the Companion protocol described above. "Ready-made" cores are in `release/`. "Upstream release" cores are downloaded from their own project
+All 28 speak the Companion protocol described above. "Ready-made" cores are in `release/`. "Upstream release" cores are downloaded from their own project
 and checked by `server/make_folder.py --upstream`. "Build it" cores need Gowin's free EDA and
 your own ROMs, because their licence or built-in ROMs do not allow a ready-made file.
 **No games and no system ROMs are included.** Files go in each system's `disk/` folder
@@ -104,6 +104,7 @@ choose another; the FM sound of the Sega machines starts on.
 | [BBC Micro](cores/bbc/README.md) | `.ssd` `.dsd` | built from upstream files | build it | works | Clean, Wide, Hollow, Echo, Bass |
 | [Commodore 16](cores/c16/README.md) | `.d64` `.crt` `.bin` `.prg` `.tap` |  | upstream release | works |  |
 | [Commodore 64](cores/c64/README.md) | `.d64` `.crt` `.prg` `.tap` | 1541 drive ROM | upstream release | works |  |
+| [Data East (Karnov, Chelnov, Wonder Planet)](cores/nanodeco/README.md) | `.deco` made from your MAME sets | game sets with their microcontroller file | build it | works (Wonder Planet is shown sideways) |  |
 | [Donkey Kong](cores/arcade/README.md) | `.arc` made from your MAME set |  | build it | works |  |
 | [Game Boy / Color](cores/gb/README.md) | `.gb` `.gbc` |  | **ready-made** | works |  |
 | [Game Gear](cores/sms/README.md) | `.gg` |  | build it (same core as Master System) | works | FM sound on/off |
@@ -112,18 +113,19 @@ choose another; the FM sound of the Sega machines starts on.
 | [Mega Drive / Genesis](cores/genesis/README.md) | `.md` `.bin` |  | **ready-made** | works | FM and PSG sound on/off |
 | [MSX2+](cores/msx/README.md) | `.rom` `.mx2` `.dsk` | Nextor disk ROM | build it | works |  |
 | [NES](cores/nes/README.md) | `.nes` |  | **ready-made** | works |  |
+| [Pac-Man](cores/pacman/README.md) | `.arc` made from your MAME set | | build it | works |  |
 | [PC 286](cores/pc286/README.md) | `.hdd` `.vhd` `.img` |  | **ready-made** | works |  |
 | [PC Engine / TurboGrafx-16](cores/pce/README.md) | `.pce` |  | build it | works |  |
 | [Sinclair QL](cores/ql/README.md) | `.ql` `.rom` |  | **ready-made** | works |  |
 | [SNES](cores/snes/README.md) | `.sfc` `.smc` |  | upstream release | works |  |
 | [Uzebox](cores/uzebox/README.md) | `.uze` |  | **ready-made** | works |  |
+| [Vectrex](cores/vectrex/README.md) | `.bin` `.vec` `.rom` cartridges | Vectrex system ROM (8 KB) | build it | works |  |
 | [VIC-20](cores/vic20/README.md) | `.d64` `.crt` `.prg` `.tap` |  | upstream release | works |  |
 | [ZX Spectrum](cores/spectrum/README.md) | `.tap` |  | upstream release, or build it (fast tape loading) | works | Clean, Wide, Hollow, Echo, Bass |
 | [ZX81 / ZX80](cores/zx81/README.md) | `.p` |  | build it | works |  |
 
 Also in the repository, source only and not yet tried on hardware:
-[Vectrex](cores/vectrex/README.md), [Pac-Man](cores/pacman/README.md),
-[Data East (Karnov)](cores/nanodeco/README.md) and [PDP-11](cores/pdp11/README.md).
+[PDP-11](cores/pdp11/README.md).
 The menu itself is [cores/loader](cores/loader/README.md).
 
 ## Quick version
