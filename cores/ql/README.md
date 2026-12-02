@@ -17,6 +17,10 @@ All credit for the machine belongs to those projects and the work they build on.
 The changes here fit it to a different menu and system software, so this copy is
 maintained separately; report faults in it here, not upstream.
 
+![Sinclair QL SuperBASIC](../../docs/images/ql-superbasic.png)
+
+SuperBASIC with Minerva: a program of ours in the program window, its output (squares) in the red window and the command window below, from the whole core in simulation.
+
 ## Starting point and changes
 
 Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit; the patch take the origin at that commit to this core (`ql-since-3f8e88c87844.patch`).

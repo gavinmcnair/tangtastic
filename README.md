@@ -156,8 +156,12 @@ the machines' own boot screens, simulated from each core's source, without the S
 | C64 boot screen (DolphinDOS KERNAL built in) | C16 boot screen (BASIC V3.5) |
 | ![VIC-20](docs/images/vic20.png) | ![Atari ST](docs/images/atarist.png) |
 | VIC-20 boot screen (BASIC V2) | Atari ST: GEM desktop from EmuTOS |
-| ![Amiga 500](docs/images/amiga500.png) | |
-| Amiga 500: Kickstart 1.3 asks for a disk | |
+| ![Amiga 500](docs/images/amiga500.png) | ![BBC Micro](docs/images/bbc.png) |
+| Amiga 500: Kickstart 1.3 asks for a disk | BBC Micro: BBC BASIC, MODE 1 |
+| ![Amstrad CPC](docs/images/cpc.png) | ![ZX81](docs/images/zx81.png) |
+| Amstrad CPC: banner and a BASIC program | ZX81: a BASIC listing |
+| ![MSX](docs/images/msx.png) | ![Sinclair QL](docs/images/ql-superbasic.png) |
+| MSX: MSX BASIC and Nextor | Sinclair QL: SuperBASIC with Minerva |
 
 ## What is where
 

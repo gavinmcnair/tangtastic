@@ -12,6 +12,10 @@ All credit for the machine belongs to those projects and the work they build on.
 The changes here fit it to a different menu and system software, so this copy is
 maintained separately; report faults in it here, not upstream.
 
+![Amstrad CPC](../../docs/images/cpc.png)
+
+The Amstrad CPC6128 start-up banner and a short BASIC program of ours, from the whole core in simulation (drawn at the monitor's aspect ratio). The simulation used the CPC ROM file; none is in this repository.
+
 ## Starting point and changes
 
 Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit; the patch take the origin at that commit to this core (`cpc-since-6743f2c9a784.patch`).

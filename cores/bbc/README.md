@@ -12,6 +12,10 @@ All credit for the machine belongs to those projects and the work they build on.
 The changes here fit it to a different menu and system software, so this copy is
 maintained separately; report faults in it here, not upstream.
 
+![BBC Micro](../../docs/images/bbc.png)
+
+BBC BASIC in MODE 1 with a short program of ours. The picture is drawn from the simulated machine's memory by the core's own `tools/screen.py`, not from the core's video output. The simulation used the BBC operating system and BASIC ROMs; none is in this repository.
+
 ## Starting point and changes
 
 Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit; the patch take the origin at that commit to this core (`bbc-since-9b73fea2c7b2.patch`).

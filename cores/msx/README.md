@@ -12,6 +12,10 @@ All credit for the machine belongs to those projects and the work they build on.
 The changes here fit it to a different menu and system software, so this copy is
 maintained separately; report faults in it here, not upstream.
 
+![MSX](../../docs/images/msx.png)
+
+MSX BASIC 3.0 with Nextor BASIC 2.10 and two sums typed at the prompt, from an earlier simulation of the core's netlist (the core was later rebuilt). The simulation used the MSX ROMs; none is in this repository.
+
 ## Starting point and changes
 
 Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit; the patch take the origin at that commit to this core (`msx-since-38eb7cdce4a2.patch`).

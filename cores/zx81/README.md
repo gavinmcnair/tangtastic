@@ -12,6 +12,10 @@ All credit for the machine belongs to those projects and the work they build on.
 The changes here fit it to a different menu and system software, so this copy is
 maintained separately; report faults in it here, not upstream.
 
+![ZX81](../../docs/images/zx81.png)
+
+A two-line BASIC listing of ours at the K cursor, from the whole core in simulation. The simulation used the ZX81 ROM; none is in this repository.
+
 ## Starting point and changes
 
 Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit; the patch take the origin at that commit to this core (`zx81-since-9b24af6d924f.patch`).
