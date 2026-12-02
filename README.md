@@ -154,8 +154,10 @@ the machines' own boot screens, simulated from each core's source, without the S
 | our test cartridge | our test cartridge |
 | ![Commodore 64](docs/images/c64.png) | ![Commodore 16](docs/images/c16.png) |
 | C64 boot screen (DolphinDOS KERNAL built in) | C16 boot screen (BASIC V3.5) |
-| ![VIC-20](docs/images/vic20.png) | |
-| VIC-20 boot screen (BASIC V2) | |
+| ![VIC-20](docs/images/vic20.png) | ![Atari ST](docs/images/atarist.png) |
+| VIC-20 boot screen (BASIC V2) | Atari ST: GEM desktop from EmuTOS |
+| ![Amiga 500](docs/images/amiga500.png) | |
+| Amiga 500: Kickstart 1.3 asks for a disk | |
 
 ## What is where
 

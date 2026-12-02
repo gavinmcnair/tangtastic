@@ -8,6 +8,10 @@ Not built here: this system uses the released core of its own project, unchanged
 
 All credit belongs to that project.
 
+![Atari ST](../../docs/images/atarist.png)
+
+The GEM desktop, from EmuTOS (the free TOS replacement, GPL-2.0-or-later) in the project's own simulation of the design, with no disk in either drive.
+
 ## Starting point and changes
 
 Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit. This core is the origin's own release, so there is no patch.

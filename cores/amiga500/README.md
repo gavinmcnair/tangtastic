@@ -8,6 +8,10 @@ Not built here: this system uses the released core of its own project, unchanged
 
 All credit belongs to that project.
 
+![Amiga 500](../../docs/images/amiga500.png)
+
+The Kickstart 1.3 screen asking for a Workbench disk, in the project's own simulation of the design with an empty floppy drive. The simulation used a Kickstart 1.3 ROM file; none is in this repository.
+
 ## Starting point and changes
 
 Everything here is also in [`upstream-changes/`](upstream-changes/): `origin.txt` gives the full commit hash(es), the origin's licence and how we know the commit. This core is the origin's own release, so there is no patch.
