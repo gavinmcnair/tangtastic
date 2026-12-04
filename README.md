@@ -1,6 +1,6 @@
 # Tangtastic
 
-**Twenty-eight classic computers, consoles and arcade machines on one small box, chosen from a menu on your TV.**
+**Thirty-two classic computers, consoles and arcade machines on one small box, chosen from a menu on your TV.**
 
 Plug in a **Sipeed Tang Nano 20K** (an FPGA board) and a **Raspberry Pi Pico 2 W**, set Wi-Fi once, and the
 menu lists every system and game on a web server you run. Pick one: the box downloads the game and
@@ -32,9 +32,9 @@ same way. The Pico is the companion: over one SPI link it gives each machine its
 mounts the disk, tape and cartridge images from the card, draws the F12 settings overlay on top of the
 picture, and takes the machine's settings back. The machines you download from other projects
 (Amiga, Atari ST, C64 and the rest) are MiSTle's own Companion cores; the others were ported or written to
-the same protocol. That is why one menu, one set of controls and one folder layout cover all 28.
+the same protocol. That is why one menu, one set of controls and one folder layout cover all 32.
 
-I have tested every one of the 28 on real hardware, and they all work (all three Data East games).
+I have tested every one of the 32 on real hardware, and they all work (all three Data East games; Space Invaders with Part II).
 
 It also means a new machine only has to speak the same protocol to join: see
 [adding your own core](docs/building.md#adding-your-own-core).
@@ -83,9 +83,9 @@ interchangeable with theirs.
 
 **Using an AI agent?** Point it at [AGENTS.md](AGENTS.md) and tell it where your ROMs and games are.
 
-## The 28 systems
+## The 32 systems
 
-All 28 speak the Companion protocol described above. "Ready-made" cores are in `release/`. "Upstream release" cores are downloaded from their own project
+All 32 speak the Companion protocol described above. "Ready-made" cores are in `release/`. "Upstream release" cores are downloaded from their own project
 and checked by `server/make_folder.py --upstream`. "Build it" cores need Gowin's free EDA and
 your own ROMs, because their licence or built-in ROMs do not allow a ready-made file.
 **No games and no system ROMs are included.** Files go in each system's `disk/` folder
@@ -97,6 +97,7 @@ choose another; the FM sound of the Sega machines starts on.
 |---|---|---|---|---|---|
 | [Amiga 500](cores/amiga500/README.md) | `.adf` | Kickstart 1.3 | upstream release | works |  |
 | [Amstrad CPC](cores/cpc/README.md) | `.dsk` `.cdt` `.tzx` | built from upstream files | build it | works |  |
+| Apple 1 | typed-in text files (`.txt` `.bas` `.hex`) |  | not published yet (see below) | works |  |
 | [Apple II](cores/apple2/README.md) | `.nib` |  | upstream release | works |  |
 | [Arcade (Galaxian, Frogger)](cores/arcade/README.md) | `.arc` made from your MAME sets |  | build it | works |  |
 | [Atari 2600](cores/a2600/README.md) | `.bin` `.a26` |  | upstream release | works |  |
@@ -106,6 +107,7 @@ choose another; the FM sound of the Sega machines starts on.
 | [Commodore 64](cores/c64/README.md) | `.d64` `.crt` `.prg` `.tap` | 1541 drive ROM | upstream release | works |  |
 | [Data East (Karnov, Chelnov, Wonder Planet)](cores/nanodeco/README.md) | `.deco` made from your MAME sets | game sets with their microcontroller file | build it | works (Wonder Planet is shown sideways) |  |
 | [Donkey Kong](cores/arcade/README.md) | `.arc` made from your MAME set |  | build it | works |  |
+| Galaga | `.arc` made from your MAME set (and its `54xx` sound chip file) |  | private use only (see below) | works |  |
 | [Game Boy / Color](cores/gb/README.md) | `.gb` `.gbc` |  | **ready-made** | works |  |
 | [Game Gear](cores/sms/README.md) | `.gg` |  | build it (same core as Master System) | works | FM sound on/off |
 | [Mac (Plus)](cores/mac/README.md) | `.vhd`, floppy images | Mac Plus ROM | upstream release | works |  |
@@ -118,11 +120,19 @@ choose another; the FM sound of the Sega machines starts on.
 | [PC Engine / TurboGrafx-16](cores/pce/README.md) | `.pce` |  | build it | works |  |
 | [Sinclair QL](cores/ql/README.md) | `.ql` `.rom` |  | **ready-made** | works |  |
 | [SNES](cores/snes/README.md) | `.sfc` `.smc` |  | upstream release | works |  |
+| Space Invaders and Part II | `.arc` made from your MAME sets |  | private use only (see below) | works |  |
 | [Uzebox](cores/uzebox/README.md) | `.uze` |  | **ready-made** | works |  |
 | [Vectrex](cores/vectrex/README.md) | `.bin` `.vec` `.rom` cartridges | Vectrex system ROM (8 KB) | build it | works |  |
 | [VIC-20](cores/vic20/README.md) | `.d64` `.crt` `.prg` `.tap` |  | upstream release | works |  |
 | [ZX Spectrum](cores/spectrum/README.md) | `.tap` |  | upstream release, or build it (fast tape loading) | works | Clean, Wide, Hollow, Echo, Bass |
 | [ZX81 / ZX80](cores/zx81/README.md) | `.p` |  | build it | works |  |
+| Zig Zag | `.arc` made from your MAME set |  | private use only (see below) | works |  |
+
+The four rows without a link are working on my own box but are **not in this repository**:
+Galaga, Space Invaders (with Part II) and Zig Zag are ports whose sources carry
+educational-use-only or no licence terms, so they are for private use and cannot be passed on;
+the Apple 1 core is Apache-2.0 apart from the Woz Monitor and Integer BASIC images, whose licence I have
+not been able to settle, so I have not published it yet.
 
 Also in the repository, source only and not yet tried on hardware:
 [PDP-11](cores/pdp11/README.md).
